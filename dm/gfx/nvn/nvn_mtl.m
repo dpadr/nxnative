@@ -13095,7 +13095,7 @@ static int ndve_scale(id<MTLTexture> in, id<MTLTexture> out, const tex_t *desc) 
         !(out.usage & MTLTextureUsageRenderTarget)) return 0;
     zskip_del(desc->serial);
     sparse_gpu_wrote(desc);
-    mtl_tex_gpu_written(desc->pool, desc->mem, desc->L.size);   // #1390: the storage this scale writes
+    mtl_tex_gpu_written(desc);   // the storage this scale writes (main's #1390)
     rp_end();
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     ubd_land_compute();
