@@ -296,6 +296,16 @@ int main(int argc, char **argv) { @autoreleasepool {
         write_png([out stringByAppendingPathComponent:[names[i] stringByAppendingString:@".diff.png"]], o, W, H, 1, ref);
         free(o);
     }
+    // FSBENCH_CAPTURE=<path>.gputrace (with MTL_CAPTURE_ENABLED=1): one command buffer drawing each library once, for Xcode's shader profiler (per-line cost, occupancy).
+    // The game's own captures hold mesh pipelines, which Xcode does not replay; this one holds only the fragment shaders under test
+    if (getenv("FSBENCH_CAPTURE")) {
+        MTLCaptureDescriptor *cd = [MTLCaptureDescriptor new]; cd.captureObject = q; cd.destination = MTLCaptureDestinationGPUTraceDocument;
+        cd.outputURL = [NSURL fileURLWithPath:@(getenv("FSBENCH_CAPTURE"))];
+        NSError *ce = nil;
+        if (![[MTLCaptureManager sharedCaptureManager] startCaptureWithDescriptor:cd error:&ce]) printf("capture\tnot started: %s\n", ce.localizedDescription.UTF8String);
+        else { id<MTLCommandBuffer> cb = [q commandBuffer]; for (int i = 0; i <= NL; i++) draw(cb, pso[i], rts, MTLLoadActionLoad); [cb commit]; [cb waitUntilCompleted];
+               [[MTLCaptureManager sharedCaptureManager] stopCapture]; printf("capture\t%s\n", getenv("FSBENCH_CAPTURE")); }
+    }
     // timing: round-robin over the libraries and the null shader, one command buffer each, P passes of one draw
     id perf = nil;
     if (getenv("FSBENCH_PERFSTATE")) {   // the GPU performance state Xcode's "consistent state" uses; fails without the entitlement on some systems
