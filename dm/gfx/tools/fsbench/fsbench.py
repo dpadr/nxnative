@@ -68,7 +68,8 @@ def scene(a):
             addr, size = cb[b['reg']]
             f = os.path.join(a.cb, f'F{a.frame}_p{a.pas}_st1_cb{b["reg"]}_{addr}.bin')
             if not os.path.exists(f):   # a shader whose draws were not dumped: the same slot's block of a dumped draw of the pass, the same size first (approximate; the note says so)
-                alt = sorted(glob.glob(os.path.join(a.cb, f'F{a.frame}_p{a.pas}_st1_cb{b["reg"]}_*.bin')), key=lambda x: os.path.getsize(x) != size)
+                alt = sorted(glob.glob(os.path.join(a.cb, f'F{a.frame}_p{a.pas}_st1_cb{b["reg"]}_*.bin')), key=lambda x: os.path.getsize(x) != size) or \
+                      sorted(glob.glob(os.path.join(a.cb, f'F{a.frame}_p*_st1_cb{b["reg"]}_*.bin')), key=lambda x: os.path.getsize(x) != size)
                 if not alt: sys.exit(f'no uniform dump {f}')
                 print(f'cb reg {b["reg"]}: {os.path.basename(f)} not dumped, using {os.path.basename(alt[0])}', file=sys.stderr); f = alt[0]
             args.append({'id': i, 'kind': 'buffer', 'file': f, 'size': 65536})

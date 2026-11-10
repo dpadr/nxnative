@@ -211,6 +211,22 @@ int main(int argc, char **argv) { @autoreleasepool {
         if (getenv("FSBENCH_REMARKS")) printf("%s\n", [st[@"Remarks"] UTF8String]);
         return 0;
     }
+    if (argc >= 4 && !strcmp(argv[1], "mstats")) {   // mstats <mesh lib> <fragment lib> [object lib]: the mesh pipeline's statistics, each stage (entry main0 in each)
+        NSError *e = nil; id<MTLFunction> f[3] = {nil, nil, nil};
+        for (int i = 0; i < 3 && 2 + i < argc; i++) {
+            id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2 + i])] error:&e]; if (!L) { fprintf(stderr, "%s: %s\n", argv[2 + i], e.description.UTF8String); return 1; }
+            f[i] = [L newFunctionWithName:@"main0"]; if (!f[i]) { fprintf(stderr, "%s: no main0 (%s)\n", argv[2 + i], [L.functionNames componentsJoinedByString:@" "].UTF8String); return 1; }
+        }
+        MTLMeshRenderPipelineDescriptor *md = [MTLMeshRenderPipelineDescriptor new];
+        md.meshFunction = f[0]; md.fragmentFunction = f[1]; md.objectFunction = f[2];
+        md.colorAttachments[0].pixelFormat = MTLPixelFormatRG11B10Float; md.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        MTLAutoreleasedRenderPipelineReflection refl = nil;
+        id p = [D newRenderPipelineStateWithMeshDescriptor:md options:OPT_STATS reflection:&refl error:&e];
+        if (!p) { fprintf(stderr, "mesh pipeline: %s\n", e.description.UTF8String); return 1; }
+        NSDictionary *st = ((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics));
+        for (NSString *stage in st) if ([st[stage] isKindOfClass:[NSDictionary class]]) printf("%s\t%s\t%s\n", argv[2], stage.UTF8String, stat_line(st[stage]).UTF8String);
+        return 0;
+    }
     if (argc < 5 || strcmp(argv[1], "run")) { fprintf(stderr, "usage: fsbench stats <lib> [fn] [format] | fsbench run <scene.json> <out dir> <lib>...\n"); return 2; }
     NSDictionary *sc = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:@(argv[2])] options:0 error:nil];
     NSString *out = @(argv[3]); [[NSFileManager defaultManager] createDirectoryAtPath:out withIntermediateDirectories:YES attributes:nil error:nil];
