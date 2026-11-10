@@ -80,7 +80,11 @@ def scene(a):
             if rich:
                 if r == 3: [struct.pack_into('<I', w, 4 * x, (1 << 20) | (1 + x % 7)) for x in range(n)]   # sampler 1, texture 1..7
                 elif r == 2: [struct.pack_into('<f', w, 4 * x, 0.577) for x in range(n)]
-                elif r == 0: [struct.pack_into('<I', w, 4 * x, x % max(1, sb.get(1, 96) // 96)) for x in range(n)]
+                elif r == 0:   # light-cluster grid of {count, list offset} pairs; the index list (from word c3[149].x) is in the same buffer. Each pair is
+                    # {L, (x/2) % 512}, so a word read as a list entry is L or < 512, a valid record index. count drives the per-pixel light loop
+                    # (min(count, c6[113].x = 1000) + 1 passes): a grid of cell indices ran it 1000 times a pixel (170 ms a pass)
+                    nrec = max(1, sb.get(1, 96) // 96)
+                    for x in range(n): struct.pack_into('<I', w, 4 * x, a.lights if x % 2 == 0 else (x // 2) % min(512, nrec))
                 elif r == 1:
                     for x in range(n): struct.pack_into('<f', w, 4 * x, 0.125 + (x % 5) * 0.05)
                     for q in range(n // 24): struct.pack_into('<I', w, 96 * q + 16, 1)                         # record type 1 (not 5): the full path
@@ -95,7 +99,7 @@ def scene(a):
         elif k == 'samp_pool': args.append({'id': i, 'kind': 'samppool', 'n': 16, 'samp': {'min': 1, 'mag': 1, 'mip': 2, 'wrap': [0, 0, 0], 'aniso': 1}})
         elif k == 'border': args.append({'id': i, 'kind': 'buffer', 'file': wfile('border.bin', bytes(16 + 32 * 16)), 'size': 528})   # mask 0: Metal's own border colours
         else: print(f'binding {b["msl_name"]}: kind {k} left unset', file=sys.stderr)
-    sc = {'key': a.key, 'frame': a.frame, 'pass': a.pas, 'draw': a.draw, 'fill': a.fill, 'w': att[0][2] if att else 1440, 'h': att[0][3] if att else 810,
+    sc = {'key': a.key, 'frame': a.frame, 'pass': a.pas, 'draw': a.draw, 'fill': a.fill, 'lights': a.lights, 'w': att[0][2] if att else 1440, 'h': att[0][3] if att else 810,
           'color': [x[1] for x in att] or [92], 'msl': os.path.abspath(a.msl), 'fn': 'main0', 'args': args}
     json.dump(sc, open(a.out, 'w'), indent=1); print(f'{a.out}: {sc["w"]}x{sc["h"]} colour {sc["color"]}, {len(args)} arguments ({len(tex)} textures, {len(cb)} uniform blocks), fill {a.fill}')
 
@@ -139,6 +143,7 @@ def main():
     sc = s.add_parser('scene')
     for k, ty in (('--log', str), ('--frame', int), ('--key', str), ('--json', str), ('--msl', str), ('--cb', str), ('--out', str)): sc.add_argument(k, type=ty, required=True)
     sc.add_argument('--pass', dest='pas', type=int, required=True); sc.add_argument('--draw', type=int, default=0); sc.add_argument('--fill', default='rich', choices=('rich', 'zero'))
+    sc.add_argument('--lights', type=int, default=2)   # lights per cluster cell (OoT's main pass), the loop's trip count
     v = s.add_parser('variants'); v.add_argument('base'); v.add_argument('dir'); v.add_argument('names', nargs='*')
     a = p.parse_args()
     if a.cmd == 'tool':
