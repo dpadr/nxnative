@@ -133,7 +133,20 @@ def v_sconst(u):   # read-only storage buffers through the constant address spac
     return re.sub(r'\(const device (packed_uint[24])\*\)&\(\*spvDescriptorSet0\.(fp_s\d+)\)', r'(constant \1*)&(*spvDescriptorSet0.\2)', u)
 def v_uidx(u):     # bindless pool indices as SIMD-group uniform (simd_broadcast_first): valid only where the index is the same for a whole draw
     return re.sub(r'min\(uint\(int\((_\d+)\)\), (spvDescriptorSet0\.\w+)->n\)', r'simd_broadcast_first(min(uint(int(\1)), \2->n))', u)
-VARIANTS = {'sconst': v_sconst, 'uidx': v_uidx, 'nomark': v_nomark, 'noclamp': v_noclamp, 'fast': v_fast, 'nobs': v_nobs, 'nonan': v_nonan}
+def v_guard(u):    # PR #2254's loop guard (dmsh_rewrite.loop_guard, copied): every loop also ends after 2^18 iterations of its function, one counter a function
+    lines, out, bodies, used = u.split('\n'), [], [], set(); cap = '++dm_lg < 262144u'
+    for i, l in enumerate(lines):
+        if l == '{' and i and lines[i - 1].rstrip().endswith(')'): out.append(l); bodies.append(len(out)); continue
+        g = l
+        if (m := re.fullmatch(r'(\s*)\} while \((.*)\);\s*', l)): l = f'{m.group(1)}}} while (({m.group(2)}) && {cap});'
+        elif (m := re.fullmatch(r'(\s*)for \(;;\)\s*', l)): l = f'{m.group(1)}for (; {cap};)'
+        elif (m := re.fullmatch(r'(\s*)while \((.*)\)\s*', l)): l = f'{m.group(1)}while (({m.group(2)}) && {cap})'
+        elif (m := re.fullmatch(r'(\s*)for \(([^;]*);([^;]*);([^;]*)\)\s*', l)): l = f'{m.group(1)}for ({m.group(2)}; ({m.group(3).strip() or "true"}) && {cap};{m.group(4)})'
+        if l != g and bodies: used.add(bodies[-1])
+        out.append(l)
+    for at in sorted(used, reverse=True): out.insert(at, '    uint dm_lg = 0u;')
+    return '\n'.join(out)
+VARIANTS = {'guard': v_guard, 'sconst': v_sconst, 'uidx': v_uidx, 'nomark': v_nomark, 'noclamp': v_noclamp, 'fast': v_fast, 'nobs': v_nobs, 'nonan': v_nonan}
 
 def main():
     p = argparse.ArgumentParser(); s = p.add_subparsers(dest='cmd', required=True)
