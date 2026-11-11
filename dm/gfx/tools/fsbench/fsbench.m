@@ -115,8 +115,11 @@ static id<MTLTexture> texture_of(NSDictionary *a) {
     td.storageMode = MTLStorageModeShared; td.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> x = [D newTextureWithDescriptor:td];
     if (!x) { fprintf(stderr, "texture %s: format %ld %lux%lu not made\n", [a description].UTF8String, (long)td.pixelFormat, td.width, td.height); exit(1); }
-    // random bytes, a block-compressed format's blocks too (the decode cost does not depend on the data); a float format gets values in 0..1
-    BOOL isf = td.pixelFormat == MTLPixelFormatRGBA32Float || td.pixelFormat == MTLPixelFormatRGBA16Float || td.pixelFormat == MTLPixelFormatR32Float || td.pixelFormat == MTLPixelFormatRG32Float;
+    // random bytes, a block-compressed format's blocks too (the decode cost does not depend on the data); a float format gets finite values in 0..1: random bits in a
+    // float format hold Inf and NaN (an exponent of all ones), which spread through the shader (rev 1: 73 % of the pixels NaN, from the RG11B10Float cube probe)
+    MTLPixelFormat pf = td.pixelFormat;
+    BOOL isf = pf == MTLPixelFormatRGBA32Float || pf == MTLPixelFormatR32Float || pf == MTLPixelFormatRG32Float;
+    BOOL ish = pf == MTLPixelFormatRGBA16Float || pf == MTLPixelFormatRG16Float || pf == MTLPixelFormatR16Float;
     NSUInteger faces = td.textureType == MTLTextureTypeCube ? 6 : td.arrayLength;
     for (NSUInteger lv = 0; lv < td.mipmapLevelCount; lv++) {
         NSUInteger w = MAX(1u, td.width >> lv), h = MAX(1u, td.height >> lv), d = MAX(1u, td.depth >> lv);
@@ -140,6 +143,8 @@ static id<MTLTexture> texture_of(NSDictionary *a) {
         uint32_t *p = m.mutableBytes;
         for (NSUInteger i = 0; i < img * d / 4; i++) p[i] = rnd();
         if (isf) { float *f = m.mutableBytes; for (NSUInteger i = 0; i < img * d / 4; i++) f[i] = (rnd() & 0xffff) / 65535.0f; }
+        if (ish) { uint16_t *q = m.mutableBytes; for (NSUInteger i = 0; i < img * d / 2; i++) q[i] = (uint16_t)((rnd() % 15) << 10 | (rnd() & 0x3ff)); }   // halves below 1
+        if (pf == MTLPixelFormatRG11B10Float) for (NSUInteger i = 0; i < img * d / 4; i++) p[i] &= ~(1u << 10 | 1u << 21 | 1u << 31);   // each exponent's top bit off: finite, below 2
         if ((td.pixelFormat >= MTLPixelFormatASTC_4x4_sRGB && td.pixelFormat <= MTLPixelFormatASTC_12x12_LDR)) {   // a valid block: void-extent LDR constant colour, random colour
             for (NSUInteger i = 0; i < img * d / 16; i++) { uint8_t *b = (uint8_t *)m.mutableBytes + 16 * i; uint8_t c[8]; for (int k = 0; k < 8; k++) c[k] = rnd(); memset(b, 0xff, 8); b[0] = 0xfc; b[1] = 0xfd; memcpy(b + 8, c, 8); }
         }
