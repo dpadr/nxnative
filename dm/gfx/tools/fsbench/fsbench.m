@@ -1,6 +1,7 @@
 // fsbench: an offline benchmark of a translated pixel shader and hand-made variants of it (Nutmeg, 2026-11-10).
 //
 //   fsbench stats <lib.metallib> [fn] [colour MTLPixelFormat]         Apple's compiler statistics of the fragment stage (registers, spills, instruction mix)
+//   fsbench cstats <lib.metallib> [fn]                                 a compute kernel's statistics, threadgroup memory and threads a threadgroup
 //   fsbench run <scene.json> <out dir> <lib>...                        GPU time of each library's fragment function on one full-screen draw, and its output against the first
 //
 // The scene (written by fsbench.py from a pass dump and its uniform dumps) names the target size and formats, the shader's interpolants, and each argument of its
@@ -215,6 +216,19 @@ int main(int argc, char **argv) { @autoreleasepool {
         NSDictionary *st = nil; pipeline(vertex_fn(msl, @{}), F, @[@(argc > 4 ? atoi(argv[4]) : MTLPixelFormatRG11B10Float)], &st);
         printf("%s\t%s\n", argv[2], stat_line(st).UTF8String);
         if (getenv("FSBENCH_REMARKS")) printf("%s\n", [st[@"Remarks"] UTF8String]);
+        return 0;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "cstats")) {   // cstats <lib> [fn]: a compute kernel's statistics, its threadgroup memory and the threads Metal allows a threadgroup at that register use
+        NSError *e = nil; id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
+        NSString *fn = argc > 3 ? @(argv[3]) : @"main0";
+        id<MTLFunction> F = [L newFunctionWithName:fn constantValues:[MTLFunctionConstantValues new] error:&e]; if (!F) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
+        MTLAutoreleasedComputePipelineReflection refl = nil;
+        id<MTLComputePipelineState> p = [D newComputePipelineStateWithFunction:F options:OPT_STATS reflection:&refl error:&e];
+        if (!p) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
+        NSDictionary *all = [(id)refl respondsToSelector:@selector(performanceStatistics)] ? ((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics)) : nil, *st = nil;
+        for (id k in all) if ([all[k] isKindOfClass:NSDictionary.class]) { st = all[k]; break; }
+        printf("%s\t%sthreads=%lu width=%lu tgstatic=%lu\n", argv[2], stat_line(st).UTF8String, (unsigned long)p.maxTotalThreadsPerThreadgroup, (unsigned long)p.threadExecutionWidth, (unsigned long)p.staticThreadgroupMemoryLength);
+        if (getenv("FSBENCH_REMARKS")) printf("%s\n", [st[@"Remarks"] description].UTF8String);
         return 0;
     }
     if (argc >= 4 && !strcmp(argv[1], "mstats")) {   // mstats <mesh lib> <fragment lib> [object lib]: the mesh pipeline's statistics, each stage (entry main0 in each)

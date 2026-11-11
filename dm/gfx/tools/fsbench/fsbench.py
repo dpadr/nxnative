@@ -131,6 +131,10 @@ def v_nobs(u):     # border emulation off: no second sample (mask 0 at run time 
     return re.sub(r'(V dm_bs\(V r, constant dm_border_t\* b, uint i, T t, sampler w, A\.\.\. a\)\n\{\n)    if \(b->mask >> i & 1u\) r = dm_bmix\(r, t\.sample\(w, a\.\.\.\), b->k\[i\]\);\n', r'\1', u)
 def v_nonan(u):    # sample coordinates without the NaN → 0 scrub
     return re.sub(r'select\((\w+), (float[234]?)\(0\.0\), isnan\(\1\)\)', r'\1', u)
+def v_nanfmax(u):  # #1230's cheaper guard on 2D coordinates: fmax(c, -FLT_MAX) (NaN -> the most negative float, the same texel as 0 except through clamp-to-border); float3 (cube, 3D, array) keep the select
+    return re.sub(r'select\((\w+), (float2)\(0\.0\), isnan\(\1\)\)', r'fmax(\1, \2(-FLT_MAX))', u)
+def v_nanfmaxall(u):   # the same on every guard, cube directions included (timing only: #1230 found fmax on a cube direction as slow as the select on the M1)
+    return re.sub(r'select\((\w+), (float[234]?)\(0\.0\), isnan\(\1\)\)', r'fmax(\1, \2(-FLT_MAX))', u)
 def v_sconst(u):   # read-only storage buffers through the constant address space (preamble hoisting of uniform-address loads)
     u = re.sub(r'const device (_\w+)\* (fp_s\d+|vp_s\d+) ', r'constant \1* \2 ', u)
     return re.sub(r'\(const device (packed_uint[24])\*\)&\(\*spvDescriptorSet0\.(fp_s\d+)\)', r'(constant \1*)&(*spvDescriptorSet0.\2)', u)
@@ -152,7 +156,7 @@ def v_guard(u):    # PR #2254's loop guard (dmsh_rewrite.loop_guard, copied): ev
 def v_mark1(u):    # the pool read mark kept, but once a SIMD group when every active lane reads the same ID (a material's texture, the usual case), else per lane as before
     return re.sub(r'(uint dm_pool_mark\(constant P\* p, uint i\)\n\{\n)(.*?)(\n    return i;\n\})',
                   lambda m: m[1] + '    uint f = simd_broadcast_first(i);\n    if (simd_all(i == f) && !simd_is_first()) return i;\n' + m[2] + m[3], u, flags=re.S)
-VARIANTS = {'guard': v_guard, 'mark1': v_mark1, 'sconst': v_sconst, 'uidx': v_uidx, 'nomark': v_nomark, 'noclamp': v_noclamp, 'fast': v_fast, 'nobs': v_nobs, 'nonan': v_nonan}
+VARIANTS = {'nanfmax': v_nanfmax, 'nanfmaxall': v_nanfmaxall, 'guard': v_guard, 'mark1': v_mark1, 'sconst': v_sconst, 'uidx': v_uidx, 'nomark': v_nomark, 'noclamp': v_noclamp, 'fast': v_fast, 'nobs': v_nobs, 'nonan': v_nonan}
 
 def main():
     p = argparse.ArgumentParser(); s = p.add_subparsers(dest='cmd', required=True)
