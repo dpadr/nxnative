@@ -78,6 +78,17 @@ static NSString *stat_line(NSDictionary *s) {
     return o;
 }
 
+// The statistics dictionary inside a pipeline's performanceStatistics: a render pipeline nests it under the stage's name; a compute pipeline's nesting differs, so search for the
+// dictionary that holds the first statistic. FSBENCH_STATSKEYS=1 prints the top level's shape (for a new layout).
+static NSDictionary *find_stats(id o, int depth) {
+    if (depth == 0 && getenv("FSBENCH_STATSKEYS")) fprintf(stderr, "performanceStatistics: %s\n", [[o description] substringToIndex:MIN((NSUInteger)2000, [[o description] length])].UTF8String);
+    if ([o isKindOfClass:NSDictionary.class]) {
+        if (((NSDictionary *)o)[@(STAT_KEYS[0])]) return o;
+        for (id k in (NSDictionary *)o) { NSDictionary *r = find_stats(((NSDictionary *)o)[k], depth + 1); if (r) return r; }
+    } else if ([o isKindOfClass:NSArray.class]) for (id x in (NSArray *)o) { NSDictionary *r = find_stats(x, depth + 1); if (r) return r; }
+    return nil;
+}
+
 // ---------- scene resources ----------
 static NSMutableArray *g_res;   // every resource the argument buffers reach (useResource)
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
@@ -226,8 +237,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         MTLAutoreleasedComputePipelineReflection refl = nil;
         id<MTLComputePipelineState> p = [D newComputePipelineStateWithFunction:F options:OPT_STATS reflection:&refl error:&e];
         if (!p) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
-        NSDictionary *all = [(id)refl respondsToSelector:@selector(performanceStatistics)] ? ((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics)) : nil, *st = nil;
-        for (id k in all) if ([all[k] isKindOfClass:NSDictionary.class]) { st = all[k]; break; }
+        NSDictionary *st = [(id)refl respondsToSelector:@selector(performanceStatistics)] ? find_stats(((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics)), 0) : nil;
         printf("%s\t%sthreads=%lu width=%lu tgstatic=%lu\n", argv[2], stat_line(st).UTF8String, (unsigned long)p.maxTotalThreadsPerThreadgroup, (unsigned long)p.threadExecutionWidth, (unsigned long)p.staticThreadgroupMemoryLength);
         if (getenv("FSBENCH_REMARKS")) printf("%s\n", [st[@"Remarks"] description].UTF8String);
         return 0;
@@ -259,7 +269,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             id<MTLFunction> F = [L newFunctionWithName:fn constantValues:[MTLFunctionConstantValues new] error:&e]; if (!F) { fprintf(stderr, "%s: no %s\n", argv[4 + i], fn.UTF8String); return 1; }
             MTLAutoreleasedComputePipelineReflection refl = nil; id<MTLComputePipelineState> p = [D newComputePipelineStateWithFunction:F options:OPT_STATS reflection:&refl error:&e];
             if (!p) { fprintf(stderr, "%s: %s\n", argv[4 + i], e.description.UTF8String); return 1; }
-            NSDictionary *all = ((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics)), *st = nil; for (id k in all) if ([all[k] isKindOfClass:NSDictionary.class]) { st = all[k]; break; }
+            NSDictionary *st = find_stats(((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics)), 0);
             [names addObject:[[@(argv[4 + i]) lastPathComponent] stringByDeletingPathExtension]]; [pso addObject:p]; [fns addObject:F];
             printf("stats\t%s\t%sthreads=%lu\n", [names[i] UTF8String], stat_line(st).UTF8String, (unsigned long)p.maxTotalThreadsPerThreadgroup);
             if (p.maxTotalThreadsPerThreadgroup < tgs.width * tgs.height * tgs.depth) { printf("error\t%s: %lu threads a group allowed, the dispatch needs %lu\n", [names[i] UTF8String], (unsigned long)p.maxTotalThreadsPerThreadgroup, (unsigned long)(tgs.width * tgs.height * tgs.depth)); return 1; }
