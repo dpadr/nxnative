@@ -146,7 +146,10 @@ def v_guard(u):    # PR #2254's loop guard (dmsh_rewrite.loop_guard, copied): ev
         out.append(l)
     for at in sorted(used, reverse=True): out.insert(at, '    uint dm_lg = 0u;')
     return '\n'.join(out)
-VARIANTS = {'guard': v_guard, 'sconst': v_sconst, 'uidx': v_uidx, 'nomark': v_nomark, 'noclamp': v_noclamp, 'fast': v_fast, 'nobs': v_nobs, 'nonan': v_nonan}
+def v_mark1(u):    # the pool read mark kept, but once a SIMD group when every active lane reads the same ID (a material's texture, the usual case), else per lane as before
+    return re.sub(r'(uint dm_pool_mark\(constant P\* p, uint i\)\n\{\n)(.*?)(\n    return i;\n\})',
+                  lambda m: m[1] + '    uint f = simd_broadcast_first(i);\n    if (simd_all(i == f) && !simd_is_first()) return i;\n' + m[2] + m[3], u, flags=re.S)
+VARIANTS = {'guard': v_guard, 'mark1': v_mark1, 'sconst': v_sconst, 'uidx': v_uidx, 'nomark': v_nomark, 'noclamp': v_noclamp, 'fast': v_fast, 'nobs': v_nobs, 'nonan': v_nonan}
 
 def main():
     p = argparse.ArgumentParser(); s = p.add_subparsers(dest='cmd', required=True)
