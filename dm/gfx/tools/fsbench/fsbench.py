@@ -26,10 +26,11 @@ def compile_msl(src, lib, extra=()):
 WRAP = {0: 2, 1: 0, 2: 4, 3: 4, 4: 4, 5: 3, 6: 1, 7: 2}
 # NVN min filter: 0 nearest, 1 linear, 2 nearest-mip-nearest, 3 linear-mip-nearest, 4 nearest-mip-linear, 5 linear-mip-linear
 def sampler(m):
-    mn = int(m['min']); return {'min': mn in (1, 3, 5), 'mag': int(m['mag']) == 1, 'mip': 0 if mn < 2 else 1 if mn < 4 else 2,
+    mn = int(m['min']); return {**({'cmp': int(m['cmpf']) - 1} if m.get('cmpf') and int(m.get('cmpe', 0)) else {}),   # NVN compare (enabled/func, NEVER 1 … ALWAYS 8) → MTLCompareFunction (Never 0 … Always 7)
+                               'min': mn in (1, 3, 5), 'mag': int(m['mag']) == 1, 'mip': 0 if mn < 2 else 1 if mn < 4 else 2,
                                'wrap': [WRAP.get(int(x), 0) for x in m['wrap'].split(',')], 'aniso': int(m['aniso']),
                                'lodmin': float(m['lod'].split('..')[0]), 'lodmax': float(m['lod'].split('..')[1])}
-TARGET = {2: '2d', 3: 'cube', 7: '3d', 5: '2da', 1: '2d'}
+TARGET = {2: '2d', 3: '2da', 5: 'cube', 7: '3d', 1: '2d'}   # MTLTextureType numbering (the dump's target=); the shader's declaration wins (scene)
 
 def draw_lines(log, frame, pas, key, nth):
     """The [pass] B lines of the nth draw (0-based) of shader key in that pass: those between its last 'K <pass> st1 key=<key>' and the draw's 'd' line"""
@@ -47,8 +48,8 @@ def scene(a):
         if m: cb[int(m[1])] = (m[2], int(m[3]))
         m = re.search(r' st1 tex reg(\d+) .*fmt=(\d+) (\d+)x(\d+)x(\d+) view_lv=(\d+)\+(\d+) .*array=(\d+) target=(\d+)', l)
         if m: tex[int(m[1])] = {'fmt': int(m[2]), 'w': int(m[3]), 'h': int(m[4]), 'd': max(int(m[5]), int(m[8])), 'mips': int(m[7]), 'type': TARGET.get(int(m[9]), '2d')}
-        m = re.search(r' st1 samp reg(\d+) sid=\d+ mag=(\d+) min=(\d+) .*wrap=([\d,]+) border=\S+ lod=(\S+) bias=\S+ aniso=(\d+)', l)
-        if m: samp[int(m[1])] = sampler({'mag': m[2], 'min': m[3], 'wrap': m[4], 'lod': m[5], 'aniso': m[6]})
+        m = re.search(r' st1 samp reg(\d+) sid=\d+ mag=(\d+) min=(\d+) .*wrap=([\d,]+) border=\S+ lod=(\S+) bias=\S+ aniso=(\d+)(?: cmp=(\d+)/(\d+))?', l)
+        if m: samp[int(m[1])] = sampler({'mag': m[2], 'min': m[3], 'wrap': m[4], 'lod': m[5], 'aniso': m[6], 'cmpe': m[7], 'cmpf': m[8]})
         m = re.search(r' st1 sbufp reg(\d+) \w+ addr=0x[0-9a-f]+ size=(\d+)', l)
         if m: sb[int(m[1])] = int(m[2])
     att = [re.search(r' c(\d+) .*fmt=(\d+) (\d+)x(\d+)', l) for l in all_lines if re.match(rf'\[pass\] F{a.frame} P {a.pas} c\d+ ', l)]
@@ -56,7 +57,7 @@ def scene(a):
     d = os.path.dirname(os.path.abspath(a.out)); bufs = os.path.join(d, 'buf'); os.makedirs(bufs, exist_ok=True)
     def wfile(name, data):
         p = os.path.join(bufs, name); open(p, 'wb').write(data); return p
-    rich = a.fill == 'rich'
+    rich = a.fill == 'rich'; msl_src = open(a.msl).read()
     args = []
     for b in j['bindings']:
         i, k = b['arg_id'], b['kind']
@@ -91,7 +92,9 @@ def scene(a):
             args.append({'id': i, 'kind': 'buffer', 'file': wfile(f'sb{r}.bin', bytes(w)), 'size': len(w)})
         elif k == 'tex':
             if b['reg'] not in tex: sys.exit(f'no texture bound at reg {b["reg"]} in the dump')
-            args.append({'id': i, 'kind': 'tex', **tex[b['reg']]})
+            t = dict(tex[b['reg']]); d = re.search(r'(\w+)<[^>]*> \w+ \[\[id\(%d\)\]\]' % i, msl_src)   # the type the shader declares (the dump's target is Metal's numbering: 3 is a 2D array, not a cube)
+            if d: t['type'] = {'texture2d': '2d', 'depth2d': '2d', 'texture2d_array': '2da', 'depth2d_array': '2da', 'texturecube': 'cube', 'depthcube': 'cube', 'texture3d': '3d'}.get(d[1], t['type'])
+            args.append({'id': i, 'kind': 'tex', **t})
         elif k == 'samp_tex': args.append({'id': i, 'kind': 'samp', **samp.get(b['reg'], {'min': 1, 'mag': 1, 'mip': 2, 'wrap': [0, 0, 0], 'aniso': 1})})
         elif k == 'tex_pool':
             arr = 'array' in b['elem']

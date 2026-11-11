@@ -163,6 +163,7 @@ static id<MTLSamplerState> sampler_of(NSDictionary *a) {
     MTLSamplerAddressMode am[] = {MTLSamplerAddressModeRepeat, MTLSamplerAddressModeMirrorRepeat, MTLSamplerAddressModeClampToEdge, MTLSamplerAddressModeClampToBorderColor, MTLSamplerAddressModeMirrorClampToEdge};
     sd.sAddressMode = am[[w[0] intValue]]; sd.tAddressMode = am[[w[1] intValue]]; sd.rAddressMode = am[[w[2] intValue]];
     sd.borderColor = MTLSamplerBorderColorOpaqueWhite;
+    if (a[@"cmp"]) sd.compareFunction = (MTLCompareFunction)[a[@"cmp"] intValue];   // a depth-compare sampler (the shader's sample_compare / gather_compare)
     sd.maxAnisotropy = MAX(1, [a[@"aniso"] intValue]);
     sd.lodMinClamp = [a[@"lodmin"] floatValue]; sd.lodMaxClamp = a[@"lodmax"] ? [a[@"lodmax"] floatValue] : FLT_MAX;
     sd.supportArgumentBuffers = YES;
