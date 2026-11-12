@@ -1621,8 +1621,10 @@ static uint64_t g_setrt_n;   // render target changes so far (pass_split_try: sp
 static int g_split_resume;   // the pass was split at this draw: it opens again where the dispatch scan already looked (cs_hoist_try)
 static int g_vis_need;
 static int g_last_end_relaxed, g_game_barrier, g_q2_rel0, g_q2_gb0;   // DM_NVN_MTLQ2: the draw-pass barrier state as this submission began (restored when it goes to the second queue: see mtl_sub_commit)
+static int g_rel_pre, g_rel_act;   // g_last_end_relaxed as it was before mtl_queue_activate cleared it, and whether it ran since the last submission began
+static uint64_t g_m0_serial, g_cur_serial;   // the NVN queue whose submission went last to the first Metal queue; the active one (mtl_queue_activate)
 void mtl_sub_begin(void) {
-    g_q2_rel0 = g_last_end_relaxed; g_q2_gb0 = g_game_barrier;
+    g_q2_rel0 = g_rel_act ? g_rel_pre : g_last_end_relaxed; g_q2_gb0 = g_game_barrier; g_rel_act = 0;
     mtl_init(); g_sub_serial++; g_seg = 0; g_vis_need = 1; g_sub_segs = 0;   // its first samples-passed reset or report decides (vis_need_on)
     treg_sparse_notes();   // the mappings made before this submission
     if (g_pkg_kept) { g_pkg_kept = 0; nvn_dirty_touch(); } seg_clk_put(g_sclk); g_sclk = NULL;
@@ -2856,6 +2858,7 @@ uint64_t mtl_sub_commit(void) {
     // queue only, so its encoders' full end barriers order nothing on queue 0, and its game barriers order its own NVN queue, whose hand-offs to queue 0 are cross-queue waits (V1). Left
     // as they were, every second-queue piece made the next draw pass on queue 0 take the full consumer barrier (enc_r_begin_pass): smoke e2v2s-a2, full 9208 against 8904 on one queue
     if (g_q2_mq == 1) { g_last_end_relaxed = g_q2_rel0; g_game_barrier = g_q2_gb0; }
+    else g_m0_serial = g_cur_serial;   // mtl_queue_activate compares the next queue with it
     cb_seal();   // before the fence and the writes it counts
     g_cut_copy = 0;
     own_ghost_trim();   // idle finalized textures past the ghost table's size go behind this submission's fence
@@ -8268,6 +8271,12 @@ static void queue_program_preserve(void) {
 }
 void mtl_queue_activate(uint64_t serial) {   // caller holds the submission lock
     if (g_active_queue && g_active_queue->serial == serial) return;
+    // Another NVN queue's work begins here (PR #2523, 61967a56): the relaxed end barrier of the last draw pass (DM_NVN_BARRIER=game) orders this queue's own next pass only as far as
+    // that queue's nvnCommandBufferBarrier bits ask, and this queue's work after an event or sync wait must see all of the other queue's writes, vertex and indirect fetch included.
+    // Its first pass takes the full barrier when the last work on the first Metal queue was another NVN queue's. DM_NVN_MTLQ2: work that went to the second queue is ordered by
+    // the cross-queue wait the hand-off encodes (a command buffer boundary), and leaves the first queue's state as it found it (mtl_sub_commit)
+    g_rel_pre = g_last_end_relaxed; g_rel_act = 1; g_cur_serial = serial;
+    if (serial != g_m0_serial) g_last_end_relaxed = 0;
     if (g_active_queue) { g_active_queue->s = S; g_active_queue->r = R; g_active_queue->rc_skip=g_rc_skip; }
     queue_state *q = g_queue_states;
     while (q && q->serial != serial) q = q->next;
