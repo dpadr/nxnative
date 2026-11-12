@@ -2109,6 +2109,11 @@ static void power_line(uint64_t frame) {
         { void mtl_tf_stats(uint64_t v[4]); static uint64_t ptf[4]; uint64_t tf[4]; mtl_tf_stats(tf);
           if (tf[0] + tf[1] > ptf[0] + ptf[1]) LOG("[nvn] transform feedback up to frame %llu, per frame: %.1f captures with the state on the CPU, %.1f through tf_prepare, in %.1f passes with %.1f barriers inside them", frame, (tf[0] - ptf[0]) / nf, (tf[1] - ptf[1]) / nf, (tf[2] - ptf[2]) / nf, (tf[3] - ptf[3]) / nf);
           memcpy(ptf, tf, sizeof ptf); }
+        { static uint64_t pd[NQD_N+1]; uint64_t d[NQD_N+1]; nq_defer_stats(d);   // DM_NVN_QDEFER
+          if (d[NQD_N] != pd[NQD_N] || d[NQD_DEFER] != pd[NQD_DEFER]) LOG("[nvn] queue defer up to frame %llu, per frame: pieces held %.2f (another queue's node went first %.2f times); held pieces run because nothing else qualified %.2f, at the cap %.2f, before a present %.2f, before a later frame %.2f, before a piece of the other class %.2f",
+            frame, (d[NQD_N] - pd[NQD_N]) / nf, (d[NQD_DEFER] - pd[NQD_DEFER]) / nf, (d[NQD_RUN_NONE_ELSE] - pd[NQD_RUN_NONE_ELSE]) / nf, (d[NQD_RUN_CAP] - pd[NQD_RUN_CAP]) / nf,
+            (d[NQD_RUN_BEFORE_PRESENT] - pd[NQD_RUN_BEFORE_PRESENT]) / nf, (d[NQD_RUN_LATER_FRAME] - pd[NQD_RUN_LATER_FRAME]) / nf, (d[NQD_RUN_OTHER_CLASS] - pd[NQD_RUN_OTHER_CLASS]) / nf);
+          memcpy(pd, d, sizeof pd); }
         char rs[400]; mtl_res_stats(rs, sizeof rs); static uint64_t pbs, pbf; uint64_t bs, bf; mtl_barrier_stats(&bs, &bf);
         uint64_t mtl_cut_count(void), mtl_copy_cut_count(void), mtl_blit_splits(void); void mtl_ubd_stats(uint64_t *, uint64_t *); static uint64_t pcut, pccut, pbsp, pud, puc; uint64_t cut = mtl_cut_count(), ccut = mtl_copy_cut_count(), bsp = mtl_blit_splits(), ud, uc; mtl_ubd_stats(&ud, &uc);
         void mtl_ubp_stats(uint64_t *, uint64_t *, uint64_t *); static uint64_t ppm, ppr, ppf; uint64_t pm, pr, pf_; mtl_ubp_stats(&pm, &pr, &pf_);

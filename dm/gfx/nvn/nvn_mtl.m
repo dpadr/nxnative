@@ -2604,6 +2604,7 @@ int mtl_q2_trace(void) {
     if (!init) { const char *e = getenv("DM_NVN_MTLQ2_TRACE"); if (e) { char *x; a = strtoull(e, &x, 10); b = *x == '-' ? strtoull(x + 1, NULL, 10) : a + 60; } init = 1; }
     if (!g_q4b) return 0; uint64_t f = atomic_load(&g_cur_frame); return f >= a && f <= b;
 }
+int mtl_q2_on(void) { return q2_on(); }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
 int mtl_q2_strict(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_STRICT"); v = e && atoi(e) == 1; } return v; }
 // Out-of-order completion: the highest fence through which every fence is done, from done (g_fdone holds each done fence's number in its slot)
 static uint64_t q2_done_through(uint64_t done) { while (g_fdone[(done + 1) % POST_RING] == done + 1) done++; return done; }
@@ -5586,7 +5587,7 @@ static int sw_mode(const char *name, int dflt) {
     return m;
 }
 static inline int sw_on(int m) { return sw_on_at(m, atomic_load_explicit(&g_ab_phase, memory_order_relaxed)); }
-int mtl_sw_mode(const char *name, int dflt) { return sw_mode(name, dflt); }   // for hle_nvn.c's switches (DM_RT_PRESENT, DM_FRAME_WG): the same 0 / 1 / ab[:k,k/n] modes and [ab] lines
+int mtl_sw_mode(const char *name, int dflt) { return sw_mode(name, dflt); }   // for switches outside this file (hle_nvn.c's DM_RT_PRESENT, DM_FRAME_WG; DM_NVN_QDEFER in nvn_queue.inc): the same 0 / 1 / ab[:k,k/n] modes and [ab] lines
 int mtl_sw_on(int m) { return sw_on(m); }
 int sw_on_(int m) { return sw_on(m); }   // DM_NVN_MTLQ2 (q2_on, above sw_on)
 // Each phase is reported once its frames' GPU times have arrived (8 frames late) as an [ab] line: the switches on in it, GPU time and whole frame time (p50 / p90 / mean over the phase
