@@ -317,9 +317,10 @@ int main(int argc, char **argv) { @autoreleasepool {
                     [got addObject:m]; }
             }
             if (!ref) { ref = got; printf("output\t%s\t%lu written resources\n", [names[i] UTF8String], (unsigned long)got.count); continue; }
-            // A kernel that appends through atomics (atomic_fetch_add on a counter, then a write at the slot it got) writes the same records in an order the GPU's scheduling
-            // decides: the same library differs from itself between dispatches (Ocarina of Time's foliage kernels 510c344f and e855420a: 8-17 words of millions, 11-11). So each
-            // resource is also compared as a multiset of its 32-bit words (both sorted): "same as a multiset" with words differing in place is append order, not a different result
+            // A kernel can differ from itself between dispatches: records appended through an atomic counter land in an order the GPU's scheduling decides, and racing
+            // writes or atomic accumulation give different values. Ocarina of Time's foliage kernels 510c344f and e855420a differ from copies of themselves in 8-17 words of
+            // millions, as many by value as in place (races, not order; 11-12). So each resource is also compared as a multiset of its 32-bit words (sorted, merge walk):
+            // "same as a multiset" is append order; a multiset count near the in-place one is changed values. Compare a variant's count with the base's against itself
             NSUInteger words = 0, diff = 0, udiff = 0;
             for (NSUInteger j = 0; j < got.count; j++) { NSData *a = ref[j], *b = got[j]; const uint32_t *x = a.bytes, *y = b.bytes; NSUInteger n = MIN(a.length, b.length) / 4, d = 0; words += n; for (NSUInteger w = 0; w < n; w++) d += x[w] != y[w];
                 diff += d; if (!d) continue;
