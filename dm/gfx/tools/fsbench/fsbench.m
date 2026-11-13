@@ -2,7 +2,7 @@
 //
 //   fsbench stats <lib.metallib> [fn] [colour MTLPixelFormat]         Apple's compiler statistics of the fragment stage (registers, spills, instruction mix)
 //   fsbench cstats <lib.metallib> [fn]                                 a compute kernel's statistics, threadgroup memory and threads a threadgroup
-//   fsbench crun <scene.json> <out dir> <lib>...                       a compute kernel: written resources against the first library, time a dispatch
+//   fsbench crun <scene.json> <out dir> <lib>...                       a compute kernel: written resources against the first library (in place, and as a multiset of words for append order), time a dispatch
 //   fsbench run <scene.json> <out dir> <lib>...                        GPU time of each library's fragment function on one full-screen draw, and its output against the first
 //
 // The scene (written by fsbench.py from a pass dump and its uniform dumps) names the target size and formats, the shader's interpolants, and each argument of its
@@ -87,6 +87,13 @@ static NSDictionary *find_stats(id o, int depth) {
         for (id k in (NSDictionary *)o) { NSDictionary *r = find_stats(((NSDictionary *)o)[k], depth + 1); if (r) return r; }
     } else if ([o isKindOfClass:NSArray.class]) for (id x in (NSArray *)o) { NSDictionary *r = find_stats(x, depth + 1); if (r) return r; }
     return nil;
+}
+
+// Every statistics dictionary in a pipeline's performanceStatistics, with the path of keys that leads to it (a mesh pipeline: the object, mesh and fragment stages).
+static void print_stages(const char *lib, id o, NSString *path) {
+    if (![o isKindOfClass:NSDictionary.class]) return;
+    if (((NSDictionary *)o)[@(STAT_KEYS[0])]) { printf("%s\t%s\t%s\n", lib, path.length ? path.UTF8String : "(top)", stat_line(o).UTF8String); return; }
+    for (NSString *k in (NSDictionary *)o) print_stages(lib, ((NSDictionary *)o)[k], path.length ? [NSString stringWithFormat:@"%@/%@", path, k] : k);
 }
 
 // ---------- scene resources ----------
@@ -246,7 +253,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         NSError *e = nil; id<MTLFunction> f[3] = {nil, nil, nil};
         for (int i = 0; i < 3 && 2 + i < argc; i++) {
             id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2 + i])] error:&e]; if (!L) { fprintf(stderr, "%s: %s\n", argv[2 + i], e.description.UTF8String); return 1; }
-            f[i] = [L newFunctionWithName:@"main0"]; if (!f[i]) { fprintf(stderr, "%s: no main0 (%s)\n", argv[2 + i], [L.functionNames componentsJoinedByString:@" "].UTF8String); return 1; }
+            NSError *fe = nil; f[i] = [L newFunctionWithName:@"main0" constantValues:[MTLFunctionConstantValues new] error:&fe]; if (!f[i]) { fprintf(stderr, "%s: no main0 (%s)\n", argv[2 + i], [L.functionNames componentsJoinedByString:@" "].UTF8String); return 1; }
         }
         MTLMeshRenderPipelineDescriptor *md = [MTLMeshRenderPipelineDescriptor new];
         md.meshFunction = f[0]; md.fragmentFunction = f[1]; md.objectFunction = f[2];
@@ -255,7 +262,8 @@ int main(int argc, char **argv) { @autoreleasepool {
         id p = [D newRenderPipelineStateWithMeshDescriptor:md options:OPT_STATS reflection:&refl error:&e];
         if (!p) { fprintf(stderr, "mesh pipeline: %s\n", e.description.UTF8String); return 1; }
         NSDictionary *st = ((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics));
-        for (NSString *stage in st) if ([st[stage] isKindOfClass:[NSDictionary class]]) printf("%s\t%s\t%s\n", argv[2], stage.UTF8String, stat_line(st[stage]).UTF8String);
+        if (getenv("FSBENCH_STATSKEYS")) fprintf(stderr, "performanceStatistics keys: %s\n", [[st allKeys] componentsJoinedByString:@" | "].UTF8String);
+        print_stages(argv[2], st, @"");
         return 0;
     }
     if (argc >= 5 && !strcmp(argv[1], "crun")) {   // crun <scene.json> <out dir> <lib>...: a compute kernel: outputs against the first library (fresh inputs from one seed each), time a dispatch
@@ -309,8 +317,18 @@ int main(int argc, char **argv) { @autoreleasepool {
                     [got addObject:m]; }
             }
             if (!ref) { ref = got; printf("output\t%s\t%lu written resources\n", [names[i] UTF8String], (unsigned long)got.count); continue; }
-            NSUInteger words = 0, diff = 0; for (NSUInteger j = 0; j < got.count; j++) { NSData *a = ref[j], *b = got[j]; const uint32_t *x = a.bytes, *y = b.bytes; NSUInteger n = MIN(a.length, b.length) / 4; words += n; for (NSUInteger w = 0; w < n; w++) diff += x[w] != y[w]; }
-            printf("diff\t%s\t%s\twords differing %lu of %lu (%.4f%%)\n", [names[i] UTF8String], diff ? "not exact" : "bit-exact", (unsigned long)diff, (unsigned long)words, 100.0 * diff / MAX(words, (NSUInteger)1));
+            // A kernel that appends through atomics (atomic_fetch_add on a counter, then a write at the slot it got) writes the same records in an order the GPU's scheduling
+            // decides: the same library differs from itself between dispatches (Ocarina of Time's foliage kernels 510c344f and e855420a: 8-17 words of millions, 11-11). So each
+            // resource is also compared as a multiset of its 32-bit words (both sorted): "same as a multiset" with words differing in place is append order, not a different result
+            NSUInteger words = 0, diff = 0, udiff = 0;
+            for (NSUInteger j = 0; j < got.count; j++) { NSData *a = ref[j], *b = got[j]; const uint32_t *x = a.bytes, *y = b.bytes; NSUInteger n = MIN(a.length, b.length) / 4, d = 0; words += n; for (NSUInteger w = 0; w < n; w++) d += x[w] != y[w];
+                diff += d; if (!d) continue;
+                uint32_t *sx = malloc(n * 4), *sy = malloc(n * 4); memcpy(sx, x, n * 4); memcpy(sy, y, n * 4);
+                int (^cmp)(const void *, const void *) = ^int(const void *p, const void *q) { uint32_t u = *(const uint32_t *)p, v = *(const uint32_t *)q; return u < v ? -1 : u > v; };
+                qsort_b(sx, n, 4, cmp); qsort_b(sy, n, 4, cmp);   // a merge walk: the words of a that b lacks (a value changed in one place shifts every later position, so not a positional compare)
+                NSUInteger p = 0, q = 0, m = 0; while (p < n && q < n) { if (sx[p] == sy[q]) { m++; p++; q++; } else if (sx[p] < sy[q]) p++; else q++; } udiff += n - m; free(sx); free(sy); }
+            printf("diff\t%s\t%s\twords differing %lu of %lu (%.4f%%)%s\n", [names[i] UTF8String], diff ? "not exact" : "bit-exact", (unsigned long)diff, (unsigned long)words, 100.0 * diff / MAX(words, (NSUInteger)1),
+                   !diff ? "" : udiff ? [NSString stringWithFormat:@"; as a multiset of words: %lu differ", (unsigned long)udiff].UTF8String : "; same as a multiset of words (append order)");
         }
         id<MTLBuffer> ab = encode();   // timing: one set of resources, rounds rotated over the libraries and a null kernel, P dispatches a command buffer
         for (int w = 0; w < 3; w++) for (int i = 0; i <= NL; i++) { id<MTLCommandBuffer> cb = [q commandBuffer]; for (int p = 0; p < P; p++) disp(cb, pso[i], ab); [cb commit]; [cb waitUntilCompleted]; }
