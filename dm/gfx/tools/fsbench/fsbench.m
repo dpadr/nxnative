@@ -230,7 +230,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (argc >= 3 && !strcmp(argv[1], "stats")) {
         NSError *e = nil;
         id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
-        id<MTLFunction> F = [L newFunctionWithName:argc > 3 ? @(argv[3]) : @"main0"];
+        id<MTLFunction> F = [L newFunctionWithName:argc > 3 ? @(argv[3]) : @"main0" constantValues:[MTLFunctionConstantValues new] error:nil];   // specialized with none set: a library with function constants (dm_border_off) refuses a plain function
         NSString *msl = [NSString stringWithContentsOfFile:[[@(argv[2]) stringByDeletingPathExtension] stringByAppendingPathExtension:@"metal"] encoding:NSUTF8StringEncoding error:nil] ?: @"";
         NSDictionary *st = nil; pipeline(vertex_fn(msl, @{}), F, @[@(argc > 4 ? atoi(argv[4]) : MTLPixelFormatRG11B10Float)], &st);
         printf("%s\t%s\n", argv[2], stat_line(st).UTF8String);
@@ -362,7 +362,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         if (i < NL) {
             id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[4 + i])] error:&e];
             if (!L) { fprintf(stderr, "%s: %s\n", argv[4 + i], e.description.UTF8String); return 1; }
-            ff = [L newFunctionWithName:fn]; if (!ff) { fprintf(stderr, "%s: no %s\n", argv[4 + i], fn.UTF8String); return 1; }
+            ff = [L newFunctionWithName:fn constantValues:[MTLFunctionConstantValues new] error:nil]; if (!ff) { fprintf(stderr, "%s: no %s\n", argv[4 + i], fn.UTF8String); return 1; }
             [names addObject:[[@(argv[4 + i]) lastPathComponent] stringByDeletingPathExtension]];
             if (!f0) f0 = ff;
         } else { ff = nullf; [names addObject:@"(null)"]; }
