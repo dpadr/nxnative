@@ -186,7 +186,7 @@ static int fg_setup(NSUInteger iw, NSUInteger ih, NSUInteger ow, NSUInteger oh, 
         if (!FG.q) {   // a feedback queue of its own: a second descriptor given g_feedback_q released it once too often when it went away (SIGTRAP in dispatch_release at the first set-up)
             static dispatch_queue_t fbq; if (!fbq) fbq = dispatch_queue_create("dm.nvn.framegen-feedback", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
             MTL4CommandQueueDescriptor *qd = [MTL4CommandQueueDescriptor new]; qd.feedbackQueue = fbq; qd.label = @"framegen";
-            FG.q = [g_dev newMTL4CommandQueueWithDescriptor:qd error:&err]; FG.ev = [g_dev newSharedEvent]; if (FG.q) [FG.q addResidencySet:g_res]; }
+            FG.q = [g_dev newMTL4CommandQueueWithDescriptor:qd error:&err]; FG.ev = [g_dev newSharedEvent]; if (FG.q && !g_res_cb) [FG.q addResidencySet:g_res]; }   // DM_RES_CB (#2715): named on each of the generator's command buffers instead
         MTLFXSpatialScalerDescriptor *sd = [MTLFXSpatialScalerDescriptor new];
         sd.colorTextureFormat = MTLPixelFormatRGBA16Float; sd.outputTextureFormat = MTLPixelFormatRGBA16Float; sd.inputWidth = iw; sd.inputHeight = ih; sd.outputWidth = ow; sd.outputHeight = oh;
         sd.colorProcessingMode = sc.colorProcessingMode;
@@ -399,7 +399,7 @@ static uint64_t fg_job(const tex_t *t, const int crop[4], int *slot) {
         [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit visibilityOptions:resource_vis()];
         [ce copyFromTexture:FG.cv sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(FG.ow, FG.oh, 1) toTexture:FG.cv1[j] destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
         [ce barrierAfterStages:MTLStageBlit beforeQueueStages:MTLStageAll visibilityOptions:resource_vis()];
-        [ce endEncoding]; [qc endCommandBuffer];
+        [ce endEncoding]; if (g_res_cb) res_use(qc); [qc endCommandBuffer];
     }
     [FG.jalloc[j] reset]; id<MTL4CommandBuffer> cb = FG.jcb[j]; [cb beginCommandBufferWithAllocator:FG.jalloc[j]];
     MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
@@ -440,6 +440,7 @@ static uint64_t fg_job(const tex_t *t, const int crop[4], int *slot) {
             [en endEncoding];
         } else { MLOG("[RED] frame generation: no render encoder for the window picture"); show = 0; }
     }
+    if (g_res_cb) res_use(cb);   // DM_RES_CB (#2715)
     [cb endCommandBuffer];
     MTL4CommitOptions *o = [MTL4CommitOptions new];
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
@@ -493,6 +494,7 @@ static uint64_t fg_compose(const tex_t *t, const int crop[4], int *slot) {
     [en setViewport:(MTLViewport){0, 0, dst.width, dst.height, 0, 1}]; [en setScissorRect:(MTLScissorRect){0, 0, dst.width, dst.height}];
     [en setRenderPipelineState:FG.comp_pso]; [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [en endEncoding];
+    if (g_res_cb) res_use(cb);   // DM_RES_CB (#2715)
     [cb endCommandBuffer];
     pthread_mutex_lock(&g_res_mu); [g_q4 commit:&cb count:1]; pthread_mutex_unlock(&g_res_mu);
     *slot = k;
@@ -589,6 +591,7 @@ static int present_gen(const tex_t *t, double hold, const int crop[4]) {
     id<MTL4CommandBuffer> cb = g_fg_pcb[i];
     [cb beginCommandBufferWithAllocator:g_fg_palloc[i]];
     int kind = present_encode_m4(cb, src, dr.texture, crop, g_fg_puv[i], pq == g_q4 ? &g_fx_present : NULL);
+    if (g_res_cb) res_use(cb);   // DM_RES_CB (#2715)
     [cb endCommandBuffer];
     if (!kind) { [pq signalDrawable:dr]; return 0; }
     MTL4CommitOptions *o = [MTL4CommitOptions new];
