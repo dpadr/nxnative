@@ -60,6 +60,10 @@ def frame_step(ctx):
 # decision read). The update's fingerprint is required too: +0x8 and +0x174 are its fields
 drs_controller = (   # drs_stub.s, assembled with clang; x0 the controller, x16 the state page (the ADRP before it)
     0xb9404211, 0x35000071, 0x2a1f03e0, 0xd65f03c0,                                                   # off (state +0x40 0): level 0
+    # test switch DM_DR_LEVEL (state +0x44 = level + 1, 0 = unset): the level is pinned there, clamped to 0 .. the level count (+0x1a0) - 1, and the rules below do not run.
+    # For measuring GPU time against render size (the game's counters still pace the steps toward it); not a player setting
+    0xb9404611, 0x34000151, 0xb941a003, 0x51000469, 0x51000620, 0x6b09001f, 0x1a89d000, 0x7100001f,   # ldr w17,[x16,#0x44]; cbz w17, past; ldr w3,[x0,#0x1a0]; sub w9,w3,#1; sub w0,w17,#1; cmp w0,w9; csel w0,w0,w9,le; cmp w0,#0
+    0x1a9fa000, 0xb9020600, 0xd65f03c0,                                                               # csel w0,w0,wzr,ge; str w0,[x16,#0x204]; ret
     0xbd401001, 0xbd400202, 0x1e202048, 0x540000ed, 0x52a84e0a, 0x1e270140, 0x1e202040, 0x5400006a,   # threshold, × 60 / the target fps (state +0, a float) under 60
     0x1e200821, 0x1e221821,
     0xbd42a202, 0x1e202048, 0x5400004d, 0x1e220821,                                                   # × the budget factor (state +0x2a0, a float; 0 or less: none): ldr s2,[x16,#0x2a0]; fcmp s2,#0.0; b.le +2; fmul s1,s1,s2
