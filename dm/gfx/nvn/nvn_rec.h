@@ -326,7 +326,7 @@ static void *rec_thread(void *arg) {
         }
         rec_blk *b = g_rb_head; g_rb_head = b->next; if (!g_rb_head) g_rb_tail = NULL; g_rb_busy = 1;
         pthread_mutex_unlock(&g_rb_mu);
-        nvn_rt_tick(rt);
+        nvn_rt_tick(rt); { void dm_frame_wg_join(void); dm_frame_wg_join(); }   // DM_FRAME_WG=ab: leaves in an off phase, joins again in an on one
         @autoreleasepool { for (int i = 0; i < b->n; i++) rec_exec(&b->r[i]); }
         pthread_mutex_lock(&g_rb_mu);
         b->n = 0; b->next = g_rb_free; g_rb_free = b; g_rb_busy = 0;

@@ -1927,12 +1927,13 @@ uint64_t mtl_present_screen_wait(double period);   // nvn_mtl.m
 // are made by AudioWorkIntervalCreate (AudioToolbox, looked up at run time), the documented way for an app's own real-time threads with a cadence of their own.
 // Off by default: on the same iPad, standing or turning the camera at thermal state 0, it held the translation thread at 3.8 GHz (3.3 ms a frame, against 4.75 ms at 2.6 GHz
 // without it) for 27% more CPU power (1.94 against 1.52 W) and no fewer dropped frames (none either way); whether it keeps the game off the efficiency cores in play is the player's test
-static os_workgroup_interval_t g_fwg; static int g_fwg_state;   // 0 not tried, 1 made, -1 off or failed
+static os_workgroup_interval_t g_fwg; static int g_fwg_state, g_fwg_mode;   // state: 0 not tried, 1 made, -1 off or failed; mode: mtl_sw_mode (1 on, ab[:k,k/n] alternating with DM_AB)
+static int fwg_act(void) { return mtl_sw_on(g_fwg_mode); }   // in an off DM_AB phase no interval runs and the frame threads leave the workgroup (they join again at their next piece of work)
 static __thread int t_fwg_joined; static __thread os_workgroup_join_token_s t_fwg_tok;
 static uint64_t g_fwg_joins, g_fwg_fail;
 static int fwg_get(void) {
     if (g_fwg_state) return g_fwg_state > 0;
-    const char *e = getenv("DM_FRAME_WG"); if (!(e && atoi(e))) { g_fwg_state = -1; return 0; }   // off unless asked for (launcher: Deadline boost)
+    g_fwg_mode = mtl_sw_mode("DM_FRAME_WG", 0); if (!g_fwg_mode) { g_fwg_state = -1; return 0; }   // off unless asked for (launcher: Deadline boost); =ab alternates with DM_AB
     void *h = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
     os_workgroup_interval_t (*mk)(const char *, os_clockid_t, os_workgroup_attr_t) = h ? (os_workgroup_interval_t (*)(const char *, os_clockid_t, os_workgroup_attr_t))dlsym(h, "AudioWorkIntervalCreate") : NULL;
     g_fwg = mk ? mk("nxnative frame", OS_CLOCK_MACH_ABSOLUTE_TIME, NULL) : NULL;
@@ -1941,7 +1942,10 @@ static int fwg_get(void) {
     return g_fwg_state > 0;
 }
 void dm_frame_wg_join(void) {   // the calling thread works to the frame's deadline (nvn_rec.h's encode thread, the recording threads, the acquiring thread)
-    if (t_fwg_joined || !fwg_get()) return;
+    if (t_fwg_joined < 0 || !fwg_get()) return;
+    int act = fwg_act();
+    if (t_fwg_joined == 1 && !act) { os_workgroup_leave(g_fwg, &t_fwg_tok); t_fwg_joined = 0; return; }   // an off DM_AB phase
+    if (t_fwg_joined || !act) return;
     int r = os_workgroup_join(g_fwg, &t_fwg_tok);
     t_fwg_joined = r ? -1 : 1;
     if (r) { if (!g_fwg_fail++) { char nm[64] = ""; pthread_getname_np(pthread_self(), nm, sizeof nm); LOG("[nvn] frame workgroup: [RED] thread '%s' could not join (errno %d)", nm, r); } }
@@ -1950,8 +1954,9 @@ void dm_frame_wg_join(void) {   // the calling thread works to the frame's deadl
 void dm_frame_wg_leave(void) { if (t_fwg_joined == 1) { os_workgroup_leave(g_fwg, &t_fwg_tok); t_fwg_joined = 0; } }   // hle_thread.c thread_exit (no logging: a guest stack may be small)
 static void fwg_frame(uint64_t period_ns) {   // on the acquiring thread, once per frame: the previous interval ends, the next one starts now with its deadline one period away
     if (!period_ns || !fwg_get()) return;
-    dm_frame_wg_join(); if (t_fwg_joined < 0) return;
     static int started; static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
+    if (!fwg_act()) { if (started && t_fwg_joined == 1) (void)os_workgroup_interval_finish(g_fwg, NULL); started = 0; dm_frame_wg_join(); return; }   // an off DM_AB phase: the interval ends (on a joined thread), then this thread leaves
+    dm_frame_wg_join(); if (t_fwg_joined < 0) return;
     if (started) (void)os_workgroup_interval_finish(g_fwg, NULL);
     uint64_t now = mach_absolute_time(), dl = now + period_ns * tb.denom / tb.numer;
     int r = os_workgroup_interval_start(g_fwg, now, dl, NULL); started = !r;
@@ -2333,13 +2338,17 @@ void *nvn_rt_join(const char *name) { return rt_register(name, 0); }
 // DM_RT=0 and DM_RT_FRAME=0 turn it off too, as for any frame thread. The slot is not given back when a guest thread exits: like a frame thread's it is only used by its own thread.
 // From HookLink's 65e7c9b8 (dsi-hub/nxnative)
 static void rt_present(void) {
-    static int on = -1; if (on < 0) { const char *e = getenv("DM_RT_PRESENT"); on = !(e && !strcmp(e, "0")); if (!on) LOG("[nvn] DM_RT_PRESENT=0: the presenting thread gets no time-constraint policy of its own"); }
+    static int on = -1; if (on < 0) { on = mtl_sw_mode("DM_RT_PRESENT", 1); if (!on) LOG("[nvn] DM_RT_PRESENT=0: the presenting thread gets no time-constraint policy of its own"); }
     uint64_t period = atomic_load_explicit(&g_rt_frame_ns, memory_order_relaxed);
     if (!on || !period || dm_detclock_enabled()) return;
-    rt_thr *t = t_rt_self; static _Thread_local int full;
+    rt_thr *t = t_rt_self; static _Thread_local int full; static _Thread_local rt_thr *mine;   // mine: the slot this thread took as the presenting thread
+    if (!mtl_sw_on(on)) {   // DM_RT_PRESENT=ab, an off DM_AB phase: the presenting thread's own slot goes back to the standard policy; the next on phase declares again (rt_tick: the period moved from 0)
+        if (mine && t == mine && t->tid == rt_self_tid() && atomic_load(&t->period_ns)) { thread_standard_policy_data_t st = {0}; thread_policy_set(t->port, THREAD_STANDARD_POLICY, (thread_policy_t)&st, THREAD_STANDARD_POLICY_COUNT); atomic_store(&t->period_ns, 0); atomic_store(&t->comp_us, 0); }
+        return; }
     if (!t || t->tid != rt_self_tid() || (t->acq && t->retired)) {   // none, taken by another thread since, or an acquire slot this thread stopped acquiring on
         if (full) return;
         if (!(t = rt_register("presenting thread", 0))) { full = 1; LOG("[nvn] [RED] no time-constraint slot is left for the presenting thread (%d slots)", RT_THREADS); return; }
+        mine = t;
     }
     if (!t->acq) rt_tick(t, period);   // an acquire thread's slot is ticked by its acquire
 }
