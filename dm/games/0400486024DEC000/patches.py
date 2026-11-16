@@ -48,7 +48,8 @@ def frame_step(ctx):
 # one level down unless the level below was measured no cheaper than this one (then it stays). Before, it stepped down on every 8 over, and in scenes whose cost does not follow the
 # resolution it went to the floor (683x384) at the same load it had at full size (game note, Dynamic resolution). One level
 # up when the load fits and the level above was never measured, fitted when it was last measured, or was measured more than 600 calls (about 10 s at 60 fps, 20 s at 30) ago; else the current level
-# (+0x174). Nothing is decided or recorded until a level has held 8 calls: the load is read a few frames late, so before that it may be the previous level's. The 8 calls over in a
+# (+0x174). A budget factor (state +0x2a0, a float the loader writes under DM_FRAMEGEN 1 with DM_FRAMEGEN_DR; 0 = none) multiplies the scaled threshold: the share of the frame's GPU
+# time the scene may take when the frame generator works in the same period, so the level settles where generated frames fit. Nothing is decided or recorded until a level has held 8 calls: the load is read a few frames late, so before that it may be the previous level's. The 8 calls over in a
 # row keep a single slow frame, or the first frames at a new size (its render targets), from marking a level that fits (on the full library at level 1: one burst to 90 against loads
 # of 77-80 at levels 2 and 1). The game's counters still pace the steps (down after ReduceCounterMax frames, up after IncreaseCounterMax); its level count (+0x1a0) is the floor.
 # The memory is in the state page: +0x200 calls, +0x204 the last call's level, +0x208 calls at it, +0x20c calls over in a row, +0x210 the load measured at each level (16 floats),
@@ -61,6 +62,7 @@ drs_controller = (   # drs_stub.s, assembled with clang; x0 the controller, x16 
     0xb9404211, 0x35000071, 0x2a1f03e0, 0xd65f03c0,                                                   # off (state +0x40 0): level 0
     0xbd401001, 0xbd400202, 0x1e202048, 0x540000ed, 0x52a84e0a, 0x1e270140, 0x1e202040, 0x5400006a,   # threshold, × 60 / the target fps (state +0, a float) under 60
     0x1e200821, 0x1e221821,
+    0xbd42a202, 0x1e202048, 0x5400004d, 0x1e220821,                                                   # × the budget factor (state +0x2a0, a float; 0 or less: none): ldr s2,[x16,#0x2a0]; fcmp s2,#0.0; b.le +2; fmul s1,s1,s2
     0xbd400800, 0xb9417402, 0xb941a003, 0x7100005f, 0x1a9fa042, 0x528001e9, 0x6b09005f, 0x1a89d042,   # load, level (0..15), count
     0xb9420204, 0x11000484, 0xb9020204, 0xb9420605, 0xb9420a06, 0x6b0200bf, 0x1a8617e6, 0xb9020602,   # calls + 1; calls at this level
     0xb9020a06,

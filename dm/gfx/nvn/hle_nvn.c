@@ -2175,7 +2175,8 @@ static void tsummary(uint64_t frame) {
         char dl[256] = ""; size_t q = 0; float ld[16]; uint32_t at[16]; memcpy(ld, dm_fps_state + 0x210, sizeof ld); memcpy(at, dm_fps_state + 0x250, sizeof at);
         uint32_t calls = *(volatile uint32_t *)(dm_fps_state + 0x200);
         for (int i = 0; i < 16 && q < sizeof dl; i++) if (at[i]) q += (size_t)snprintf(dl + q, sizeof dl - q, " %d: %.0f (%u calls ago)", i, ld[i], calls - at[i]);
-        LOG("[nvn] dynamic resolution up to frame %llu: level %u; last load by level%s", frame, *(volatile uint32_t *)(dm_fps_state + 0x204), dl[0] ? dl : " none yet");
+        float bf; memcpy(&bf, dm_fps_state + 0x2a0, sizeof bf); char bl[48] = ""; if (bf > 0) snprintf(bl, sizeof bl, " (threshold x %.3f, DM_FRAMEGEN_DR)", bf);
+        LOG("[nvn] dynamic resolution up to frame %llu: level %u%s; last load by level%s", frame, *(volatile uint32_t *)(dm_fps_state + 0x204), bl, dl[0] ? dl : " none yet");
     }
     { void mtl_pso_line(char *, size_t); char pl[1024]; mtl_pso_line(pl, sizeof pl); LOG("[nvn] pipelines up to frame %llu: %s", frame, pl); }
     double tgt = 1000.0 / mtl_fps_target();   // milliseconds one frame should take: 16.7 at 60 fps, 33.3 when the game itself asks for 30 (the over-time / dropped-frame counts below use it)
