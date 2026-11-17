@@ -95,7 +95,8 @@ static nq_queue *nq_get(queue_t *q) {
 static void nq_publish(nq_receipt *r,uint64_t fence) { r->fence=fence; r->published=1; pthread_cond_broadcast(&nq_cv); }
 // DM_NVN_MTLQ2: what a FenceSync or an event signal of this NVN queue orders besides its newest piece: its newest piece on the other Metal queue not ordered before that one
 static uint64_t nq_fence2(const nq_queue *q) { return q->lf[!q->lmq]; }
-static void nq_q2_need(nq_queue *q,uint64_t fence) { if(!fence || mtl_fence_done(fence)) return; int m=mtl_fence_mq(fence); if(fence>q->q2_need[m]) q->q2_need[m]=fence; }   // a GPU wait for that fence if the piece runs on the other queue
+int mtl_q2_syncdone(void);
+static void nq_q2_need(nq_queue *q,uint64_t fence) { if(!fence || (mtl_fence_done(fence) && !mtl_q2_syncdone())) return; int m=mtl_fence_mq(fence); if(fence>q->q2_need[m]) q->q2_need[m]=fence; }   // a GPU wait for that fence if the piece runs on the other queue
 static int nq_predicate(uint32_t current,unsigned mode,uint32_t target) { return mode==0 ? current==target : (uint32_t)(current-target)<0x80000000u; }
 static int nq_sync_encoded(const sync_t *s,uint64_t *fence,uint64_t *fence2) {
     *fence2=0;
@@ -104,7 +105,7 @@ static int nq_sync_encoded(const sync_t *s,uint64_t *fence,uint64_t *fence2) {
 }
 void nvn_queue_gpu_progress(void) {
     pthread_mutex_lock(&nq_mu); nq_event_write **p=&nq_event_writes;
-    while(*p) { nq_event_write *w=*p; if(nq_event_landed(w)) { *p=w->next; free(w); } else p=&w->next; }
+    while(*p) { nq_event_write *w=*p; if(nq_event_landed(w) && !mtl_q2_syncdone()) { *p=w->next; free(w); } else p=&w->next; }   // DM_NVN_MTLQ2_SYNCDONE: kept, so a wait its word already meets still knows its writer
     pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
 }
 // A GPU write of the word published at its command buffer's completion (gpu_fence) releases a wait that parked behind the write at predecessor: that write itself, with the other
@@ -247,6 +248,9 @@ static void *nq_worker(void *unused) {
         if(n->kind==NQ_EVENT && mtl_q2_trace()) { volatile uint32_t *w=n->event?n->event:n->ev0; nq_event_write *r=w?nq_event_write_of(w):NULL;
             LOG("[q2trace] F%llu t %.6f wait q%llu word %p mode %u value %#x now %#x how %u fence %llu (mq %d, %s) record %llu",(unsigned long long)j->frame,clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1e9,(unsigned long long)q->serial,(void *)w,n->mode,n->value,
                 w?atomic_load_explicit((_Atomic uint32_t *)w,memory_order_acquire):0,n->rel_how,(unsigned long long)n->rel_fence,n->rel_fence?mtl_fence_mq(n->rel_fence):-1,n->rel_fence&&mtl_fence_done(n->rel_fence)?"done":"running",(unsigned long long)(r?r->fence:0)); }
+        // DM_NVN_MTLQ2_SYNCDONE=1 (diagnostic): a wait released by its writer's completion or by its word (the writer complete) still waits for that writer on the GPU: a cross-queue
+        // event wait is what makes the other queue's writes visible to this one, completion seen on the CPU is not
+        if(n->kind==NQ_EVENT && n->rel_fence && mtl_q2_syncdone()) nq_q2_need(q,n->rel_fence);
         // DM_NVN_MTLQ2_WAITALL=1 (diagnostic): a game wait also waits for everything committed before it on the other Metal queue, as one Metal queue ordered it
         if((n->kind==NQ_EVENT || n->kind==NQ_SYNC) && mtl_q2_waitall()) for(int k=0;k<2;k++) nq_q2_need(q,mtl_q2_last(k));
         // Round-robin ready queues: a continually fed independent producer cannot starve another queue.

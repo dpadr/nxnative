@@ -2609,6 +2609,7 @@ int mtl_q2_trace(void) {
     if (!g_q4b) return 0; uint64_t f = atomic_load(&g_cur_frame); return f >= a && f <= b;
 }
 int mtl_q2_on(void) { return q2_on(); }
+int mtl_q2_syncdone(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_SYNCDONE"); v = e && atoi(e) == 1; } return v && g_q4b; }
 int mtl_q2_waitall(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_WAITALL"); v = e && atoi(e) == 1; } return v && q2_on(); }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
 int mtl_q2_strict(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_STRICT"); v = e && atoi(e) == 1; } return v; }
 // Out-of-order completion: the highest fence through which every fence is done, from done (g_fdone holds each done fence's number in its slot)
@@ -2843,7 +2844,7 @@ static void q2_commit(DmCommitFB *o, uint64_t fence, int lost_test) {
     if (g_res_cb) res_use(g_cb);
     [g_cb endCommandBuffer];
     for (int k = 0; k < 2; k++) { uint64_t v = g_q2_need[k]; if (k == mq || !v) continue;
-        if (mtl_fence_done(v)) { atomic_fetch_add(&g_q2_stat[Q2S_DONE], 1); continue; }
+        if (mtl_fence_done(v)) { atomic_fetch_add(&g_q2_stat[Q2S_DONE], 1); if (!mtl_q2_syncdone()) continue; }   // DM_NVN_MTLQ2_SYNCDONE: encoded all the same (satisfied at once; it orders the memory)
         [tq waitForEvent:g_evq[k] value:v]; cr_put(CR_WAIT, mq, k, v); atomic_fetch_add(&g_q2_stat[Q2S_WAIT], 1);
         pthread_mutex_lock(&g_q2w_mu); g_q2w[g_q2w_i++ % Q2W_N] = (q2_wait_t){fence, v, q2_now(), (uint8_t)mq, (uint8_t)k}; pthread_mutex_unlock(&g_q2w_mu); }
     ubc_wait(ubc_head());
