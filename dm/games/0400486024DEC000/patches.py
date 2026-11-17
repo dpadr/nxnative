@@ -59,6 +59,7 @@ def frame_step(ctx):
 # The function is a leaf: x2..x11, x16, x17 and s0..s2 are free, w0 its only result (the original also stores its predicted cost at +0x18, which only it and the update's own
 # decision read). The update's fingerprint is required too: +0x8 and +0x174 are its fields
 drs_controller = (   # drs_stub.s, assembled with clang; x0 the controller, x16 the state page (the ADRP before it)
+    0xbd400800, 0xbd02a600,                                                                           # test readout: the load of this call to state +0x2a4 (ldr s0,[x0,#8]; str s0,[x16,#0x2a4]); the host logs its spread per 600 frames at any level, pinned or not
     0xb9404211, 0x35000071, 0x2a1f03e0, 0xd65f03c0,                                                   # off (state +0x40 0): level 0
     # test switch DM_DR_LEVEL (state +0x44 = level + 1, 0 = unset): the level is pinned there, clamped to 0 .. the level count (+0x1a0) - 1, and the rules below do not run.
     # For measuring GPU time against render size (the game's counters still pace the steps toward it); not a player setting
