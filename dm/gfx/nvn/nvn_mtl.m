@@ -1620,7 +1620,9 @@ static void pass_split_try(void);
 static uint64_t g_setrt_n;   // render target changes so far (pass_split_try: splits per NVN pass)
 static int g_split_resume;   // the pass was split at this draw: it opens again where the dispatch scan already looked (cs_hoist_try)
 static int g_vis_need;
+static int g_last_end_relaxed, g_game_barrier, g_q2_rel0, g_q2_gb0;   // DM_NVN_MTLQ2: the draw-pass barrier state as this submission began (restored when it goes to the second queue: see mtl_sub_commit)
 void mtl_sub_begin(void) {
+    g_q2_rel0 = g_last_end_relaxed; g_q2_gb0 = g_game_barrier;
     mtl_init(); g_sub_serial++; g_seg = 0; g_vis_need = 1; g_sub_segs = 0;   // its first samples-passed reset or report decides (vis_need_on)
     treg_sparse_notes();   // the mappings made before this submission
     if (g_pkg_kept) { g_pkg_kept = 0; nvn_dirty_touch(); } seg_clk_put(g_sclk); g_sclk = NULL;
@@ -2596,6 +2598,12 @@ int mtl_sub_mq(void) { return g_q2_mq; }
 int mtl_fence_mq(uint64_t fence) { return g_q4b && fence ? g_fmq[fence % POST_RING] : 0; }
 void mtl_q2_stats(uint64_t s[Q2S_N]) { for (int i = 0; i < Q2S_N; i++) s[i] = atomic_load(&g_q2_stat[i]); }
 void mtl_q2_note(int kind) { if (g_q4b) atomic_fetch_add(&g_q2_stat[kind == 0 ? Q2S_CHAIN : kind == 1 ? Q2S_HANDOFF : Q2S_PRESENT], 1); }
+// DM_NVN_MTLQ2_TRACE=A-B: frames A to B (B default A+60) trace each piece and its completion ([q2trace] lines, nvn_queue.inc); times on the GPU feedback's clock (host uptime, s)
+int mtl_q2_trace(void) {
+    static int init; static uint64_t a = 1, b = 0;
+    if (!init) { const char *e = getenv("DM_NVN_MTLQ2_TRACE"); if (e) { char *x; a = strtoull(e, &x, 10); b = *x == '-' ? strtoull(x + 1, NULL, 10) : a + 60; } init = 1; }
+    if (!g_q4b) return 0; uint64_t f = atomic_load(&g_cur_frame); return f >= a && f <= b;
+}
 int mtl_q2_strict(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_STRICT"); v = e && atoi(e) == 1; } return v; }
 // Out-of-order completion: the highest fence through which every fence is done, from done (g_fdone holds each done fence's number in its slot)
 static uint64_t q2_done_through(uint64_t done) { while (g_fdone[(done + 1) % POST_RING] == done + 1) done++; return done; }
@@ -2843,6 +2851,10 @@ uint64_t mtl_sub_commit(void) {
     rp_flush(); ubd_land();
     g_ts_pend = -1;   // nothing after it: the last segment's end is the command buffer's own (rep_ticks)
     q2_route();   // DM_NVN_MTLQ2: which Metal queue, before the upload batch is sealed (it goes with the piece)
+    // DM_NVN_MTLQ2: a piece on the second queue (compute only, no draw pass) leaves the first queue's draw-pass barrier state as it found it. A Metal 4 queue barrier orders work of its own
+    // queue only, so its encoders' full end barriers order nothing on queue 0, and its game barriers order its own NVN queue, whose hand-offs to queue 0 are cross-queue waits (V1). Left
+    // as they were, every second-queue piece made the next draw pass on queue 0 take the full consumer barrier (enc_r_begin_pass): smoke e2v2s-a2, full 9208 against 8904 on one queue
+    if (g_q2_mq == 1) { g_last_end_relaxed = g_q2_rel0; g_game_barrier = g_q2_gb0; }
     cb_seal();   // before the fence and the writes it counts
     g_cut_copy = 0;
     own_ghost_trim();   // idle finalized textures past the ghost table's size go behind this submission's fence
@@ -2867,7 +2879,7 @@ uint64_t mtl_sub_commit(void) {
     DmCommitFB *o = [DmCommitFB new];
     atomic_fetch_add(&g_seg_inflight, 1);
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) { (void)f; atomic_fetch_sub(&g_seg_inflight, 1); for (dispatch_block_t block in commit_blocks) block(); }];
-    uint64_t gpu_f = atomic_load(&g_cur_frame); gpu_tag_begin(gpu_f);
+    uint64_t gpu_f = atomic_load(&g_cur_frame); gpu_tag_begin(gpu_f); int q2tr = mtl_q2_trace();
     NSString *cctx = @(cctx_snap());
     cbs_list *cbs = cbs_take(); cbs_fly_put(fence, cbs);
     seg_clk *sc = g_sclk; uint32_t seg_last = g_seg; g_sclk = NULL;
@@ -2879,6 +2891,7 @@ uint64_t mtl_sub_commit(void) {
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> cb) {
         gpu_tag_done(gpu_f, cb.GPUStartTime, cb.GPUEndTime);
         cr_put(CR_FEEDBACK, mtl_fence_mq(fence), fence, 0xffffffffffffffffull);
+        if (q2tr) MLOG("[q2trace] F%llu done fence %llu mq %d gpu %.6f %.6f", (unsigned long long)gpu_f, (unsigned long long)fence, mtl_fence_mq(fence), cb.GPUStartTime, cb.GPUEndTime);
         if (ws_on()) ws_fb(fence, cb.GPUEndTime);
         uint64_t c0 = 0, c1 = 0; if (seg_ts()) { c0 = gpu_s_guest_ns(cb.GPUStartTime); c1 = gpu_s_guest_ns(cb.GPUEndTime); }
         if (cb.error) { atomic_store(&g_last_commit_error, 1); res_top_once(cb.error); static int n, nv; int victim = [cb.error.description containsString:@"InnocentVictim"]; if (victim ? nv++ < 1 : n++ < 8) MLOG("[RED] command buffer error details fence=%llu: %s | GPU %.3f→%.3f", (unsigned long long)fence, cb.error.description.UTF8String, cb.GPUStartTime, cb.GPUEndTime); if (!victim) MLOG("[RED] state of the failed submission fence=%llu: %s", (unsigned long long)fence, cctx.UTF8String); MLOG("[RED] command buffer execution error: %s", cb.error.localizedDescription.UTF8String); }

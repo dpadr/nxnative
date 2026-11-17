@@ -14,7 +14,7 @@ typedef struct nq_node {
     unsigned kind, mode, closed, waiting; volatile uint32_t *event; uint32_t value;
     uint64_t wait_fence, event_predecessor, wait_since; unsigned wait_kind, wait_said; const sync_t *sync_source; nq_receipt *receipt;
     nq_signal *signals; unsigned signal_count;   // NQ_COMMANDS: every event signal it records, in order (nq_event_issued at its commit)
-    unsigned cls_any, bar_any, bar_tail, worked;   // NQ_COMMANDS: the classes of work it holds (1 << NQC_*); a game barrier with bits anywhere in it; one after its last work (DM_NVN_MTLQ2, V1)
+    unsigned cls_any, bar_any, bar_tail, worked, bar_bits, bar_head;   // bar_bits / bar_head: the bits of its game barriers, all and before its first work (DM_NVN_MTLQ2_TRACE); NQ_COMMANDS: the classes of work it holds (1 << NQC_*); a game barrier with bits anywhere in it; one after its last work (DM_NVN_MTLQ2, V1)
     tex_t texture; double period; int crop[4];
 } nq_node;
 typedef struct nq_owned { struct nq_owned *next; unsigned kind; uint64_t data[]; } nq_owned;
@@ -41,7 +41,7 @@ typedef struct nq_queue {
     struct nq_queue *next; uint64_t serial, physical, present, copy, wait_passed; int origin;   // wait_passed: guest ns a wait it held for passed (mtl_sub_ready)
     // DM_NVN_MTLQ2: command pieces seen and compute-only ones; per Metal queue, the newest fence of this NVN queue not yet ordered before a piece on the other queue (lf) and whether a game
     // barrier was recorded after that piece's last work (pend: the next piece on the other queue is ordered after it); the Metal queue of the last piece; fences its next piece waits for
-    uint32_t q2_cmd, q2_comp; uint64_t lf[2]; int pend[2], lmq; uint64_t q2_need[2];
+    uint32_t q2_cmd, q2_comp; uint64_t lf[2]; int pend[2], lmq; uint64_t q2_need[2]; unsigned q2_why;   // q2_why: what asked for q2_need (1 an exact event write, 2 a sync receipt, 4 a fenced sync; DM_NVN_MTLQ2_TRACE)
     nq_job *first, *last; nq_receipt *tail;
 } nq_queue;
 static pthread_mutex_t nq_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -55,7 +55,7 @@ static int nq_test_held;   // nvn_queue_test_hold: replay takes no queued work w
 typedef struct nq_event_write { struct nq_event_write *next; volatile uint32_t *word; uint64_t fence, fence2; uint32_t value; int exact; } nq_event_write;   // fence2: as nq_receipt's
 static nq_event_write *nq_event_writes;
 int mtl_fence_done(uint64_t fence);   // one command buffer complete with its records run (DM_NVN_MTLQ2: per Metal queue; else the same as fence <= mtl_completed_fence())
-void mtl_sub_route(int want_b,const uint64_t need[2]); int mtl_sub_mq(void); int mtl_fence_mq(uint64_t fence); int mtl_q2_strict(void); void mtl_q2_note(int kind); void mtl_q2_wait_q0(uint64_t fence);
+void mtl_sub_route(int want_b,const uint64_t need[2]); int mtl_q2_trace(void); void mtl_barrier_stats(uint64_t *skip,uint64_t *full); int mtl_sub_mq(void); int mtl_fence_mq(uint64_t fence); int mtl_q2_strict(void); void mtl_q2_note(int kind); void mtl_q2_wait_q0(uint64_t fence);
 enum { Q2N_CHAIN, Q2N_HANDOFF, Q2N_PRESENT };   // mtl_q2_note: a piece asked to wait for its own NVN queue's piece on the other Metal queue (a game barrier), for another queue's write (an event or sync), a present for a second-queue piece
 static uint64_t nq_event_pending(volatile uint32_t *word) { for(nq_event_write *w=nq_event_writes;w;w=w->next) if(w->word==word) return w->fence; return 0; }
 static nq_event_write *nq_event_write_of(volatile uint32_t *word) { nq_event_write *w=nq_event_writes; while(w && w->word!=word) w=w->next; return w; }
@@ -163,7 +163,7 @@ static void *nq_worker(void *unused) {
                     // for the writer's completion left the GPU idle while the host encoded the next submission, 2 ms of its 14.5 ms frame, which its dynamic resolution read as work
                     // DM_NVN_MTLQ2: the writer may run on the other Metal queue: the continuation waits for it there on the GPU (nq_q2_need); landed means complete on its own queue (mtl_fence_done)
                     nq_event_write *pw=nq_event_write_of(n->event), *queued=!nq_event_landed(pw) ? pw : NULL;
-                    if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) { nq_q2_need(q,queued->fence); nq_q2_need(q,queued->fence2); mtl_q2_note(Q2N_HANDOFF); break; }
+                    if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) { nq_q2_need(q,queued->fence); nq_q2_need(q,queued->fence2); q->q2_why|=1; mtl_q2_note(Q2N_HANDOFF); break; }
                     if(!nq_event_landed(pw) || !nq_predicate(atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode,n->value)) {
                         // A queue held more than 5 s by one event wait: what it waits for, since the game's own GPU watchdog acts on the fences behind it (PRAGMATA aborts after 15 s)
                         uint64_t t=now_ns(); if(!n->wait_since) n->wait_since=t;
@@ -178,7 +178,7 @@ static void *nq_worker(void *unused) {
                         else if(t-n->wait_since>5000000000ull && !n->wait_said) { static _Atomic int said; n->wait_said=1; if(atomic_fetch_add(&said,1)<8)
                             LOG("[RED] queue %llu: a sync wait has held it %.1f s: the fence it waits for (receipt %p) is not published yet",(unsigned long long)q->serial,(t-n->wait_since)/1e9,(void *)n->receipt); }
                         continue; }
-                    if(n->receipt) { nq_q2_need(q,n->receipt->fence); nq_q2_need(q,n->receipt->fence2); } else if(n->wait_kind==1) nq_q2_need(q,n->wait_fence);   // DM_NVN_MTLQ2: its fences may still run on the other Metal queue
+                    if(n->receipt) { nq_q2_need(q,n->receipt->fence); nq_q2_need(q,n->receipt->fence2); q->q2_why|=2; } else if(n->wait_kind==1) { nq_q2_need(q,n->wait_fence); q->q2_why|=4; }   // DM_NVN_MTLQ2: its fences may still run on the other Metal queue
                     if(n->receipt || n->wait_kind==1) mtl_q2_note(Q2N_HANDOFF);
                     // Targets are immutable snapshots. One Metal queue orders an encoded producer before this continuation. A sync not yet fenced when the wait was submitted
                     // (wait_kind 0) is a snapshot of nothing to wait for, and the wait passes. Sparking! ZERO, on one NVN queue, waits on a sync before that queue's own first
@@ -211,19 +211,26 @@ static void *nq_worker(void *unused) {
                 uint64_t handle=(uintptr_t)n->bytes;
                 nvn_cap_submit(1,&handle);
                 mtl_sub_begin(); mtl_sub_ready(j->submitted>q->wait_passed?j->submitted:q->wait_passed); nvn_ft_poll(); mtl_sub_index(&handle,1);
+                int q2tr=mtl_q2_trace(); uint64_t bs0=0,bf0=0; if(q2tr) mtl_barrier_stats(&bs0,&bf0);
                 mtl_exec_rest(NULL,0); mtl_exec(n->bytes);
                 // DM_NVN_MTLQ2 (E2 v2, notes/.specs/e2v2.md V1): a piece waits for its own NVN queue's newest piece on the other Metal queue only where the game orders them, by a barrier
                 // with bits recorded after that piece's last work (pend) or anywhere in this one; NVN orders nothing else between a queue's submissions. DM_NVN_MTLQ2_STRICT=1: always (E2 as built)
-                uint64_t nd[2]={q->q2_need[0],q->q2_need[1]}; int strict=mtl_q2_strict();
-                for(int k=0;k<2;k++) if(q->lf[k] && (strict || q->pend[k] || n->bar_any) && !mtl_fence_done(q->lf[k])) { if(q->lf[k]>nd[k]) nd[k]=q->lf[k]; mtl_q2_note(Q2N_CHAIN); }
+                uint64_t nd[2]={q->q2_need[0],q->q2_need[1]}, hn[2]={nd[0],nd[1]}, cf[2]={0,0}; int strict=mtl_q2_strict(); unsigned chw=0;
+                for(int k=0;k<2;k++) if(q->lf[k] && (strict || q->pend[k] || n->bar_any) && !mtl_fence_done(q->lf[k])) { if(q->lf[k]>nd[k]) nd[k]=q->lf[k]; cf[k]=q->lf[k]; chw|=((strict?1u:0u)|(q->pend[k]?2u:0u)|(n->bar_any?4u:0u))<<(4*k); mtl_q2_note(Q2N_CHAIN); }
                 mtl_sub_route(n->cls_any==1u<<NQC_COMPUTE && nq_q2_async(q),nd);
                 fence=mtl_sub_commit();
                 int mq=mtl_sub_mq(), ot=!mq;
                 if(!q->lf[ot] || mtl_fence_done(q->lf[ot]) || (nd[ot] && nd[ot]>=q->lf[ot])) { q->lf[ot]=0; q->pend[ot]=0; }   // ordered before this piece (its wait), or complete
-                q->lf[mq]=fence; q->pend[mq]=n->bar_tail; q->lmq=mq; q->q2_need[0]=q->q2_need[1]=0;
+                // DM_NVN_MTLQ2_TRACE=A-B (frames, diagnostic): one line a piece: its NVN queue, classes, game barrier bits (all, before its work, after it), the Metal queue, the hand-off fences
+                // it waits for (and why) and the chain fences (why: 1 strict, 2 the earlier piece ended with a barrier, 4 a barrier in this one; per Metal queue in nibbles), its draw passes' barriers
+                if(q2tr) { uint64_t bs1,bf1; mtl_barrier_stats(&bs1,&bf1);
+                    LOG("[q2trace] F%llu t %.6f piece q%llu fence %llu mq %d cls %x bar %x head %x tail %u handoff %llu/%llu why %x chain %llu/%llu chw %x passes full %llu skip %llu",(unsigned long long)frame,clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1e9,
+                        (unsigned long long)q->serial,(unsigned long long)fence,mq,n->cls_any,n->bar_bits,n->bar_head,n->bar_tail,(unsigned long long)hn[0],(unsigned long long)hn[1],q->q2_why,(unsigned long long)cf[0],(unsigned long long)cf[1],chw,(unsigned long long)(bf1-bf0),(unsigned long long)(bs1-bs0)); }
+                q->lf[mq]=fence; q->pend[mq]=n->bar_tail; q->lmq=mq; q->q2_need[0]=q->q2_need[1]=0; q->q2_why=0;
                 if(n->cls_any) { q->q2_cmd++; if(n->cls_any==1u<<NQC_COMPUTE) q->q2_comp++; }
             } else {
                 nvn_cap_present(&n->texture,n->crop);
+                if(mtl_q2_trace()) LOG("[q2trace] F%llu t %.6f present q%llu waits %llu",(unsigned long long)frame,clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1e9,(unsigned long long)q->serial,(unsigned long long)q->lf[1]);
                 if(q->lf[1]) { mtl_q2_note(Q2N_PRESENT); mtl_q2_wait_q0(q->lf[1]); q->lf[1]=0; q->pend[1]=0; }   // DM_NVN_MTLQ2: the present (queue 0) comes after its NVN queue's work, a second-queue piece too
                 present=mtl_present(&n->texture,n->period,n->crop,&copy); mtl_tex_unpin(n->texture.serial);
             }
@@ -255,7 +262,7 @@ static void nq_record_one(nq_job *j,const uint8_t *p,op_hdr h) {
     } else {
         nq_node *n=j->last; if(!n || n->kind!=NQ_COMMANDS || n->closed) n=nq_append(j,NQ_COMMANDS);
         unsigned cls=nq_op_class(h.op); if(cls) { n->cls_any|=1u<<cls; n->worked=1; n->bar_tail=0; }   // DM_NVN_MTLQ2: what the piece holds, and its game barriers (V1)
-        if(h.op==OP_BARRIER) { uint32_t bits; memcpy(&bits,a,4); if(bits) { n->bar_any=1; if(n->worked) n->bar_tail=1; } }
+        if(h.op==OP_BARRIER) { uint32_t bits; memcpy(&bits,a,4); if(bits) { n->bar_any=1; if(n->worked) n->bar_tail=1; n->bar_bits|=bits; if(!n->worked) n->bar_head|=bits; } }
         size_t offset=n->length; nq_bytes(n,p,h.size); if(!n->bytes) die("queue commands: a record of %u bytes",h.size);
         if(!cap_rec_fields(h.op,n->bytes+offset+8,h.size,&nq_snapshot_ops,j)) die("queue snapshot: unknown command %u",h.op);
         if(h.op==OP_SIGNAL_EVENT) {
