@@ -2387,14 +2387,21 @@ typedef struct IOReportSubscription *DmIORSub;
 static void *gclk_thread(void *arg) {
     (void)arg; pthread_setname_np("dm-gpu-clock");
     double mhz[32]; int nf = 0; io_iterator_t it;
-    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceNameMatching("pmgr"), &it) == KERN_SUCCESS) {
-        for (io_object_t o; (o = IOIteratorNext(it));) {
-            CFDataRef d = IORegistryEntryCreateCFProperty(o, CFSTR("voltage-states9"), kCFAllocatorDefault, 0);
+    // IOKit through dlsym, as IOReport below: the graphics tests link this file without the IOKit framework
+    void *ik = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+    kern_return_t (*matching)(mach_port_t, CFDictionaryRef, io_iterator_t *) = ik ? dlsym(ik, "IOServiceGetMatchingServices") : NULL;
+    CFMutableDictionaryRef (*named)(const char *) = ik ? dlsym(ik, "IOServiceNameMatching") : NULL;
+    io_object_t (*next)(io_iterator_t) = ik ? dlsym(ik, "IOIteratorNext") : NULL;
+    CFTypeRef (*prop)(io_registry_entry_t, CFStringRef, CFAllocatorRef, IOOptionBits) = ik ? dlsym(ik, "IORegistryEntryCreateCFProperty") : NULL;
+    kern_return_t (*release)(io_object_t) = ik ? dlsym(ik, "IOObjectRelease") : NULL;
+    if (matching && named && next && prop && release && matching(0 /* the default main port */, named("pmgr"), &it) == KERN_SUCCESS) {
+        for (io_object_t o; (o = next(it));) {
+            CFDataRef d = prop(o, CFSTR("voltage-states9"), kCFAllocatorDefault, 0);
             if (d && CFGetTypeID(d) == CFDataGetTypeID()) { const uint32_t *w = (const uint32_t *)CFDataGetBytePtr(d); int k = (int)CFDataGetLength(d) / 8;
                 for (int i = 0; i < k && nf < 32; i++) if (w[2 * i]) mhz[nf++] = w[2 * i] / 1e6; }
-            if (d) CFRelease(d); IOObjectRelease(o); if (nf) break;
+            if (d) CFRelease(d); release(o); if (nf) break;
         }
-        IOObjectRelease(it);
+        release(it);
     }
     void *h = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY);
     CFMutableDictionaryRef (*copy)(CFStringRef, CFStringRef, uint64_t, uint64_t, uint64_t) = h ? dlsym(h, "IOReportCopyChannelsInGroup") : NULL;
