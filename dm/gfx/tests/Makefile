@@ -699,9 +699,20 @@ t_queue_lifetime: t_queue_lifetime.m $(MTL_T_DEP)
 check_t_wait_event: t_wait_event
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 ./$<
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=1 ./$<
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 DM_RES_CB=1 DM_NVN_MTLQ2=1 DM_NVN_MTLQ2_ASYNC=all ./$<
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 DM_RES_CB=1 DM_NVN_MTLQ2=1 ./$<
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 DM_NVN_MTLQ2=1 DM_NVN_MTLQ2_ASYNC=all ./$<
+# E2 v2's stress alone, longer: one Metal queue, then the second queue with the async queue found by itself, then every queue async, then E2's every-piece chain (STRICT)
+.PHONY: check_t_queue_stress
+check_t_queue_stress: t_wait_event
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 T_STRESS_ONLY=1 T_STRESS_N=2000 ./$<
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 DM_RES_CB=1 DM_NVN_MTLQ2=1 T_STRESS_ONLY=1 T_STRESS_N=2000 ./$<
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 DM_RES_CB=1 DM_NVN_MTLQ2=1 DM_NVN_MTLQ2_ASYNC=all T_STRESS_ONLY=1 T_STRESS_N=2000 ./$<
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 DM_RES_CB=1 DM_NVN_MTLQ2=1 DM_NVN_MTLQ2_ASYNC=all DM_NVN_MTLQ2_STRICT=1 T_STRESS_ONLY=1 T_STRESS_N=2000 ./$<
 check_t_queue_lifetime: t_queue_lifetime
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 ./$<
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=1 ./$<
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 DM_RES_CB=1 DM_NVN_MTLQ2=1 DM_NVN_MTLQ2_ASYNC=all ./$<
 
 t_render_enable_queue: t_render_enable_queue.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_render_enable_queue.m $(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)) $(FW)
