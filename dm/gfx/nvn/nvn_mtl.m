@@ -10,6 +10,9 @@
 #include <mach/mach_time.h>
 #include <mach/mach.h>
 #include <dlfcn.h>
+#if TARGET_OS_OSX
+#include <IOKit/IOKitLib.h>   // the GPU's clock table (DM_NVN_GPU_TS_CLOCK)
+#endif
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
@@ -2372,6 +2375,71 @@ static int ts_mode(void) {   // 0 submission, 1 segment (the default), 2 segment
     return v;
 }
 static int seg_ts(void) { return ts_mode() > 0; }
+// DM_NVN_GPU_TS_CLOCK=1 (off by default; a test switch): counter-report times as a GPU at a fixed clock would give them. A Switch GPU's clock does not move with its load, so a game
+// that times its GPU work between two reports reads work. An Apple GPU's governor lowers the clock when the frame leaves it time (a capped frame rate): Ocarina of Time at cap 30 on a
+// 16 GB M2 Air ran 14 % less GPU work at its level 6 in 5.5 % less time (1134 MHz against 1279), so its dynamic resolution saw no gain in a smaller size. With the switch each
+// submission's time on the timeline (sub_place) is scaled by the GPU's mean clock over its active time, as last sampled, over the top clock of its table. Only what the game reads
+// changes: the governor is left alone. The clock comes from IOReport ("GPU Stats" / "GPU Performance States", channel GPUPH) and pmgr's voltage-states9, read without root every
+// 100 ms on a thread of its own, so the factor is up to two samples old. An approximation: work is taken as time x clock, which memory-bound work does not follow exactly. Mac only
+static _Atomic uint32_t g_gclk_k1024 = 1024;   // the clock factor x 1024 (1024 = the top clock, or the switch off)
+#if TARGET_OS_OSX
+typedef struct IOReportSubscription *DmIORSub;
+static void *gclk_thread(void *arg) {
+    (void)arg; pthread_setname_np("dm-gpu-clock");
+    double mhz[32]; int nf = 0; io_iterator_t it;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceNameMatching("pmgr"), &it) == KERN_SUCCESS) {
+        for (io_object_t o; (o = IOIteratorNext(it));) {
+            CFDataRef d = IORegistryEntryCreateCFProperty(o, CFSTR("voltage-states9"), kCFAllocatorDefault, 0);
+            if (d && CFGetTypeID(d) == CFDataGetTypeID()) { const uint32_t *w = (const uint32_t *)CFDataGetBytePtr(d); int k = (int)CFDataGetLength(d) / 8;
+                for (int i = 0; i < k && nf < 32; i++) if (w[2 * i]) mhz[nf++] = w[2 * i] / 1e6; }
+            if (d) CFRelease(d); IOObjectRelease(o); if (nf) break;
+        }
+        IOObjectRelease(it);
+    }
+    void *h = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY);
+    CFMutableDictionaryRef (*copy)(CFStringRef, CFStringRef, uint64_t, uint64_t, uint64_t) = h ? dlsym(h, "IOReportCopyChannelsInGroup") : NULL;
+    DmIORSub (*subscribe)(void *, CFMutableDictionaryRef, CFMutableDictionaryRef *, uint64_t, CFTypeRef) = h ? dlsym(h, "IOReportCreateSubscription") : NULL;
+    CFDictionaryRef (*samples)(DmIORSub, CFMutableDictionaryRef, CFTypeRef) = h ? dlsym(h, "IOReportCreateSamples") : NULL;
+    CFDictionaryRef (*delta)(CFDictionaryRef, CFDictionaryRef, CFTypeRef) = h ? dlsym(h, "IOReportCreateSamplesDelta") : NULL;
+    CFStringRef (*chname)(CFDictionaryRef) = h ? dlsym(h, "IOReportChannelGetChannelName") : NULL;
+    int (*nstates)(CFDictionaryRef) = h ? dlsym(h, "IOReportStateGetCount") : NULL;
+    int64_t (*resid)(CFDictionaryRef, int) = h ? dlsym(h, "IOReportStateGetResidency") : NULL;
+    CFMutableDictionaryRef ch = copy && subscribe && samples && delta && chname && nstates && resid ? copy(CFSTR("GPU Stats"), CFSTR("GPU Performance States"), 0, 0, 0) : NULL, sub = NULL;
+    DmIORSub sb = ch ? subscribe(NULL, ch, &sub, 0, NULL) : NULL;
+    if (!nf || !sb) { MLOG("[RED] DM_NVN_GPU_TS_CLOCK: no GPU clock to read (%s); counter-report times are left as they are", !nf ? "no frequency table in pmgr voltage-states9" : "no IOReport subscription to GPU Performance States"); return NULL; }
+    double top = mhz[nf - 1];
+    MLOG("counter timestamps: scaled to the GPU's top clock, %.0f MHz of %d states (DM_NVN_GPU_TS_CLOCK=1), sampled every 100 ms", top, nf);
+    CFDictionaryRef prev = samples(sb, sub, NULL); double sum = 0, lo = 9e9, hi = 0; int n = 0;
+    for (;;) {
+        usleep(100000);
+        CFDictionaryRef cur = samples(sb, sub, NULL); if (!cur) continue;
+        CFDictionaryRef dl = prev ? delta(prev, cur, NULL) : NULL; if (prev) CFRelease(prev); prev = cur;
+        CFArrayRef arr = dl ? CFDictionaryGetValue(dl, CFSTR("IOReportChannels")) : NULL;
+        for (CFIndex i = 0; arr && i < CFArrayGetCount(arr); i++) {
+            CFDictionaryRef c = CFArrayGetValueAtIndex(arr, i); CFStringRef nm = chname(c);
+            if (!nm || CFStringCompare(nm, CFSTR("GPUPH"), 0) != kCFCompareEqualTo) continue;
+            int ns = nstates(c); double act = 0, w = 0;   // state 0 is OFF; the active states follow in the table's order
+            for (int k = 1; k < ns && k - 1 < nf; k++) { double r = (double)resid(c, k); act += r; w += r * mhz[k - 1]; }
+            if (act > 0) { double m = w / act, f = m / top; if (f > 1) f = 1; if (f < 0.25) f = 0.25;
+                atomic_store(&g_gclk_k1024, (uint32_t)(f * 1024 + 0.5)); sum += m; n++; if (m < lo) lo = m; if (m > hi) hi = m; }
+        }
+        if (dl) CFRelease(dl);
+        if (n >= 100) { MLOG("GPU clock over the last %d samples: mean %.0f MHz, %.0f to %.0f (top %.0f): counter-report times x %.3f on average", n, sum / n, lo, hi, top, sum / n / top); sum = 0; n = 0; lo = 9e9; hi = 0; }
+    }
+    return NULL;
+}
+#endif
+static int ts_clock(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DM_NVN_GPU_TS_CLOCK"); v = e && atoi(e) != 0;
+#if TARGET_OS_OSX
+        if (v) { pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); if (pthread_create(&t, &at, gclk_thread, NULL)) { MLOG("[RED] DM_NVN_GPU_TS_CLOCK: the sampling thread did not start"); v = 0; } pthread_attr_destroy(&at); }
+#else
+        if (v) { MLOG("[RED] DM_NVN_GPU_TS_CLOCK: no GPU clock source on this platform; counter-report times are left as they are"); v = 0; }
+#endif
+    }
+    return v;
+}
 static void seg_clk_put(seg_clk *c) { if (c && atomic_fetch_sub(&c->refs, 1) == 1) free(c); }
 static uint64_t gpu_s_guest_ns(double s) {   // a feedback GPU time (seconds on the mach absolute time base) on the guest clock; 0 when unknown
     uint64_t now = now_ns();
@@ -2406,6 +2474,7 @@ static uint64_t place_back(seg_clk *sc, uint64_t ns, uint64_t c0, uint64_t off) 
     if (sc && (m == 1 || m == 3)) back += seg_idle_before(sc, ns, c0);
     return back < ns ? back : 0;
 }
+static uint64_t g_line_s; static uint32_t g_line_k = 1024;   // DM_NVN_GPU_TS_CLOCK, set by sub_place for the submission whose reports post_run writes (under g_post_mu): its first command buffer's place on the timeline (0: not scaled) and the clock factor x 1024
 static uint64_t rep_ticks(const post_op *o, seg_clk *sc, uint32_t last, uint64_t c0, uint64_t c1, uint64_t off) {   // the time a counter report records (614.4 MHz); c0 / c1: the last segment's GPU start / end on the guest clock; off: sub_place's
     int top = o->type == 0x10; uint64_t ns = 0;
     uint32_t bi = o->seg + !top;
@@ -2421,6 +2490,7 @@ static uint64_t rep_ticks(const post_op *o, seg_clk *sc, uint32_t last, uint64_t
     if (!ns && sc && o->seg < last && o->seg < SEG_CLK_N) ns = atomic_load(&sc->t[o->seg][!top]);
     if (!ns) ns = top ? c0 : c1;
     if (ns) ns -= place_back(sc, ns, c0, off);
+    if (ns && g_line_s && ns > g_line_s && g_line_k < 1024) ns = g_line_s + (ns - g_line_s) * g_line_k / 1024;   // DM_NVN_GPU_TS_CLOCK: from the submission's place, at the top clock
     return ns ? nvn_timestamp_from_ns(ns) : gpu_ticks();
 }
 
@@ -2756,12 +2826,17 @@ static int post_claim(post_rec *r, uint64_t fence) {
 static uint64_t g_line_fence, g_line_end;   // the last submission placed, and the timeline's end (guest ns)
 static uint64_t sub_place(const post_rec *r, uint64_t c0, uint64_t c1) {
     uint64_t fence = atomic_load(&r->fence);
+    g_line_s = 0; g_line_k = 1024;
     if (ts_mode() != 1 || fence <= g_line_fence) return 0;
     uint64_t s = c0, gaps = 0, off = 0;   // its first command buffer's real GPU start, and the gaps between its command buffers
     if (r->sc && r->sc->ncm) { s = atomic_load(&r->sc->t[r->sc->cm[0]][0]); gaps = seg_idle_before(r->sc, c1, c0); }
     uint64_t end = c1 ? c1 : guest_ns();   // its end as its last report reads it unmoved (rep_ticks: with no GPU end, the time of the write)
     if (gaps < end) end -= gaps;
     if (r->t_ready && s && c1 >= s) { uint64_t at = g_line_end > r->t_ready ? g_line_end : r->t_ready; if (at < s) { off = s - at; end -= off; } }
+    if (ts_clock() && s && c1 >= s) {   // its GPU time as at the top clock: its reports and its end move toward its place, so the next submission is placed after less time
+        uint32_t k = atomic_load(&g_gclk_k1024); uint64_t at = s - off;
+        if (k < 1024 && end > at) { g_line_s = at; g_line_k = k; end = at + (end - at) * k / 1024; }
+    }
     if (end > g_line_end) g_line_end = end;
     g_line_fence = fence;
     return off;
