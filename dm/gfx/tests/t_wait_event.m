@@ -590,6 +590,10 @@ int main(void) { @autoreleasepool {
     case_wait("wrap accepts half-range minus one",1,0x7fffffff,0,1);
     case_wait("wrap rejects exactly half-range",1,0x80000000,0,0);
     case_cross_queue();
+    if(!g_q4b) case_q2_through();   // the ring is the live one with the switch on
+    const char *as=getenv("DM_NVN_MTLQ2_ASYNC"); int all=as && !strcmp(as,"all");
+    if(g_q4b) { case_q2_queue_done(); if(all) { case_q2_scan_release(); case_q2_chain(0); case_q2_chain(1); case_q2_chain(2); case_q2_upload(); } }
+    case_q2_stress();   // before event_mirror_publication: its render target's storage (pool offset 98304, the stress buffer's) stays write-protected after it, and this fixture has no fault handler
     event_stale_gpu_reset();
     event_queued_write(NVN_EVENT_SIGNAL_MODE_WRITE);
     event_queued_write(NVN_EVENT_SIGNAL_MODE_ADD);
@@ -598,10 +602,6 @@ int main(void) { @autoreleasepool {
     vis_ring_grows();
     receipt_tests();
     event_mirror_publication();
-    if(!g_q4b) case_q2_through();   // the ring is the live one with the switch on
-    const char *as=getenv("DM_NVN_MTLQ2_ASYNC"); int all=as && !strcmp(as,"all");
-    if(g_q4b) { case_q2_queue_done(); if(all) { case_q2_scan_release(); case_q2_chain(0); case_q2_chain(1); case_q2_chain(2); case_q2_upload(); } }
-    case_q2_stress();
     }
     pthread_mutex_lock(&jobs_mu); jobs_stop=1; pthread_cond_signal(&jobs_cv); pthread_mutex_unlock(&jobs_mu); pthread_join(worker,NULL);
     printf("wait-event fixture: %d checks, %d failed\n",checks,fails);
