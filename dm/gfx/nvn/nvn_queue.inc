@@ -14,6 +14,7 @@ typedef struct nq_node {
     unsigned kind, mode, closed, waiting; volatile uint32_t *event; uint32_t value;
     uint64_t wait_fence, event_predecessor, wait_since; unsigned wait_kind, wait_said, cls_first, cls_last, cls_any, defers; uint64_t defer_since; const sync_t *sync_source; nq_receipt *receipt;
     nq_signal *signals; unsigned signal_count;   // NQ_COMMANDS: every event signal it records, in order (nq_event_issued at its commit)
+    volatile uint32_t *ev0; unsigned rel_how; uint64_t rel_fence;   // DM_NVN_MTLQ2_TRACE: an event wait's word and how it was released (1 its queued exact write, 2 a GPU write's publish, 3 its word already met with no write queued, 4 a CPU publish) and the writer's fence
     unsigned bar_any, bar_tail, worked, bar_bits, bar_head;   // bar_bits / bar_head: the bits of its game barriers, all and before its first work (DM_NVN_MTLQ2_TRACE); NQ_COMMANDS: the classes of work it holds (1 << NQC_*); a game barrier with bits anywhere in it; one after its last work (DM_NVN_MTLQ2, V1)
     tex_t texture; double period; int crop[4];
 } nq_node;
@@ -61,10 +62,12 @@ static uint64_t nq_event_pending(volatile uint32_t *word) { for(nq_event_write *
 static nq_event_write *nq_event_write_of(volatile uint32_t *word) { nq_event_write *w=nq_event_writes; while(w && w->word!=word) w=w->next; return w; }
 // The write has landed: its command buffer and the other queue's earlier pieces of its NVN queue (fence2) are complete
 static int nq_event_landed(const nq_event_write *w) { return !w || (mtl_fence_done(w->fence) && mtl_fence_done(w->fence2)); }
+int mtl_q2_trace(void); int mtl_fence_mq(uint64_t fence); uint64_t mtl_q2_last(int k); int mtl_q2_waitall(void);
 static void nq_event_issued(volatile uint32_t *word,uint64_t fence,uint64_t fence2,unsigned mode,uint32_t value) {
     nq_event_write *w=nq_event_write_of(word);
     if(!w) { w=calloc(1,sizeof *w); if(!w) die("event ordering allocation failed"); w->word=word; w->next=nq_event_writes; nq_event_writes=w; }
     w->fence=fence; w->fence2=fence2; w->value=value; w->exact=mode==0;
+    if(mtl_q2_trace()) LOG("[q2trace] signal word %p mode %u value %#x fence %llu (mq %d) fence2 %llu",(void *)word,mode,value,(unsigned long long)fence,fence?mtl_fence_mq(fence):-1,(unsigned long long)fence2);
 }
 
 enum { NQ_COMMANDS, NQ_EVENT, NQ_SYNC, NQ_FENCE, NQ_PRESENT };
@@ -119,7 +122,7 @@ static void nq_event_publish(volatile uint32_t *word,unsigned mode,uint32_t valu
     // Latch waits already reached: a subsequent signal must not erase a release.
     for(nq_queue *q=nq_queues;q;q=q->next) if(q->first && q->first->first) {
         nq_node *n=q->first->first;
-        if(n->kind==NQ_EVENT && n->waiting && n->event==word && (gpu_fence ? nq_gpu_landed(word,gpu_fence,n->event_predecessor) : nq_event_landed(nq_event_write_of(word))) && nq_predicate(atomic_load_explicit((_Atomic uint32_t *)word,memory_order_acquire),n->mode,n->value)) { n->event=NULL; n->wait_fence=gpu_fence; }
+        if(n->kind==NQ_EVENT && n->waiting && n->event==word && (gpu_fence ? nq_gpu_landed(word,gpu_fence,n->event_predecessor) : nq_event_landed(nq_event_write_of(word))) && nq_predicate(atomic_load_explicit((_Atomic uint32_t *)word,memory_order_acquire),n->mode,n->value)) { n->ev0=word; n->rel_how=gpu_fence?2:4; n->rel_fence=gpu_fence; n->event=NULL; n->wait_fence=gpu_fence; }
     }
     pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
 }
@@ -199,7 +202,7 @@ static void *nq_worker(void *unused) {
                     // for the writer's completion left the GPU idle while the host encoded the next submission, 2 ms of its 14.5 ms frame, which its dynamic resolution read as work
                     // DM_NVN_MTLQ2: the writer may run on the other Metal queue: the continuation waits for it there on the GPU (nq_q2_need); landed means complete on its own queue (mtl_fence_done)
                     nq_event_write *pw=nq_event_write_of(n->event), *queued=!nq_event_landed(pw) ? pw : NULL;
-                    if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) { nq_q2_need(q,queued->fence); nq_q2_need(q,queued->fence2); q->q2_why|=1; mtl_q2_note(Q2N_HANDOFF); break; }
+                    if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) { n->ev0=n->event; n->rel_how=1; n->rel_fence=queued->fence; nq_q2_need(q,queued->fence); nq_q2_need(q,queued->fence2); q->q2_why|=1; mtl_q2_note(Q2N_HANDOFF); break; }
                     if(!nq_event_landed(pw) || !nq_predicate(atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode,n->value)) {
                         // A queue held more than 5 s by one event wait: what it waits for, since the game's own GPU watchdog acts on the fences behind it (PRAGMATA aborts after 15 s)
                         uint64_t t=now_ns(); if(!n->wait_since) n->wait_since=t;
@@ -207,6 +210,7 @@ static void *nq_worker(void *unused) {
                             LOG("[RED] queue %llu: an event wait has held it %.1f s: word %p is %#x, waiting for %s %#x; a GPU write of it is %s",(unsigned long long)q->serial,(t-n->wait_since)/1e9,(void *)n->event,
                                 atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode==0?"equal to":"at least",n->value,!nq_event_landed(pw)?"queued, not completed":"not queued"); }
                         n->waiting=1; mapped_event_wait=1; continue; }
+                    n->ev0=n->event; n->rel_how=3; n->rel_fence=pw?pw->fence:0;   // its word already meets the wait; the last write it knows of (pw) is complete, or none
                 }
                 if(n->kind==NQ_SYNC) {
                     if(n->receipt && !n->receipt->published) {
@@ -240,6 +244,11 @@ static void *nq_worker(void *unused) {
             else pthread_cond_wait(&nq_cv,&nq_mu);
         }
         j->first=n->next; if(!j->first) j->last=NULL;
+        if(n->kind==NQ_EVENT && mtl_q2_trace()) { volatile uint32_t *w=n->event?n->event:n->ev0; nq_event_write *r=w?nq_event_write_of(w):NULL;
+            LOG("[q2trace] F%llu t %.6f wait q%llu word %p mode %u value %#x now %#x how %u fence %llu (mq %d, %s) record %llu",(unsigned long long)j->frame,clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1e9,(unsigned long long)q->serial,(void *)w,n->mode,n->value,
+                w?atomic_load_explicit((_Atomic uint32_t *)w,memory_order_acquire):0,n->rel_how,(unsigned long long)n->rel_fence,n->rel_fence?mtl_fence_mq(n->rel_fence):-1,n->rel_fence&&mtl_fence_done(n->rel_fence)?"done":"running",(unsigned long long)(r?r->fence:0)); }
+        // DM_NVN_MTLQ2_WAITALL=1 (diagnostic): a game wait also waits for everything committed before it on the other Metal queue, as one Metal queue ordered it
+        if((n->kind==NQ_EVENT || n->kind==NQ_SYNC) && mtl_q2_waitall()) for(int k=0;k<2;k++) nq_q2_need(q,mtl_q2_last(k));
         // Round-robin ready queues: a continually fed independent producer cannot starve another queue.
         if(q->next) { nq_queue **link=&nq_queues; while(*link!=q) link=&(*link)->next; *link=q->next; nq_queue *tail=nq_queues; while(tail->next) tail=tail->next; tail->next=q; q->next=NULL; }
         if(n->kind==NQ_SYNC || n->kind==NQ_EVENT) { uint64_t f=n->receipt?n->receipt->fence:n->wait_fence; if(f>q->physical) q->physical=f; }

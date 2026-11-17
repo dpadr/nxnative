@@ -2608,7 +2608,8 @@ int mtl_q2_trace(void) {
     if (!init) { const char *e = getenv("DM_NVN_MTLQ2_TRACE"); if (e) { char *x; a = strtoull(e, &x, 10); b = *x == '-' ? strtoull(x + 1, NULL, 10) : a + 60; } init = 1; }
     if (!g_q4b) return 0; uint64_t f = atomic_load(&g_cur_frame); return f >= a && f <= b;
 }
-int mtl_q2_on(void) { return q2_on(); }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
+int mtl_q2_on(void) { return q2_on(); }
+int mtl_q2_waitall(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_WAITALL"); v = e && atoi(e) == 1; } return v && q2_on(); }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
 int mtl_q2_strict(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_STRICT"); v = e && atoi(e) == 1; } return v; }
 // Out-of-order completion: the highest fence through which every fence is done, from done (g_fdone holds each done fence's number in its slot)
 static uint64_t q2_done_through(uint64_t done) { while (g_fdone[(done + 1) % POST_RING] == done + 1) done++; return done; }
@@ -2621,6 +2622,7 @@ typedef struct { uint64_t fence, v, t; uint8_t mq, k; } q2_wait_t;
 enum { Q2W_N = 256 };
 static q2_wait_t g_q2w[Q2W_N]; static uint32_t g_q2w_i; static pthread_mutex_t g_q2w_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_q2_sig[2];   // the last value each queue's event was told to reach (commit order)
+uint64_t mtl_q2_last(int k) { return atomic_load(&g_q2_sig[k]); }   // the last fence committed to Metal queue k
 static uint64_t g_ftime[POST_RING];   // each in-flight fence's commit time (q2_now)
 static uint64_t q2_now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 // Commit ring: the last CR_N queue operations of every thread, as they reach Metal, dumped beside a stuck-fence or slow-frame sample (commits.txt and the like)
