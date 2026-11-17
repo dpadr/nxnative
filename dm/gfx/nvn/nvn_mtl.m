@@ -1580,7 +1580,7 @@ static _Atomic uint64_t g_cur_frame;
 static uint64_t g_alloc_frame, g_alloc_shared, g_alloc_shares; static int g_alloc_used;   // the current allocator: the frame it was taken in, the submissions it has served since its reset; submissions that shared one so far
 int mtl_wait(uint64_t fence, uint64_t timeout_ns);
 static int mtl_wait_at(uint64_t fence, uint64_t timeout_ns, int site);
-static void up_flush(void);
+static void up_flush(void); static int g_up_gpu_read;
 // The upload batch belongs only to the submit thread (the thread that called mtl_sub_begin): the batch's encoder cannot be used across threads. Every entry point asserts current thread == submit thread,
 // and on mismatch prints the stack and aborts on the spot - so that 'another thread touched the batch' is exposed deterministically on Mac too, not by timing (real iOS device stuck at the main menu: the present thread flushed the submit thread's batch via q_cb).
 static pthread_t g_sub_thread; static _Atomic int g_sub_thread_set;
@@ -3504,6 +3504,14 @@ static void up_flush(void) {
     res_commit();
     if (g_res_cb) res_use(cb);
     [cb endCommandBuffer];
+    // DM_NVN_MTLQ2: the batch reads guest storage and textures the GPU may have written (the deswizzles from pool storage, the copies from a predecessor texture). On one queue it
+    // ran after every earlier submission; on two a batch that reads such memory waits for the other queue's last commit first (a batch of CPU data alone does not), so it never reads what a submission of the other queue still writes. Without it, one
+    // frame in about three runs of Ocarina of Time's Kokiri Forest still (pic1-B1 f956, pic2-B3 f957, pic3-B1 f960, at the area banner's fade) lost its haze and showed the canopy as sky
+    if (g_q4b && mtl_q2_trace()) MLOG("[q2trace] F%llu upload batch to mq %d: reads GPU-writable memory %d, the other queue last committed %llu (%s)", (unsigned long long)atomic_load(&g_cur_frame), g_q2_up_q == 1, g_up_gpu_read,
+        (unsigned long long)atomic_load(&g_q2_sig[g_q2_up_q != 1]), atomic_load(&g_q2_sig[g_q2_up_q != 1]) && !mtl_fence_done(atomic_load(&g_q2_sig[g_q2_up_q != 1])) ? "running" : "done");
+    if (g_q4b && g_up_gpu_read) { int uq = g_q2_up_q == 1, oq = !uq; uint64_t v = atomic_load(&g_q2_sig[oq]);
+        if (v && !mtl_fence_done(v)) { [(uq ? g_q4b : g_q4) waitForEvent:g_evq[oq] value:v]; cr_put(CR_WAIT, uq, oq, v); atomic_fetch_add(&g_q2_stat[Q2S_UPWAIT], 1); } }
+    g_up_gpu_read = 0;
     if (g_q4b && g_q2_up_q == 1) { id<MTL4CommandBuffer> b[] = {cb}; [g_q4b commit:b count:1 options:o]; cr_put(CR_UPLOAD, 1, 0, 0); g_q2_up1_now = 1; }   // DM_NVN_MTLQ2: with its second-queue piece
     else { rec_commit_upload(cb, o); if (g_q4b) { g_q2_upl_dirty = 1; cr_put(CR_UPLOAD, 0, 0, 0); } }   // DM_NVN_MTLQ2: a second-queue piece waits for the next queue-0 fence while it runs
     // Outside a submission nothing else hands the encode thread its current block until the next submission, so a batch flushed on the spot stayed a record and every wait for it
@@ -3599,7 +3607,9 @@ static id<MTLBuffer> up_alloc(size_t n, size_t *off) {
 
 // Deswizzle parameter blocks: 64 bytes per cell, cut sequentially from a 64 KB shared-storage block; a full block is replaced by a new one, and the old block is released lazily by fence
 static id<MTLBuffer> g_up_pblock; static size_t g_up_pblock_off;
+static int g_up_gpu_read;   // DM_NVN_MTLQ2: the open batch reads memory the GPU may write (a deswizzle or gather from guest storage, a copy from a texture): see up_flush
 static id<MTLBuffer> up_param_alloc(size_t *off) {
+    g_up_gpu_read = 1;   // every GPU deswizzle and gather takes a parameter block
     if (!g_up_pblock || g_up_pblock_off + 64 > g_up_pblock.length) {
         if (g_up_pblock) defer_obj_release(g_up_pblock);
         g_up_pblock = [g_dev newBufferWithLength:64 << 10 options:MTLResourceStorageModeShared];
@@ -3619,7 +3629,7 @@ static void up_blit_add_at(id<MTLBuffer> src, size_t off, size_t row, size_t ima
 }
 static void up_copy_add(id<MTLTexture> src, MTLSize size, id<MTLTexture> dst, NSUInteger slice, NSUInteger level) {
     up_blit_add_at(nil, 0, 0, 0, size, dst, slice, level, MTLOriginMake(0, 0, 0));
-    g_up_blits[g_nup_blits - 1].tsrc = src;
+    g_up_blits[g_nup_blits - 1].tsrc = src; g_up_gpu_read = 1;
     if (!g_up_views) g_up_views = [NSMutableArray array];
     if (g_up_views.lastObject != src) [g_up_views addObject:src];
 }
