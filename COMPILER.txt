@@ -1,0 +1,2 @@
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+SDK 27.2 (link-only copy), -arch arm64, nice 19

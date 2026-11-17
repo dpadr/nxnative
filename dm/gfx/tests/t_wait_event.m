@@ -191,7 +191,7 @@ static void case_q2_scan_release(void) {
     P(nvnSyncFinalize)(&produced); P(nvnSyncFinalize)(&consumed);
 }
 // 3. V1, one NVN queue: a second-queue piece (a copy) and the queue's next piece, which holds a timestamp report (a host transfer: queue 0). With queue 1 held, the next piece waits
-// for the copy only where the game ordered them: bar 0 none (it runs while queue 1 is held), 1 a barrier at the head of the next piece, 2 a barrier after the copy in its own piece.
+// for the copy only where the game ordered them: bar 0 none (its command buffer completes while queue 1 is held; its FenceSync, which covers every earlier command of the NVN queue, still waits for the copy through fence2), 1 a barrier at the head of the next piece, 2 a barrier after the copy in its own piece.
 // With a barrier it reads the copy's word once queue 1 is released
 static void case_q2_chain(int bar) {
     printf("CASE second Metal queue: one NVN queue's next piece waits for its second-queue piece %s\n",bar==0?"not at all without a barrier":bar==1?"behind a barrier at its head":"behind a barrier after that piece's work");
@@ -216,8 +216,11 @@ static void case_q2_chain(int bar) {
     CHECK(enc && mtl_fence_mq(sf)==0,"q2 chain: the piece with the report runs on queue 0");
     if(bar==0) {
         CHECK(s1[Q2S_CHAIN]==s0[Q2S_CHAIN],"q2 chain: no barrier, no wait asked for");
-        CHECK(landed(&second,2000000000ull),"q2 chain: no barrier: it completes while queue 1 is held");
+        uint64_t t0=now_ns(); while(!mtl_fence_done(sf) && now_ns()-t0<2000000000ull) usleep(1000);
+        CHECK(mtl_fence_done(sf),"q2 chain: no barrier: its command buffer completes while queue 1 is held");
+        CHECK(!landed(&second,100000000ull),"q2 chain: no barrier: its FenceSync (all earlier commands of the NVN queue) still waits for the held queue-1 piece");
         gate.signaledValue=1;
+        CHECK(landed(&second,5000000000ull),"q2 chain: no barrier: released, the FenceSync lands");
     } else {
         CHECK(s1[Q2S_CHAIN]>s0[Q2S_CHAIN] && s1[Q2S_WAIT]>s0[Q2S_WAIT],"q2 chain: the barrier asks for a wait, encoded (queue 1 is held)");
         CHECK(!landed(&second,100000000ull),"q2 chain: with the barrier it does not complete while queue 1 is held");
