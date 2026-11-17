@@ -818,7 +818,7 @@ void mtl_init(void) {
     if (g_res_cb) MLOG("residency set: named on each command buffer, not attached to the queues (DM_RES_CB=1)");
     else { [g_q addResidencySet:g_res]; [g_q4 addResidencySet:g_res]; }
     g_q2_mode = sw_mode("DM_NVN_MTLQ2", 0);
-    if (g_q2_mode) { const char *fg = getenv("DM_FRAMEGEN"), *why = rec_on() ? "DM_NVN_ENC_THREAD=0 (the encode thread commits to the one queue)" : !g_res_cb ? "DM_RES_CB=1 (no residency set attached to both queues)" : fg && atoi(fg) ? "DM_FRAMEGEN=0 (its own queue)" : NULL;
+    if (g_q2_mode) { const char *fg = getenv("DM_FRAMEGEN"), *why = rec_on() ? "DM_NVN_ENC_THREAD=0 (the encode thread commits to the one queue)" : !g_res_cb ? "DM_RES_CB=1 (no residency set attached to both queues)" : NULL; (void)fg;   // frame generation (its own queue, FG.q) is allowed: it reads queue-0 render work (the scene, the canvas, the camera block) and orders itself after it by an event signalled on g_q4; second-queue work reaches those passes only through the cross-queue waits already encoded on g_q4 before them, and it uses no fence numbers
         if (why) { MLOG("[RED] DM_NVN_MTLQ2 needs %s: off, one Metal queue", why); g_q2_mode = 0; } }
     if (g_q2_mode) {
         // A feedback queue of its own (two descriptors given one dispatch queue over-release it at their dealloc), targeting the first queue's, so both queues' handlers run one at a time
