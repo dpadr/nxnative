@@ -55,7 +55,7 @@ static int nq_test_held;   // nvn_queue_test_hold: replay takes no queued work w
 typedef struct nq_event_write { struct nq_event_write *next; volatile uint32_t *word; uint64_t fence, fence2; uint32_t value; int exact; } nq_event_write;   // fence2: as nq_receipt's
 static nq_event_write *nq_event_writes;
 int mtl_fence_done(uint64_t fence);   // one command buffer complete with its records run (DM_NVN_MTLQ2: per Metal queue; else the same as fence <= mtl_completed_fence())
-void mtl_sub_route(int want_b,const uint64_t need[2]); int mtl_q2_trace(void); void mtl_barrier_stats(uint64_t *skip,uint64_t *full); int mtl_sub_mq(void); int mtl_fence_mq(uint64_t fence); int mtl_q2_strict(void); void mtl_q2_note(int kind); void mtl_q2_wait_q0(uint64_t fence);
+void mtl_sub_route(int want_b,const uint64_t need[2]); int mtl_q2_trace(void); void mtl_q2_chain(unsigned mask); void mtl_barrier_stats(uint64_t *skip,uint64_t *full); int mtl_sub_mq(void); int mtl_fence_mq(uint64_t fence); int mtl_q2_strict(void); void mtl_q2_note(int kind); void mtl_q2_wait_q0(uint64_t fence);
 enum { Q2N_CHAIN, Q2N_HANDOFF, Q2N_PRESENT };   // mtl_q2_note: a piece asked to wait for its own NVN queue's piece on the other Metal queue (a game barrier), for another queue's write (an event or sync), a present for a second-queue piece
 static uint64_t nq_event_pending(volatile uint32_t *word) { for(nq_event_write *w=nq_event_writes;w;w=w->next) if(w->word==word) return w->fence; return 0; }
 static nq_event_write *nq_event_write_of(volatile uint32_t *word) { nq_event_write *w=nq_event_writes; while(w && w->word!=word) w=w->next; return w; }
@@ -263,8 +263,9 @@ static void *nq_worker(void *unused) {
                 // DM_NVN_MTLQ2 (E2 v2, notes/.specs/e2v2.md V1): a piece waits for its own NVN queue's newest piece on the other Metal queue only where the game orders them, by a barrier
                 // with bits recorded after that piece's last work (pend) or anywhere in this one; NVN orders nothing else between a queue's submissions. DM_NVN_MTLQ2_STRICT=1: always (E2 as built)
                 uint64_t nd[2]={q->q2_need[0],q->q2_need[1]}, hn[2]={nd[0],nd[1]}, cf[2]={0,0}; int strict=mtl_q2_strict(); unsigned chw=0;
-                int wq=nq_to_q1(q,n);   // the Metal queue this piece asks for: a chain on that same queue orders itself and is not counted
-                for(int k=0;k<2;k++) if(q->lf[k] && (strict || q->pend[k] || n->bar_any) && !mtl_fence_done(q->lf[k])) { if(q->lf[k]>nd[k]) nd[k]=q->lf[k]; cf[k]=q->lf[k]; chw|=((strict?1u:0u)|(q->pend[k]?2u:0u)|(n->bar_any?4u:0u))<<(4*k); if(k!=wq) mtl_q2_note(Q2N_CHAIN); }
+                unsigned chk=0;   // the Metal queues a chain asks for: counted in q2_route against the queue the piece goes to (a chain on its own queue orders itself)
+                for(int k=0;k<2;k++) if(q->lf[k] && (strict || q->pend[k] || n->bar_any) && !mtl_fence_done(q->lf[k])) { if(q->lf[k]>nd[k]) nd[k]=q->lf[k]; cf[k]=q->lf[k]; chw|=((strict?1u:0u)|(q->pend[k]?2u:0u)|(n->bar_any?4u:0u))<<(4*k); chk|=1u<<k; }
+                mtl_q2_chain(chk);
                 mtl_sub_route(n->cls_any==1u<<NQC_COMPUTE && nq_q2_async(q),nd);
                 fence=mtl_sub_commit();
                 int mq=mtl_sub_mq(), ot=!mq;

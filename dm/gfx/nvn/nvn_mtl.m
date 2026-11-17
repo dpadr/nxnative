@@ -2599,6 +2599,8 @@ void mtl_sub_route(int want_b, const uint64_t need[2]) { g_q2_want = want_b; g_q
 int mtl_sub_mq(void) { return g_q2_mq; }
 int mtl_fence_mq(uint64_t fence) { return g_q4b && fence ? g_fmq[fence % POST_RING] : 0; }
 void mtl_q2_stats(uint64_t s[Q2S_N]) { for (int i = 0; i < Q2S_N; i++) s[i] = atomic_load(&g_q2_stat[i]); }
+static unsigned g_q2_chk;   // mtl_q2_chain: the Metal queues the next submission's chain waits ask for
+void mtl_q2_chain(unsigned mask) { g_q2_chk = mask; }
 void mtl_q2_note(int kind) { if (g_q4b) atomic_fetch_add(&g_q2_stat[kind == 0 ? Q2S_CHAIN : kind == 1 ? Q2S_HANDOFF : Q2S_PRESENT], 1); }
 // DM_NVN_MTLQ2_TRACE=A-B: frames A to B (B default A+60) trace each piece and its completion ([q2trace] lines, nvn_queue.inc); times on the GPU feedback's clock (host uptime, s)
 int mtl_q2_trace(void) {
@@ -2718,6 +2720,8 @@ static int q2_route(void) {
         else mq = 1;
     }
     for (int k = 0; k < 2; k++) if (k != mq && g_q2_up_fence[k] && !mtl_fence_done(g_q2_up_fence[k]) && g_q2_up_fence[k] > g_q2_need[k]) { g_q2_need[k] = g_q2_up_fence[k]; atomic_fetch_add(&g_q2_stat[Q2S_UPLOAD], 1); }
+    for (int k = 0; k < 2; k++) if ((g_q2_chk >> k & 1) && k != mq) atomic_fetch_add(&g_q2_stat[Q2S_CHAIN], 1);   // only a chain on the other queue is a cross-queue wait
+    g_q2_chk = 0;
     g_q2_want = 0; g_q2_mq = mq; g_q2_up_q = mq;   // an upload batch flushed for this piece goes with it (up_flush)
     return mq;
 }
