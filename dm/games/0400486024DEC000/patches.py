@@ -70,16 +70,15 @@ drs_controller = (   # drs_stub.s, assembled with clang; x0 the controller, x16 
     0xbd400800, 0xb9417402, 0xb941a003, 0x7100005f, 0x1a9fa042, 0x528001e9, 0x6b09005f, 0x1a89d042,   # load, level (0..15), count
     0xb9420204, 0x11000484, 0xb9020204, 0xb9420605, 0xb9420a06, 0x6b0200bf, 0x1a8617e6, 0xb9020602,   # calls + 1; calls at this level
     0xb9020a06,
-    0x35000046, 0xb9020e1f, 0x91084207, 0x91094208, 0x710020df, 0x540006cb,                           # a new level: none over; under 8 calls: stay
-    0x1e212000, 0x540004ad, 0xb9420e0b, 0x1100056b, 0xb9020e0b, 0x7100217f, 0x540005eb,               # over: under 8 in a row, stay
-    0xbc2258e0, 0xb8225904, 0x1e2dd001,                                                               # 8 in a row: record it; 15/16
-    0x340001a2, 0x51000449, 0xb869590a, 0x3400014a, 0x4b0a008a, 0x7109615f, 0x540000e8, 0xbc6958e2,   # the level above measured lately, this one no cheaper: back up
-    0x1e210842, 0x1e222000, 0x5400006b, 0x2a0903e0, 0xd65f03c0,
-    0x51000469, 0x1100044a, 0x6b09015f, 0x5400036c, 0xb86a590b, 0x3400010b, 0x4b0b008b, 0x7109617f,   # the level below measured lately, no cheaper: stay; else down one (to the floor)
-    0x540000a8, 0xbc6a58e2, 0x1e210800, 0x1e202040, 0x5400024a, 0x2a0a03e0, 0xd65f03c0,
-    0xb9020e1f, 0xbc2258e0, 0xb8225904, 0x34000182, 0x51000449, 0xb869590a, 0x340000ea, 0x4b0a008a,   # fits: record it; at 0 stay; the level above never, stale or fitting: up one
-    0x7109615f, 0x54000088, 0xbc6958e2, 0x1e212040, 0x5400006a, 0x2a0903e0, 0xd65f03c0,
-    0x2a0203e0, 0xd65f03c0)                                                                           # or stay
+    # The step rule (Saffron, T-121 test branch; replaces #1954's level-against-level memory, which needed a step to save 1/16 of the load when one level is worth about 4 %):
+    # +0x20c calls over the threshold in a row, +0x2a8 calls under 15/16 of it in a row; a new level clears both. Over for 8 calls: one size down (to the floor). Under 15/16 of
+    # the threshold for 8 calls: one size up (to level 0). Inside the band, or a NaN load: stay. saffron/fg9/hyst/tail.s, assembled with clang, tested natively (drhyst.sh)
+    0x35000066, 0xb9020e1f, 0xb902aa1f, 0x1e212000, 0x540001ec, 0xb9020e1f, 0x1e2dd002, 0x1e220822,   # a new level: both counts 0; fcmp s0,s1; b.gt over; over count 0; s2 = threshold x 15/16
+    0x1e222000, 0x540002c2, 0xb942aa0b, 0x1100056b, 0xb902aa0b, 0x7100217f, 0x5400024b, 0xb902aa1f,   # fcmp s0,s2; b.hs band; under count + 1; under 8: stay; count 0
+    0x34000202, 0x51000440, 0xd65f03c0,                                                               # level 0: stay; else level - 1
+    0xb902aa1f, 0xb9420e0b, 0x1100056b, 0xb9020e0b, 0x7100217f, 0x5400010b, 0xb9020e1f, 0x1100044a,   # over: under count 0; over count + 1; under 8: stay; count 0; level + 1
+    0x6b03015f, 0x5400008a, 0x2a0a03e0, 0xd65f03c0,                                                   # at the floor: stay; else level + 1
+    0xb902aa1f, 0x2a0203e0, 0xd65f03c0)                                                               # band: under count 0; stay
 def dynamic_resolution(ctx):
     here, emit, fs_site, fs_put, FS_STATE_OFF = ctx.here, ctx.emit, ctx.site, ctx.put, ctx.state
     site = ctx.others.get('dynamic resolution')
