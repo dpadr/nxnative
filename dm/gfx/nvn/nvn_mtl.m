@@ -2662,12 +2662,12 @@ static void q2_ring_to(const char *file) {
     if (c && strrchr(c, '/')) snprintf(p, sizeof p, "%.*s/%s", (int)(strrchr(c, '/') - c), c, file); else snprintf(p, sizeof p, "/tmp/dmhost-%d-%s", getpid(), file);
     cr_dump(p); MLOG("DM_NVN_MTLQ2: commit ring (the last %d queue operations) into %s", CR_N, p);
 }
-// Slow state (E2's c7q2b-ring1: frames of 115 ms against 31, no stuck fence): once, the first frame over DM_NVN_MTLQ2_SLOW ms (default 80, 0 off) past frame DM_NVN_MTLQ2_SLOW_FROM
+// Slow state (E2's c7q2b-ring1: frames of 115 ms against 31, no stuck fence): once, the first frame over DM_NVN_MTLQ2_SLOW ms (default 0, off: its two 3 s stack samples slowed the game for ~5 s after the frame that set them off, Saffron's fgq2 arm c f3607-f3757) past frame DM_NVN_MTLQ2_SLOW_FROM
 // (default 1200) dumps the commit ring (slow-commits.txt) and two 3 s samples 5 s apart (slow1.sample, slow2.sample)
 void mtl_q2_frame(uint64_t f, double frame_ms) {
     static int done, ms = -1; static uint64_t from;
     if (!g_q4b || done) return;
-    if (ms < 0) { const char *e = getenv("DM_NVN_MTLQ2_SLOW"), *e2 = getenv("DM_NVN_MTLQ2_SLOW_FROM"); ms = e ? atoi(e) : 80; from = e2 ? strtoull(e2, NULL, 10) : 1200; }
+    if (ms < 0) { const char *e = getenv("DM_NVN_MTLQ2_SLOW"), *e2 = getenv("DM_NVN_MTLQ2_SLOW_FROM"); ms = e ? atoi(e) : 0; from = e2 ? strtoull(e2, NULL, 10) : 1200; }
     if (!ms || f < from || frame_ms <= ms) return;
     done = 1;
     MLOG("[RED] DM_NVN_MTLQ2: frame %llu took %.1f ms (over %d ms past frame %llu): the commit ring, two stack samples", (unsigned long long)f, frame_ms, ms, (unsigned long long)from);
