@@ -161,6 +161,7 @@ static void case_q2_queue_done(void) {
     CHECK(mtl_wait(f0,5000000000ull) && mtl_completed_fence()>=f1,"q2: released, g_done passes both");
 }
 // 2. An event wait parked on a second-queue ADD (no release at encode) is released when that write's command buffer completes, not when g_done passes it (E2's 0m26b loss)
+int mtl_q2_waitall(void);
 static void case_q2_scan_release(void) {
     printf("CASE second Metal queue: a wait on a second-queue ADD is released at that write's completion, with queue 0 held\n");
     volatile uint32_t *scratch=source+3; NVNbufferAddress scratch_addr=source_addr+12;
@@ -181,8 +182,10 @@ static void case_q2_scan_release(void) {
     CHECK(pr && pe && pmq==1,"q2: the producer (a compute-only piece) runs on queue 1");
     int enc=receipt_encoded(&consumed,2000000000ull); uint64_t cf=sync_fence(&consumed); int cmq=mtl_fence_mq(cf);
     CHECK(enc,"q2: the consumer is released and committed while queue 0 is still held");
-    if(cmq==1) { NVNsyncWaitResult r=P(nvnSyncWait)(&consumed,2000000000ull); uint32_t got=*result;
+    int waitall0=mtl_q2_waitall()&1;   // the default rule: a second-queue continuation also waits for the first queue's last commit, the held one
+    if(cmq==1 && !waitall0) { NVNsyncWaitResult r=P(nvnSyncWait)(&consumed,2000000000ull); uint32_t got=*result;
         CHECK((r==NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED || r==NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED) && got==after,"q2: on queue 1 it runs and reads the payload while queue 0 is held"); }
+    if(cmq==1 && waitall0) CHECK(!landed(&consumed,200000000ull),"q2: on queue 1 it waits for queue 0's last commit (held), as the rule says (DM_NVN_MTLQ2_WAITALL=q0)");
     CHECK(!mtl_fence_done(f0),"q2: queue 0 was held throughout");
     gate.signaledValue=1; require_returned(&pj,pr); require_returned(&cj,cr);
     NVNsyncWaitResult r2=P(nvnSyncWait)(&consumed,5000000000ull);
