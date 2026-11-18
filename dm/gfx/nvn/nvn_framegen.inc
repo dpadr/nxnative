@@ -545,14 +545,15 @@ static uint64_t fg_compose(const tex_t *t, const int crop[4], int *slot) {
 //     the period; then 30 presents to settle. Down two: the GPU power-limited (PWR_ZONE over a quarter of the last second or so) or the die at 78 C; the work at that
 //     moment x 0.9 becomes a ceiling for steps up. Down one: the die at 75 C and risen more than 1 C in 10 s. The temperature rules act once in 10 s at most
 //   up one level: 600 presents with no late frame and no step, no power limit for 1,800, the die under 72 C, and the work one level up (+ 4 %) under 85 % of the period and
-//     under the ceiling. A step up followed by a step down within 300 presents doubles that wait (up to 3,600); 1,800 quiet presents halve it. The ceiling rises 2 % a minute
+//     under the ceiling. A step up followed by a step down within 900 presents doubles that wait (up to 7,200) and bars that level for 5,400; 1,800 quiet presents halve
+//     the wait. The ceiling rises 2 % a minute. Nothing counts while the present's period is not the target's (the boot and the title run at 60)
 //   a frame over 3 periods (a hitch, a load) and the 60 presents after it: nothing counts and nothing steps
 //   after a step: 30 presents in which late frames do not count (the interpolator is made again for the new size)
 //   at the smallest size: six late frames within 60 presents let the gate close by its own rule; fewer do not
 // Returns 1: the late frame is answered here, the gate does not close on it; 2: the gate may close; 0: off
 static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int closed, uint64_t *grace) {
     static int on = -1, lvl, floor_l = 7; extern uint8_t *dm_fps_state;
-    static uint64_t settle, freeze, last_ev, last_pz = 0, last_up, last_t, lates[6], last_late; static int up_wait = 600, downs, ups, wn; static double wm, pzs, ceil_ms, td_was; static uint64_t td_at;
+    static uint64_t settle, freeze, last_ev, last_pz = 0, last_up, last_t, lates[6], last_late; static int up_wait = 600, downs, ups, wn, bad_lvl = -1; static uint64_t bad_until; static double wm, pzs, ceil_ms, td_was; static uint64_t td_at;
     if (on < 0) { const char *e = getenv("DM_FRAMEGEN_SIZE"); on = e && !strncmp(e, "auto", 4); if (on) { uint32_t dyn = 0; if (dm_fps_state) memcpy(&dyn, dm_fps_state + 0x40, 4);
             if (!dm_fps_state || !dyn) { MLOG("[RED] DM_FRAMEGEN_SIZE=auto needs a main with the level stub and DM_DYNAMIC_RESOLUTION=1; the size is left alone"); on = 0; }
             else { lvl = e[4] == ':' ? atoi(e + 5) : 3; if (lvl < 0) lvl = 0; if (lvl > floor_l) lvl = floor_l; uint32_t pin = (uint32_t)lvl + 1; memcpy(dm_fps_state + 0x44, &pin, 4); gclk_start();
@@ -564,6 +565,8 @@ static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int
     if (!(n % 1800)) { if (ceil_ms > 0) ceil_ms *= 1.02; if (n - last_ev >= 1800 && up_wait > 600) up_wait /= 2;
         MLOG("frame generation size: level %d after %d steps down and %d up; work %.1f ms of %.1f at the top clock (clock x %.2f), ceiling %.1f, power-limited share %.2f, die %.1f C, wait before a step up %d presents%s",
              lvl, downs, ups, wm, per_ms, k, ceil_ms, pzs, td, up_wait, closed ? "; gate closed" : ""); }
+    // Not at the target's period (the title and the boot present at 60 a second: run A stepped straight to the floor there, "work 19 ms of a 16.7 ms period"): nothing counts
+    { float tf = 0; memcpy(&tf, dm_fps_state, sizeof tf); if (tf > 0 && per_ms < 0.9 * 1000.0 / tf) { freeze = n + 60; return 1; } }
     if (dt > 3 * per_ms / 1e3) { freeze = n + 60; return 1; }
     if (n < freeze) return 1;
     int step = 0; const char *why = "";
@@ -579,10 +582,13 @@ static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int
     }
     if (!td_at || n - td_at >= 300) { td_was = td; td_at = n; }
     if (step && lvl < floor_l) {
-        if (last_up && n - last_up <= 300 && up_wait < 3600) up_wait *= 2;
+        // A step up that did not hold (run A went up to level 4 and back to 5 about every 30 s: at 4 the GPU was saturated, at 5 it had room, so one level is the whole band,
+        // and the step down came later than the 300 presents first allowed for): the wait doubles, up to 7,200 presents, and the level it failed at is not tried again for
+        // 5,400 (3 minutes). The doubling and its 600-present window are seedds/nxnative#2967's rule for its own size steps (1,800 presents, up to 7,200)
+        if (last_up && n - last_up <= 900) { if (up_wait < 7200) up_wait *= 2; bad_lvl = lvl; bad_until = n + 5400; }
         lvl = MIN(lvl + step, floor_l); downs++; wm = 0; wn = 0;
     } else if (step) step = 0;
-    else if (lvl > 0 && n >= settle && n - last_ev >= (uint64_t)up_wait && (!last_late || n - last_late >= (uint64_t)up_wait) && (!last_pz || n - last_pz >= 1800) && (td <= 0 || td < 72) && wn >= 40 && wm * 1.04 <= 0.85 * per_ms && (ceil_ms <= 0 || wm * 1.04 <= ceil_ms)) {
+    else if (lvl > 0 && !(lvl - 1 == bad_lvl && n < bad_until) && n >= settle && n - last_ev >= (uint64_t)up_wait && (!last_late || n - last_late >= (uint64_t)up_wait) && (!last_pz || n - last_pz >= 1800) && (td <= 0 || td < 72) && wn >= 40 && wm * 1.04 <= 0.85 * per_ms && (ceil_ms <= 0 || wm * 1.04 <= ceil_ms)) {
         lvl--; ups++; step = -1; why = "room for a larger size"; last_up = n; wm = 0; wn = 0; }
     if (step) { uint32_t pin = (uint32_t)lvl + 1; memcpy(dm_fps_state + 0x44, &pin, 4); settle = n + 30; *grace = n + 30; last_ev = n; int c = downs + ups;
         if (c <= 40 || !(c & (c - 1))) MLOG("frame generation size: level %d (%s; work %.1f ms at the top clock of a %.1f ms period, clock x %.2f, power-limited share %.2f, die %.1f C; step %d)", lvl, why, g * k, per_ms, k, pzs, td, c);
