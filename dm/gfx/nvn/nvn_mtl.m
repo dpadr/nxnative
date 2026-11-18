@@ -2610,7 +2610,8 @@ int mtl_q2_trace(void) {
 }
 int mtl_q2_on(void) { return q2_on(); }
 int mtl_q2_syncdone(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_SYNCDONE"); v = e && atoi(e) == 1; } return v && g_q4b; }
-int mtl_q2_waitall(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_WAITALL"); v = e && atoi(e) == 1; } return v && q2_on(); }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
+// DM_NVN_MTLQ2_WAITALL: 1 both ways; q0 = a continuation waits for the first queue's last commit only (compute after render), q1 = for the second's only (render after compute). A mask of Metal queues
+int mtl_q2_waitall(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_WAITALL"); v = !e ? 0 : !strcmp(e, "q0") ? 1 : !strcmp(e, "q1") ? 2 : atoi(e) == 1 ? 3 : 0; } return q2_on() ? v : 0; }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
 int mtl_q2_strict(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_STRICT"); v = e && atoi(e) == 1; } return v; }
 // Out-of-order completion: the highest fence through which every fence is done, from done (g_fdone holds each done fence's number in its slot)
 static uint64_t q2_done_through(uint64_t done) { while (g_fdone[(done + 1) % POST_RING] == done + 1) done++; return done; }

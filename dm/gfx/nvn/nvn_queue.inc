@@ -252,7 +252,7 @@ static void *nq_worker(void *unused) {
         // event wait is what makes the other queue's writes visible to this one, completion seen on the CPU is not
         if(n->kind==NQ_EVENT && n->rel_fence && mtl_q2_syncdone()) nq_q2_need(q,n->rel_fence);
         // DM_NVN_MTLQ2_WAITALL=1 (diagnostic): a game wait also waits for everything committed before it on the other Metal queue, as one Metal queue ordered it
-        if((n->kind==NQ_EVENT || n->kind==NQ_SYNC) && mtl_q2_waitall()) for(int k=0;k<2;k++) nq_q2_need(q,mtl_q2_last(k));
+        if(n->kind==NQ_EVENT || n->kind==NQ_SYNC) { int wa=mtl_q2_waitall(); for(int k=0;k<2;k++) if(wa>>k&1) nq_q2_need(q,mtl_q2_last(k)); }   // bit k: wait for Metal queue k's last commit
         // Round-robin ready queues: a continually fed independent producer cannot starve another queue.
         if(q->next) { nq_queue **link=&nq_queues; while(*link!=q) link=&(*link)->next; *link=q->next; nq_queue *tail=nq_queues; while(tail->next) tail=tail->next; tail->next=q; q->next=NULL; }
         if(n->kind==NQ_SYNC || n->kind==NQ_EVENT) { uint64_t f=n->receipt?n->receipt->fence:n->wait_fence; if(f>q->physical) q->physical=f; }
