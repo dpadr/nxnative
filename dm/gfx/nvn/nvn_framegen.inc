@@ -544,7 +544,8 @@ static uint64_t fg_compose(const tex_t *t, const int crop[4], int *slot) {
 //   down one level: two late real frames within 30 presents while the work is over 85 % of the period, or the frame's GPU time as work at the top clock (span x the sampler's clock factor, smoothed) over 92 % of
 //     the period; then 30 presents to settle. Down two: the GPU power-limited (PWR_ZONE over a quarter of the last second or so) or the die at 78 C; the work at that
 //     moment x 0.9 becomes a ceiling for steps up. Down one: the die at 75 C and risen more than 1 C in 10 s. The temperature rules act once in 10 s at most
-//   up one level: 600 presents with no late frame and no step, no power limit for 1,800, the die under 72 C, and the work one level up (+ 4 %) under 85 % of the period and
+//   up one level: 600 presents with no step and 300 with no late frame (not the whole wait: the route's own late frames, about three a minute, with a wait of
+//     4,800 kept fgsize2 at the floor for eight minutes), no power limit for 1,800, the die under 72 C, and the work one level up (+ 4 %) under 85 % of the period and
 //     under the ceiling. A step up followed by a step down within 900 presents doubles that wait (up to 7,200) and bars that level for 5,400; 1,800 quiet presents halve
 //     the wait. The ceiling rises 2 % a minute. Nothing counts while the present's period is not the target's (the boot and the title run at 60)
 //   a frame over 3 periods (a hitch, a load) and the 60 presents after it: nothing counts and nothing steps
@@ -589,10 +590,11 @@ static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int
         // A step up that did not hold (run A went up to level 4 and back to 5 about every 30 s: at 4 the GPU was saturated, at 5 it had room, so one level is the whole band,
         // and the step down came later than the 300 presents first allowed for): the wait doubles, up to 7,200 presents, and the level it failed at is not tried again for
         // 5,400 (3 minutes). The doubling and its 600-present window are seedds/nxnative#2967's rule for its own size steps (1,800 presents, up to 7,200)
-        if (last_up && n - last_up <= 900) { if (up_wait < 7200) up_wait *= 2; bad_lvl = lvl; bad_until = n + 5400; }
+        // Counted once for a step up (last_up is cleared): in fgsize2 three steps down in a row after one bad step up each doubled the wait, to 4,800 presents
+        if (last_up && n - last_up <= 900) { if (up_wait < 7200) up_wait *= 2; bad_lvl = lvl; bad_until = n + 5400; last_up = 0; }
         lvl = MIN(lvl + step, floor_l); downs++; wm = 0; wn = 0;
     } else if (step) step = 0;
-    else if (lvl > 0 && !(lvl - 1 == bad_lvl && n < bad_until) && n >= settle && n - last_ev >= (uint64_t)up_wait && (!last_late || n - last_late >= (uint64_t)up_wait) && (!last_pz || n - last_pz >= 1800) && (td <= 0 || td < 72) && wn >= 40 && wm > 0.3 * per_ms && wm * 1.04 <= 0.85 * per_ms && (ceil_ms <= 0 || wm * 1.04 <= ceil_ms)) {
+    else if (lvl > 0 && !(lvl - 1 == bad_lvl && n < bad_until) && n >= settle && n - last_ev >= (uint64_t)up_wait && (!last_late || n - last_late >= 300) && (!last_pz || n - last_pz >= 1800) && (td <= 0 || td < 72) && wn >= 40 && wm > 0.3 * per_ms && wm * 1.04 <= 0.85 * per_ms && (ceil_ms <= 0 || wm * 1.04 <= ceil_ms)) {
         lvl--; ups++; step = -1; why = "room for a larger size"; last_up = n; wm = 0; wn = 0; }
     if (step) { uint32_t pin = (uint32_t)lvl + 1; memcpy(dm_fps_state + 0x44, &pin, 4); settle = n + 30; *grace = n + 30; last_ev = n; int c = downs + ups;
         if (c <= 40 || !(c & (c - 1))) MLOG("frame generation size: level %d (%s; work %.1f ms at the top clock of a %.1f ms period, clock x %.2f, power-limited share %.2f, die %.1f C; step %d)", lvl, why, g * k, per_ms, k, pzs, td, c);
