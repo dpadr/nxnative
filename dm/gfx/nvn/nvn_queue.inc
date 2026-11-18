@@ -275,6 +275,7 @@ static void *nq_worker(void *unused) {
                 mtl_exec_rest(NULL,0); mtl_exec(n->bytes);
                 // DM_NVN_MTLQ2 (E2 v2, notes/.specs/e2v2.md V1): a piece waits for its own NVN queue's newest piece on the other Metal queue only where the game orders them, by a barrier
                 // with bits recorded after that piece's last work (pend) or anywhere in this one; NVN orders nothing else between a queue's submissions. DM_NVN_MTLQ2_STRICT=1: always (E2 as built)
+                if((mtl_q2_waitall()&4) && nq_to_q1(q,n)) nq_q2_need(q,mtl_q2_last(0));   // DM_NVN_MTLQ2_WAITALL=q0all: every second-queue piece waits for the first queue's last commit
                 uint64_t nd[2]={q->q2_need[0],q->q2_need[1]}, hn[2]={nd[0],nd[1]}, cf[2]={0,0}; int strict=mtl_q2_strict(); unsigned chw=0;
                 unsigned chk=0;   // the Metal queues a chain asks for: counted in q2_route against the queue the piece goes to (a chain on its own queue orders itself)
                 for(int k=0;k<2;k++) if(q->lf[k] && (strict || q->pend[k] || n->bar_any) && !mtl_fence_done(q->lf[k])) { if(q->lf[k]>nd[k]) nd[k]=q->lf[k]; cf[k]=q->lf[k]; chw|=((strict?1u:0u)|(q->pend[k]?2u:0u)|(n->bar_any?4u:0u))<<(4*k); chk|=1u<<k; }

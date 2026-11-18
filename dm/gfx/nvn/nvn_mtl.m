@@ -2615,7 +2615,7 @@ int mtl_q2_syncdone(void) { static int v = -1; if (v < 0) { const char *e = gete
 // showed a frame with the canopy cut to sky or the ground blown out (pic1-pic8, 3 of 9; with this rule 0 of 8, pic10; render waiting for compute instead, 5 of 9, pic9). It keeps
 // most of the overlap: still A/B s2q0 frame p50 -1.82 ms against one queue (s1 without it -2.1).
 // DM_NVN_MTLQ2_WAITALL (default q0): 0 off (bisects), 1 both ways, q0 = waits for the first queue's last commit only, q1 = for the second's only. A mask of Metal queues
-int mtl_q2_waitall(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_WAITALL"); v = !e ? 1 : !strcmp(e, "q0") ? 1 : !strcmp(e, "q1") ? 2 : atoi(e) == 1 ? 3 : 0; } return q2_on() ? v : 0; }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
+int mtl_q2_waitall(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_WAITALL"); v = !e ? 1 : !strcmp(e, "q0") ? 1 : !strcmp(e, "q1") ? 2 : !strcmp(e, "q0all") ? 5 : atoi(e) == 1 ? 3 : 0;   /* q0all (bit 4): every second-queue piece, not only one after a wait */ } return q2_on() ? v : 0; }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
 int mtl_q2_strict(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_STRICT"); v = e && atoi(e) == 1; } return v; }
 // Out-of-order completion: the highest fence through which every fence is done, from done (g_fdone holds each done fence's number in its slot)
 static uint64_t q2_done_through(uint64_t done) { while (g_fdone[(done + 1) % POST_RING] == done + 1) done++; return done; }
