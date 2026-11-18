@@ -18157,20 +18157,33 @@ static id<MTLComputePipelineState> luma_pso(void) {
     }
     return ps;
 }
-// Every present (mtl_present: with or without a window, so headless runs too): its own command buffer on the classic queue, after GPU waits for everything committed so far on the
-// Metal 4 queue(s), which is where the frame was drawn
+// Every present (mtl_present: with or without a window, so headless runs too): its own small command buffer on the first Metal 4 queue, the one that drew the frame, so it reads
+// the frame in that queue's order: after the passes that drew it (a queue barrier), before the next frame's passes that write the same texture. Read on the classic queue after
+// event waits (fc9074dc) it was not ordered against those, and flagged 9-13 % of frames as flashes with the second queue in flight (fp2: n1 345 of ~3,630, the bursts 1-5 in 51).
+// A ring of 8 allocators; a frame whose slot is still on the GPU is not read
+enum { LUMA_CB = 8 };
 static void luma_present(const tex_t *t) {
-    if (!luma_on() || !t) return;
+    if (!luma_on() || !t || !g_q4) return;
     id<MTLComputePipelineState> ps = luma_pso(); if (!ps) return;
     id<MTLTexture> src = tex_mtl(t); src = src ? present_raw_src(src) : nil; if (!src || src.textureType != MTLTextureType2D) return;
+    static id<MTL4CommandAllocator> al[LUMA_CB]; static id<MTL4CommandBuffer> cbs[LUMA_CB]; static id<MTL4ArgumentTable> at[LUMA_CB]; static _Atomic int busy[LUMA_CB]; static unsigned n;
+    unsigned i = n++ % LUMA_CB; if (atomic_load(&busy[i])) return;
+    if (!al[i]) { NSError *e = nil; al[i] = [g_dev newCommandAllocator]; cbs[i] = [g_dev newCommandBuffer];
+        MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new]; d.maxBufferBindCount = 1; d.maxTextureBindCount = 1; at[i] = [g_dev newArgumentTableWithDescriptor:d error:&e];
+        if (!al[i] || !cbs[i] || !at[i]) { al[i] = nil; return; } }
     uint64_t f = atomic_load(&g_cur_frame); unsigned slot = (unsigned)(f % LUMA_SLOTS);
-    id<MTLCommandBuffer> cb = [g_q commandBuffer]; if (!cb) return; if (g_res_cb) res_use(cb);
-    if (g_q4b) { for (int k = 0; k < 2; k++) { uint64_t v = atomic_load(&g_q2_sig[k]); if (v) [cb encodeWaitForEvent:g_evq[k] value:v]; } }
-    else if (g_ev && g_fence) [cb encodeWaitForEvent:g_ev value:g_fence];
-    id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
-    [ce setComputePipelineState:ps]; [ce setTexture:src atIndex:0]; [ce setBuffer:g_luma_buf offset:slot * 4 * sizeof(float) atIndex:0];
-    [ce dispatchThreadgroups:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)]; [ce endEncoding];
-    [cb commit];
+    [al[i] reset]; [cbs[i] beginCommandBufferWithAllocator:al[i]];
+    id<MTL4ComputeCommandEncoder> ce = [cbs[i] computeCommandEncoder];
+    [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+    [ce setComputePipelineState:ps]; [ce setArgumentTable:at[i]];
+    [at[i] setTexture:src.gpuResourceID atIndex:0]; [at[i] setAddress:g_luma_buf.gpuAddress + slot * 4 * sizeof(float) atIndex:0];
+    [ce dispatchThreadgroups:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    [ce barrierAfterStages:MTLStageDispatch beforeQueueStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];   // later passes on this queue write the texture after the read
+    [ce endEncoding];
+    if (g_res_cb) res_use(cbs[i]);
+    [cbs[i] endCommandBuffer];
+    atomic_store(&busy[i], 1); MTL4CommitOptions *co = [MTL4CommitOptions new]; [co addFeedbackHandler:^(id<MTL4CommitFeedback> fb) { (void)fb; atomic_store(&busy[i], 0); }];
+    id<MTL4CommandBuffer> one[] = {cbs[i]}; pthread_mutex_lock(&g_res_mu); [g_q4 commit:one count:1 options:co]; pthread_mutex_unlock(&g_res_mu);
     atomic_store(&g_luma_frame[0][slot], f + 1);
 }
 // Generated frames (frame generation's present, a window only): in the present's own command buffer, behind its queue's earlier work
