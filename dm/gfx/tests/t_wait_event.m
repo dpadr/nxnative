@@ -146,6 +146,35 @@ static id<MTLSharedEvent> gate_q(int mq,uint64_t *held) {
     return gate;
 }
 static void q2_stats_now(uint64_t s[Q2S_N]) { mtl_q2_stats(s); }
+// DM_NVN_MTLQ2_HAZARD: with queue 0 held, a queue-0 piece (a copy into X and a report: host transfers keep it on queue 0) is in flight; a second-queue piece of another NVN
+// queue copying into X with no hand-off between them is one unordered hazard; one copying into a disjoint Y is none
+void mtl_hz_stats(uint64_t s[3]);
+static void case_q2_hazard(void) {
+    printf("CASE second Metal queue: the hazard tracker names an unordered overlap with in-flight work of the other queue\n");
+    enum { X = 98304 - 65536 + 256, Y = 98304 - 65536 + 4096, REPOFF = 98304 - 65536 };
+    uint64_t f0 = 0; id<MTLSharedEvent> gate = gate_q(0, &f0);
+    uint64_t s0[3], s1[3], s2[3]; mtl_hz_stats(s0);
+    NVNsync a, b; P(nvnSyncInitialize)(&a, &device); P(nvnSyncInitialize)(&b, &device);
+    begin_cmd(0);
+    P(nvnCommandBufferCopyBufferToBuffer)(&commands[0], source_addr, source_addr + X, 4, 0);
+    P(nvnCommandBufferReportCounter)(&commands[0], NVN_COUNTER_TYPE_TIMESTAMP, source_addr + REPOFF);
+    static job j0, j1, j2; enqueue(&j0, &queues[0], P(nvnCommandBufferEndRecording)(&commands[0])); require_returned(&j0, 0);
+    begin_cmd(1);
+    P(nvnCommandBufferCopyBufferToBuffer)(&commands[1], source_addr + 4, source_addr + X, 4, 0);
+    P(nvnCommandBufferFenceSync)(&commands[1], &a, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    enqueue(&j1, &queues[1], P(nvnCommandBufferEndRecording)(&commands[1])); require_returned(&j1, 0);
+    int e1 = receipt_encoded(&a, 2000000000ull); mtl_hz_stats(s1);
+    CHECK(e1 && s1[0] > s0[0], "hazard: a second-queue copy into X while a queue-0 copy into X is in flight is an unordered overlap");
+    begin_cmd(1);
+    P(nvnCommandBufferCopyBufferToBuffer)(&commands[1], source_addr + 4, source_addr + Y, 4, 0);
+    P(nvnCommandBufferFenceSync)(&commands[1], &b, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    enqueue(&j2, &queues[1], P(nvnCommandBufferEndRecording)(&commands[1])); require_returned(&j2, 0);
+    int e2 = receipt_encoded(&b, 2000000000ull); mtl_hz_stats(s2);
+    CHECK(e2 && s2[0] == s1[0], "hazard: a copy into a disjoint Y is none");
+    printf("  unordered %llu, ordered %llu\n", (unsigned long long)(s2[0] - s0[0]), (unsigned long long)(s2[1] - s0[1]));
+    gate.signaledValue = 1; landed(&a, 5000000000ull); landed(&b, 5000000000ull);
+    P(nvnSyncFinalize)(&a); P(nvnSyncFinalize)(&b);
+}
 // 1. A fence completes on its own Metal queue while the other is held: its records run, mtl_fence_done and the game's SyncWait see it; g_done (the recyclers' bound) does not pass the held one
 static void case_q2_queue_done(void) {
     printf("CASE second Metal queue: a fence completes on its own queue while the first is held\n");
@@ -623,7 +652,7 @@ int main(void) { @autoreleasepool {
     case_cross_queue();
     if(!g_q4b) case_q2_through();   // the ring is the live one with the switch on
     const char *as=getenv("DM_NVN_MTLQ2_ASYNC"); int all=as && !strcmp(as,"all");
-    if(g_q4b) { case_q2_queue_done(); if(all) { case_q2_scan_release(); case_q2_chain(0); case_q2_chain(1); case_q2_chain(2); case_q2_upload(); } }
+    if(g_q4b) { case_q2_queue_done(); if(all) { case_q2_scan_release(); case_q2_chain(0); case_q2_chain(1); case_q2_chain(2); case_q2_upload(); if(getenv("DM_NVN_MTLQ2_HAZARD")) case_q2_hazard(); } }
     case_q2_stress();   // before event_mirror_publication: its render target's storage (pool offset 98304, the stress buffer's) stays write-protected after it, and this fixture has no fault handler
     case_qdefer();
     event_stale_gpu_reset();

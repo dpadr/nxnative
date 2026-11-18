@@ -2879,6 +2879,7 @@ uint64_t mtl_sub_commit(void) {
     rt_preserve_bound();   // The game may reuse completed command memory; queue bindings must not point into its texture snapshots.
     queue_program_preserve(); // Submitted metadata may retire while these programs remain bound.
     uint64_t fence = ++g_fence;
+    { void hz_commit_fw(uint64_t, int, const uint64_t[2]); if (g_q4b) hz_commit_fw(fence, g_q2_mq, g_q2_need); }   // DM_NVN_MTLQ2_HAZARD
     if (g_q4b) {   // DM_NVN_MTLQ2: the fence's queue (g_fdone keeps the fence number itself: an older slot never matches); the fences an upload batch is behind
         g_fmq[fence % POST_RING] = (uint8_t)g_q2_mq; g_ftime[fence % POST_RING] = q2_now(); atomic_fetch_add(&g_q2_stat[Q2S_ALL], 1); if (g_q2_mq) atomic_fetch_add(&g_q2_stat[Q2S_Q1], 1);
         if (g_q2_up1_now) { g_q2_up_fence[1] = fence; g_q2_up1_now = 0; }
@@ -15336,6 +15337,7 @@ static int lc_keeps(uint32_t op) {
 }
 
 static void dispatch(const p_dispatch *dp);
+static int hz_on(void); static void hz_shader(NvShader *sh, int st); static void hz_add(uint64_t lo, uint64_t size, int w, int kind, const char *lab, uint32_t tid);   // DM_NVN_MTLQ2_HAZARD (below dispatch)
 static int up_mfx_wanted(NvShader *cs); static int up_mfx_encode(NvShader *cs);   // a game's upscaler through MetalFX (see up_mfx_encode)
 static int ndve_engine_dispatch(NvShader *cs, const p_dispatch *dp);   // nn::ndve's movie network as the host's kernels (DM_NDVE_ENGINE=1, nvn_ndve.inc)
 // ---------- Compute dispatches moved ahead of the render pass they would split (DM_NVN_CS_HOIST) ----------
@@ -15890,6 +15892,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
 #endif
     udc_note_draw(pr, raster_mask);
     swrite_note(pr); order_note(pr);
+    if (hz_on()) for (int st = 0; st < 5; st++) hz_shader(pr->sh[st], st);   // DM_NVN_MTLQ2_HAZARD
     if (g_mtk.on) { mtk_encode(en); return; }
     if (g_geo_mesh.on) { geo_mesh_encode(en); return; }
     if (g_wl.on) { wl_encode(en); return; }   // nvn_wline.inc: 6 vertices a segment
@@ -16134,6 +16137,77 @@ static id<MTL4ComputeCommandEncoder> dispatch_enc_cs(NvShader *cs, uint64_t ind)
     args_dirty_all();
     return e;
 }
+
+// DM_NVN_MTLQ2_HAZARD=1 (count) or =<from>-<to> (count, and log every hazard in those frames) (diagnostic, notes/.specs/e2v2-hazard.md in the OoT work folder): with DM_NVN_MTLQ2,
+// each submission's memory accesses as address ranges, from the replay's binding state: storage buffers (SBUFP) and images of each dispatch and draw, written where the shader
+// writes that slot; textures read; render targets written; buffer copies and clears. At its commit, a submission is checked against every submission of the other Metal queue committed before it and not
+// complete: an overlap where either side writes is a hazard, ordered when this submission's cross-queue wait reaches that one ([hazard] lines, a count every 300 frames). A shader
+// writing global memory the translator traced to no buffer (GMEM) has no range: counted apart (gmem)
+typedef struct { uint64_t lo, hi; const char *lab; uint32_t tid; uint8_t w, kind; } hz_iv;   // kind: 1 storage buffer, 2 image, 3 texture, 4 render target
+static hz_iv *g_hzv; static int g_nhz, g_hzcap, g_hz_gw;
+typedef struct { uint64_t fence, frame; int mq, n, gw; hz_iv *iv; } hz_rec;
+static hz_rec g_hzr[POST_RING];
+static uint64_t g_hz_un, g_hz_ord, g_hz_gwn, g_hz_p_un, g_hz_p_ord, g_hz_p_gwn;
+static int hz_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_HAZARD"); v = e && *e && strcmp(e, "0"); } return v && g_q4b; }
+static int hz_log(uint64_t f) { static long a = -2, b; if (a == -2) { const char *e = getenv("DM_NVN_MTLQ2_HAZARD"); char *x; a = -1; b = -1;
+        if (e && strchr(e, '-')) { a = strtol(e, &x, 10); b = *x == '-' ? strtol(x + 1, NULL, 10) : a; } } return a >= 0 && (long)f >= a && (long)f <= b; }
+static void hz_add(uint64_t lo, uint64_t size, int w, int kind, const char *lab, uint32_t tid) {
+    if (!lo || !size) return;
+    uint64_t hi = lo + size;
+    for (int i = g_nhz - 1; i >= 0 && i >= g_nhz - 32; i--) if (g_hzv[i].lo == lo && g_hzv[i].hi == hi && g_hzv[i].kind == kind) { g_hzv[i].w |= (uint8_t)w; return; }
+    if (g_nhz >= 16384) return;
+    if (g_nhz == g_hzcap) { g_hzcap = g_hzcap ? g_hzcap * 2 : 256; g_hzv = realloc_or_die(g_hzv, g_hzcap * sizeof *g_hzv, "the hazard ranges"); }
+    g_hzv[g_nhz++] = (hz_iv){lo, hi, lab, tid, (uint8_t)w, (uint8_t)kind};
+}
+static void hz_tex(int tid, int w, int kind, const char *lab) {
+    if (tid <= 0) return;
+    uint64_t lo = 0, n = 0;
+    os_unfair_lock_lock(&g_rmu); if (tid < g_ntreg && g_treg[tid].ok && !g_treg[tid].gone) { lo = (uint64_t)(uintptr_t)g_treg[tid].t.mem; n = g_treg[tid].t.L.size; } os_unfair_lock_unlock(&g_rmu);
+    hz_add(lo, n, w, kind, lab, (uint32_t)tid);
+}
+static void hz_shader(NvShader *sh, int st) {
+    if (!sh) return;
+    for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i];
+        if (b->kind == NVN_RB_SBUFP && b->reg < 16) { const p_bind_buf *p = &S.ssbo[st][b->reg]; hz_add(p->addr, p->size, b->rw != 0, 1, sh->key, 0); }
+        else if ((b->kind == NVN_RB_IMG && b->reg < 32) || b->kind == NVN_RB_IMGU) hz_tex(b->kind == NVN_RB_IMGU ? ubo_tex_id(ubo_handle(st, b->reg, b->off)) : (int)(S.img[st][b->reg] & 0xfffff), b->rw || b->atom, 2, sh->key);
+        else if (b->kind == NVN_RB_TEX && b->reg < NTEX) hz_tex((int)(S.tex[st][b->reg] & 0xfffff), 0, 3, sh->key);
+        else if (b->kind == NVN_RB_GMEM && b->rw) g_hz_gw = 1;
+    }
+}
+static void hz_rt(const p_set_rt *r) {
+    for (int i = 0; i < r->n && i < 8; i++) if (r->color[i]) hz_add((uint64_t)(uintptr_t)r->color[i]->mem, r->color[i]->L.size, 1, 4, "rt", 0);
+    if (r->depth) hz_add((uint64_t)(uintptr_t)r->depth->mem, r->depth->L.size, 1, 4, "depth", 0);
+}
+static const char *const hz_kind[] = {"", "buffer", "image", "texture", "target"};
+// At the submission's commit (fence, Metal queue mq; need: the cross-queue waits it encodes, g_q2_need)
+static void hz_commit(uint64_t fence, int mq, const uint64_t need[2]) {
+    if (!hz_on()) return;
+    uint64_t frame = atomic_load(&g_cur_frame), done = atomic_load(&g_done); int lg = hz_log(frame);
+    for (uint64_t f = done + 1; f < fence; f++) { hz_rec *o = &g_hzr[f % POST_RING]; if (o->fence != f || o->mq == mq || mtl_fence_done(f)) continue;
+        int ordered = need[o->mq] >= f;
+        if ((g_hz_gw && o->n) || (o->gw && g_nhz)) { g_hz_gwn++; if (lg && !ordered) MLOG("[hazard] F%llu fence %llu (mq %d)%s against in-flight fence %llu (mq %d, F%llu)%s: global-memory writes, no range", (unsigned long long)frame,
+            (unsigned long long)fence, mq, g_hz_gw ? " writes global memory" : "", (unsigned long long)f, o->mq, (unsigned long long)o->frame, o->gw ? " writes global memory" : ""); }
+        for (int i = 0; i < g_nhz; i++) for (int k = 0; k < o->n; k++) { const hz_iv *a = &g_hzv[i], *b = &o->iv[k];
+            if (a->hi <= b->lo || b->hi <= a->lo || !(a->w || b->w)) continue;
+            if (ordered) { g_hz_ord++; continue; }
+            g_hz_un++;
+            if (lg) MLOG("[hazard] F%llu fence %llu (mq %d) %s %s %s tex %u [%#llx, %#llx) against in-flight fence %llu (mq %d, F%llu) %s %s %s tex %u [%#llx, %#llx)", (unsigned long long)frame,
+                (unsigned long long)fence, mq, a->w ? "writes" : "reads", hz_kind[a->kind], a->lab ? a->lab : "-", a->tid, (unsigned long long)a->lo, (unsigned long long)a->hi,
+                (unsigned long long)f, o->mq, (unsigned long long)o->frame, b->w ? "writes" : "reads", hz_kind[b->kind], b->lab ? b->lab : "-", b->tid, (unsigned long long)b->lo, (unsigned long long)b->hi); }
+    }
+    hz_rec *r = &g_hzr[fence % POST_RING]; free(r->iv);
+    r->iv = g_nhz ? malloc(g_nhz * sizeof *g_hzv) : NULL; if (g_nhz && !r->iv) MDIE("hazard ranges of %d", g_nhz);
+    if (g_nhz) memcpy(r->iv, g_hzv, g_nhz * sizeof *g_hzv);
+    r->fence = fence; r->frame = frame; r->mq = mq; r->n = g_nhz; r->gw = g_hz_gw; g_nhz = 0; g_hz_gw = 0;
+}
+void hz_commit_fw(uint64_t fence, int mq, const uint64_t need[2]) { hz_commit(fence, mq, need); }
+void mtl_hz_stats(uint64_t s[3]) { s[0] = g_hz_un; s[1] = g_hz_ord; s[2] = g_hz_gwn; }
+void mtl_hz_frame(uint64_t f) {
+    if (!hz_on() || f % 300) return;
+    MLOG("[hazard] up to frame %llu, per frame: unordered overlaps with the other queue's in-flight work %.2f, ordered by a cross-queue wait %.2f, global-memory writers in flight together %.2f",
+        (unsigned long long)f, (g_hz_un - g_hz_p_un) / 300.0, (g_hz_ord - g_hz_p_ord) / 300.0, (g_hz_gwn - g_hz_p_gwn) / 300.0);
+    g_hz_p_un = g_hz_un; g_hz_p_ord = g_hz_ord; g_hz_p_gwn = g_hz_gwn;
+}
 static void dispatch(const p_dispatch *dp) {
     zskip_clear();
     g_wr_epoch++; g_mdx_epoch++;
@@ -16144,6 +16218,7 @@ static void dispatch(const p_dispatch *dp) {
     if (dp->ind) { static int once; if (!once++) MLOG("indirect dispatch: first time (the GPU reads the threadgroup counts from %#llx)", (unsigned long long)dp->ind); }
     NvShader *cs = prog_get(S.cprog)->sh[5];
     if (!cs) { RED_ONCE(28, "the dispatched program has no compute shader (or it is not mapped)"); return; }
+    if (hz_on()) hz_shader(cs, 5);   // DM_NVN_MTLQ2_HAZARD
     if (dp->ind) ind_fly_put(cs->key, dp->ind, io, ib);
     if (passdump()) { uint32_t n[3] = {0, 0, 0}; if (dp->ind && nvn_host_readable(dp->ind, 12)) memcpy(n, (const void *)(uintptr_t)dp->ind, 12);
         PD("g %llu dispatch %s %ux%ux%u indirect=%#llx (now %u %u %u)", g_stat_pass, cs->key, dp->x, dp->y, dp->z, (unsigned long long)dp->ind, n[0], n[1], n[2]); }
@@ -17221,15 +17296,15 @@ void mtl_exec(const uint8_t *p) {
                     // here, so the continuation is begun with the buffer and its samples are counted (they used not to be: RED "occlusion query counting began in a pass without a visibility buffer")
                     if (g_enc && !g_enc_has_vis) { PD("M %llu occlusion query counting starts: render pass split here", g_stat_pass); rp_end(); } }
                 break; }
-            case OP_CLEAR_BUF: { const p_clear_buf *cb = a; mtl_sub_fill(cb->addr, cb->size, cb->value); break; }
-            case OP_COPY_B2B: { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8);
+            case OP_CLEAR_BUF: { const p_clear_buf *cb = a; if (hz_on()) hz_add(cb->addr, cb->size, 1, 1, "clear", 0); mtl_sub_fill(cb->addr, cb->size, cb->value); break; }
+            case OP_COPY_B2B: { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); if (hz_on()) { hz_add(s_, n, 0, 1, "copy", 0); hz_add(d, n, 1, 1, "copy", 0); }   // DM_NVN_MTLQ2_HAZARD
                 PD("Y copy_b2b cmd=%p src=%#llx dst=%#llx bytes=%llu", p, (unsigned long long)s_, (unsigned long long)d, (unsigned long long)n); mtl_sub_copy(s_, d, n); break; }
             case OP_UPDATE_UB: { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8);
                 if (p == g_mdx_stop) { g_mdx_epoch++; g_mdx_stop = NULL; }   // it writes a record or count that masked copies were made of (mdx_run)
                 PD("Y update_ub cmd=%p src=%#llx dst=%#llx bytes=%llu f=%g,%g,%g,%g", p, (unsigned long long)((const uint8_t *)a + 16), (unsigned long long)d, (unsigned long long)n,
                    n >= 4 ? ((const float *)((const uint8_t *)a + 16))[0] : 0.f, n >= 8 ? ((const float *)((const uint8_t *)a + 16))[1] : 0.f, n >= 12 ? ((const float *)((const uint8_t *)a + 16))[2] : 0.f, n >= 16 ? ((const float *)((const uint8_t *)a + 16))[3] : 0.f); mtl_sub_update((const uint8_t *)a + 16, d, n); break; }
             case OP_SET_RT: {
-                const p_set_rt *r = a; g_setrt_n++; g_split_resume = 0;   // a split's resume is for its own pass only
+                const p_set_rt *r = a; g_setrt_n++; g_split_resume = 0; if (hz_on()) hz_rt(r);   // DM_NVN_MTLQ2_HAZARD   // a split's resume is for its own pass only
                 if (defer_begin_q(p)) break;
                 int pend = R.clear_d || R.clear_s; for (int i = 0; i < 8; i++) pend |= R.clear_c[i];
                 if (g_enc && !pend && R.has_rt && tbdr_on() && rt_range_same(&R.rt,r)) {
