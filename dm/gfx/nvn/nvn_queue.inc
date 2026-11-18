@@ -42,6 +42,7 @@ typedef struct nq_queue {
     struct nq_queue *next; uint64_t serial, physical, present, copy, wait_passed; int origin;   // wait_passed: guest ns a wait it held for passed (mtl_sub_ready)
     // DM_NVN_MTLQ2: command pieces seen and compute-only ones; per Metal queue, the newest fence of this NVN queue not yet ordered before a piece on the other queue (lf) and whether a game
     // barrier was recorded after that piece's last work (pend: the next piece on the other queue is ordered after it); the Metal queue of the last piece; fences its next piece waits for
+    uint64_t q2_fr; unsigned q2_ord; int q2_keep;   // DM_NVN_MTLQ2_PIECES: the frame being counted, the next compute-only piece's ordinal in it, and whether the piece being replayed stays on queue 0
     uint32_t q2_cmd, q2_comp; uint64_t lf[2]; int pend[2], lmq; uint64_t q2_need[2]; unsigned q2_why;   // q2_why: what asked for q2_need (1 an exact event write, 2 a sync receipt, 4 a fenced sync; DM_NVN_MTLQ2_TRACE)
     nq_job *first, *last; nq_receipt *tail;
 } nq_queue;
@@ -166,7 +167,10 @@ static unsigned nq_last_cls, nq_cpu_waiters;
 int mtl_sw_mode(const char *name, int dflt); int mtl_sw_on(int m); int mtl_q2_on(void);
 // DM_NVN_MTLQ2: the switches DM_NVN_QDEFER avoids are those on the first Metal queue. A piece bound for the second (compute only, of an async NVN queue) is not held, since it
 // interrupts nothing there, and does not set the class in progress (nq_last_cls)
-static int nq_to_q1(const nq_queue *q,const nq_node *n) { return n->kind==NQ_COMMANDS && n->cls_any==1u<<NQC_COMPUTE && nq_q2_async(q) && mtl_q2_on(); }
+// DM_NVN_MTLQ2_PIECES=<mask> (diagnostic, to find the piece behind a flash): only the async queue's compute-only pieces whose ordinal in their frame (0 first) has its bit set go to the
+// second queue; the rest stay on the first
+static uint64_t nq_q2_pieces(void) { static int init; static uint64_t m; if(!init) { const char *e=getenv("DM_NVN_MTLQ2_PIECES"); m=e?strtoull(e,NULL,0):~0ull; init=1; } return m; }
+static int nq_to_q1(const nq_queue *q,const nq_node *n) { return n->kind==NQ_COMMANDS && n->cls_any==1u<<NQC_COMPUTE && nq_q2_async(q) && mtl_q2_on() && !q->q2_keep; }
 static int nq_defer_mode(void) { static int m=-1; if(m<0) m=mtl_sw_mode("DM_NVN_QDEFER",0); return m; }
 static uint64_t nq_defer_cap(void) { static uint64_t c; if(!c) { const char *e=getenv("DM_NVN_QDEFER_US"); long v=e?atol(e):0; c=(uint64_t)(v>0?v:3000)*1000; } return c; }
 static void nq_defer_stats(uint64_t s[NQD_N+1]) { pthread_mutex_lock(&nq_mu); memcpy(s,nq_defer_n,sizeof nq_defer_n); pthread_mutex_unlock(&nq_mu); }
@@ -271,6 +275,7 @@ static void *nq_worker(void *unused) {
                 uint64_t handle=(uintptr_t)n->bytes;
                 nvn_cap_submit(1,&handle);
                 mtl_sub_begin(); mtl_sub_ready(j->submitted>q->wait_passed?j->submitted:q->wait_passed); nvn_ft_poll(); mtl_sub_index(&handle,1);
+                q->q2_keep=0; if(n->cls_any==1u<<NQC_COMPUTE) { if(j->frame!=q->q2_fr) { q->q2_fr=j->frame; q->q2_ord=0; } unsigned o=q->q2_ord++; q->q2_keep=o>=64 || !(nq_q2_pieces()>>o&1); }   // DM_NVN_MTLQ2_PIECES
                 int q2tr=mtl_q2_trace(); uint64_t bs0=0,bf0=0; if(q2tr) mtl_barrier_stats(&bs0,&bf0);
                 mtl_exec_rest(NULL,0); mtl_exec(n->bytes);
                 // DM_NVN_MTLQ2 (E2 v2, notes/.specs/e2v2.md V1): a piece waits for its own NVN queue's newest piece on the other Metal queue only where the game orders them, by a barrier
@@ -280,7 +285,7 @@ static void *nq_worker(void *unused) {
                 unsigned chk=0;   // the Metal queues a chain asks for: counted in q2_route against the queue the piece goes to (a chain on its own queue orders itself)
                 for(int k=0;k<2;k++) if(q->lf[k] && (strict || q->pend[k] || n->bar_any) && !mtl_fence_done(q->lf[k])) { if(q->lf[k]>nd[k]) nd[k]=q->lf[k]; cf[k]=q->lf[k]; chw|=((strict?1u:0u)|(q->pend[k]?2u:0u)|(n->bar_any?4u:0u))<<(4*k); chk|=1u<<k; }
                 mtl_q2_chain(chk);
-                mtl_sub_route(n->cls_any==1u<<NQC_COMPUTE && nq_q2_async(q),nd);
+                mtl_sub_route(n->cls_any==1u<<NQC_COMPUTE && nq_q2_async(q) && !q->q2_keep,nd);
                 fence=mtl_sub_commit();
                 int mq=mtl_sub_mq(), ot=!mq;
                 if(!q->lf[ot] || mtl_fence_done(q->lf[ot]) || (nd[ot] && nd[ot]>=q->lf[ot])) { q->lf[ot]=0; q->pend[ot]=0; }   // ordered before this piece (its wait), or complete
