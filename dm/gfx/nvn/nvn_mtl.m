@@ -2435,7 +2435,7 @@ static void *gclk_thread(void *arg) {
     if (!nf || !sb) { MLOG("[RED] GPU clock sampler (DM_NVN_GPU_TS_CLOCK, DM_FRAMEGEN_SIZE): no GPU clock to read (%s); counter-report times are left as they are", !nf ? "no frequency table in pmgr voltage-states9" : "no IOReport subscription to GPU Performance States"); return NULL; }
     double top = mhz[nf - 1];
     MLOG("GPU clock sampler: top clock %.0f MHz of %d states, sampled every 100 ms%s; %d die temperature sensors (once a second)%s", top, nf, atomic_load(&g_gclk_ts) ? "; counter timestamps are scaled to the top clock (DM_NVN_GPU_TS_CLOCK=1)" : "", ntsv, ntsv ? "" : ": [RED] none found, the size controller runs without a temperature");
-    CFDictionaryRef prev = samples(sb, sub, NULL); double sum = 0, lo = 9e9, hi = 0; int n = 0; unsigned it = 0;
+    CFDictionaryRef prev = samples(sb, sub, NULL); double sum = 0, lo = 9e9, hi = 0; int n = 0; unsigned tick = 0;
     for (;;) {
         usleep(100000);
         CFDictionaryRef cur = samples(sb, sub, NULL); if (!cur) continue;
@@ -2453,7 +2453,7 @@ static void *gclk_thread(void *arg) {
                 atomic_store(&g_gclk_k1024, (uint32_t)(f * 1024 + 0.5)); sum += m; n++; if (m < lo) lo = m; if (m > hi) hi = m; }
         }
         if (dl) CFRelease(dl);
-        if (ntsv && !(it++ % 10)) { double mx = 0; for (int i = 0; i < ntsv; i++) { void *e = hev(tsv[i], 15, 0, 0); if (!e) continue; double t = hfv(e, 15 << 16); CFRelease(e); if (t > -20 && t < 150 && t > mx) mx = t; }   // event type 15: temperature
+        if (ntsv && !(tick++ % 10)) { double mx = 0; for (int i = 0; i < ntsv; i++) { void *e = hev(tsv[i], 15, 0, 0); if (!e) continue; double t = hfv(e, 15 << 16); CFRelease(e); if (t > -20 && t < 150 && t > mx) mx = t; }   // event type 15: temperature
             atomic_store(&g_gclk_td10, mx > 0 ? (uint32_t)(mx * 10 + 0.5) : 0); }
         if (n >= 100 && !atomic_load(&g_gclk_ts)) { sum = 0; n = 0; lo = 9e9; hi = 0; }
         if (n >= 100) { MLOG("GPU clock over the last %d samples: mean %.0f MHz, %.0f to %.0f (top %.0f): counter-report times x %.3f on average", n, sum / n, lo, hi, top, sum / n / top); sum = 0; n = 0; lo = 9e9; hi = 0; }
