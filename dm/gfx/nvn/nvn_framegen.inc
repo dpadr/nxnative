@@ -602,6 +602,14 @@ static int fg_pace(double t_in, double period, int waiting) {
                          (unsigned long long)win_closed, (unsigned long long)win_n, off_ms > 0 ? off_ms : g, cost, per_ms); }
                 win_n = win_closed = 0; }
         }
+        // DM_FRAMEGEN_DR=follow (test, Ocarina of Time's level stub, state +0x2a0): the dynamic resolution's budget follows the gate. The game's load counts the generator's
+        // work only while it runs (level 3: about 170 units with it, 147 without), so one fixed factor is wrong in one of the two states: while the gate is closed the factor
+        // leaves the generator's cost out of the period, so the size comes down until there is room to open; while it is open the generator is already in the load and the
+        // factor is the 0.95 the gate's own room test uses. Either way the level aimed at is the one where the real frame plus the generator fit
+        { static int follow = -1; extern uint8_t *dm_fps_state; if (follow < 0) { const char *e = getenv("DM_FRAMEGEN_DR"); follow = e && !strcmp(e, "follow"); }
+          if (follow && dm_fps_state && per_ms > 0) { static double gc = 5.0; if (on_ms > 0 && off_ms > 0) gc = MIN(MAX(on_ms - off_ms, 4.0), 8.0);
+              float bf = closed ? (float)((0.95 * per_ms - gc) / per_ms) : 0.95f, was; memcpy(&was, dm_fps_state + 0x2a0, sizeof was);
+              if (was != bf) { memcpy(dm_fps_state + 0x2a0, &bf, sizeof bf); static int nl; if (nl++ < 12) MLOG("frame generation: dynamic resolution's threshold x %.3f while the gate is %s (DM_FRAMEGEN_DR=follow)", bf, closed ? "closed" : "open"); } } }
         if (closed && sw_on(g_fg_gate_mode)) { steady = 0; return 0; }   // nothing was generated for this present; after it opens, fg_pace settles for three presents below
     }
     if (!g_fg_pause) return 1;

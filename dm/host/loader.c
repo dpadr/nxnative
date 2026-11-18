@@ -339,6 +339,7 @@ void dm_fps_state_apply(void) {
     const char *fd = getenv("DM_FRAMEGEN_DR"), *fg = getenv("DM_FRAMEGEN"); float bf = 0;
     if (fd && strcmp(fd, "0")) {
         char *end; float v = strtof(fd, &end);
+        if (!strcmp(fd, "follow")) { v = 1; end = (char *)fd + strlen(fd); }   // the default factor to start with; the host then moves it with the gate (nvn_framegen.inc)
         if (end == fd || *end || !(v >= 0.5f && v <= 1.0f)) LOG("[RED] DM_FRAMEGEN_DR=%s: must be 0, 1 or a factor from 0.5 to 1.0; dynamic resolution keeps its own budget", fd);
         else if (!dyn || !t || !fg || atoi(fg) <= 0) LOG("%s: DM_FRAMEGEN_DR=%s has no effect without DM_FRAMEGEN=1, DM_DYNAMIC_RESOLUTION=1 and a frame rate target", g_fps_mod, fd);
         else { float period = 1000.0f / (float)t; bf = v < 1.0f ? v : (0.95f * period - 5.0f) / period;
