@@ -18332,12 +18332,14 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
         [cb commit];
     }
     // DM_NVN_SHOT=frame number[,frame number...]:path (%d in the path is replaced with the frame number)
-    static long shots[4096]; static int nshot = -1; static const char *shot_path;   // up to 4096 frames (a burst over a frame range, for scoring frame by frame)
+    // A token a-b is every frame from a to b (T-118: a 12,000-frame capture scanned for one-frame flashes)
+    static long shots[4096], shot_hi[4096]; static int nshot = -1; static const char *shot_path;   // up to 4096 frames or ranges
     if (nshot < 0) {
         nshot = 0; const char *e = getenv("DM_NVN_SHOT"), *c = e ? strchr(e, ':') : NULL;
-        if (c) { shot_path = c + 1; for (const char *q = e; q < c && nshot < 4096; q = strchr(q, ',') ? strchr(q, ',') + 1 : c) shots[nshot++] = atol(q); }
+        if (c) { shot_path = c + 1; for (const char *q = e; q < c && nshot < 4096; ) { char *end; shots[nshot] = strtol(q, &end, 10); shot_hi[nshot] = *end == '-' ? strtol(end + 1, &end, 10) : shots[nshot]; nshot++;
+            const char *nx = strchr(q, ','); q = nx && nx < c ? nx + 1 : c; } }
     }
-    for (int i = 0; i < nshot; i++) if ((long)g_present_n == shots[i]) { char path[1024]; snprintf(path, sizeof path, shot_path, (int)g_present_n); mtl_finish_gpu(); shot(src, path, 1, crop); }
+    for (int i = 0; i < nshot; i++) if ((long)g_present_n >= shots[i] && (long)g_present_n <= shot_hi[i]) { char path[1024]; snprintf(path, sizeof path, shot_path, (int)g_present_n); mtl_finish_gpu(); shot(src, path, 1, crop); break; }
     pthread_mutex_lock(&g_shotq_mu);
     for (int i = 0; i < g_nshotq;) if (g_present_n >= g_shotq[i].frame) { mtl_finish_gpu(); shot(src, g_shotq[i].path, 1, crop); g_shotq[i] = g_shotq[--g_nshotq]; } else i++;
     pthread_mutex_unlock(&g_shotq_mu);
