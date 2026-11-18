@@ -56,6 +56,7 @@ DM_FRAMEGEN_GATE	switch	`0` lets the generator work on every frame (DM_FRAMEGEN)
 DM_FRAMEGEN_OVERLAP	switch	`1` runs the generator on a Metal 4 queue of its own, beside the game's next frame, instead of in the frame's command buffer (DM_FRAMEGEN)
 DM_FRAMEGEN_OWNPREV	switch	`0` reprojects through the game's own previous view instead of the host's record of the last frame's view-projection (DM_FRAMEGEN)
 DM_FRAMEGEN_PAUSE	diagnostic	`0` shows every generated frame, late or not (DM_FRAMEGEN); by default generated frames pause while real frames come late
+DM_FRAMEGEN_SIZE	switch	`auto` (or `auto:<start level>`): with DM_FRAMEGEN and DM_DYNAMIC_RESOLUTION on Ocarina of Time, the host picks the game's dynamic-resolution level while frames are generated: down when the frame and the generator do not fit, frames come late, the GPU is power-limited or the die is hot; up slowly when there is room; the gate closes only at the smallest size. A test switch, Mac only
 DM_FRAMEGEN_SHOT	path	`=<dir>:<a>-<b>` saves the generated and the real picture of frames a to b (DM_FRAMEGEN; slow, it waits for the GPU)
 DM_FRAMEGEN_UPTO	diagnostic	`=<n>` stops the generator after stage n to split its cost (DM_FRAMEGEN): 0 nothing, 1 the copies, 2 the motion pass, 3 the interpolation, 4 the second upscale, 5 the window picture (not shown), 9 all
 DM_FRAMEGEN_VIEW	diagnostic	`1` shows the generated scene without the HUD split, `2` paints HUD pixels magenta (DM_FRAMEGEN)

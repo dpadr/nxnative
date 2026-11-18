@@ -2382,6 +2382,8 @@ static int seg_ts(void) { return ts_mode() > 0; }
 // changes: the governor is left alone. The clock comes from IOReport ("GPU Stats" / "GPU Performance States", channel GPUPH) and pmgr's voltage-states9, read without root every
 // 100 ms on a thread of its own, so the factor is up to two samples old. An approximation: work is taken as time x clock, which memory-bound work does not follow exactly. Mac only
 static _Atomic uint32_t g_gclk_k1024 = 1024;   // the clock factor x 1024 (1024 = the top clock, or the switch off)
+static _Atomic uint32_t g_gclk_pz1024, g_gclk_td10;   // the same thread, for the frame generation size controller (DM_FRAMEGEN_SIZE): the share of the last sample the GPU's power controller spent in PWR_ZONE (x 1024), and the hottest PMU die sensor in tenths of a degree C, read once a second through the HID event system (0: not read)
+static _Atomic int g_gclk_ts;   // DM_NVN_GPU_TS_CLOCK asked for the thread (its log lines)
 #if TARGET_OS_OSX
 typedef struct IOReportSubscription *DmIORSub;
 static void *gclk_thread(void *arg) {
@@ -2412,11 +2414,28 @@ static void *gclk_thread(void *arg) {
     int (*nstates)(CFDictionaryRef) = h ? dlsym(h, "IOReportStateGetCount") : NULL;
     int64_t (*resid)(CFDictionaryRef, int) = h ? dlsym(h, "IOReportStateGetResidency") : NULL;
     CFMutableDictionaryRef ch = copy && subscribe && samples && delta && chname && nstates && resid ? copy(CFSTR("GPU Stats"), CFSTR("GPU Performance States"), 0, 0, 0) : NULL, sub = NULL;
+    void (*merge)(CFMutableDictionaryRef, CFMutableDictionaryRef, CFTypeRef) = h ? dlsym(h, "IOReportMergeChannels") : NULL;
+    CFStringRef (*stname)(CFDictionaryRef, int) = h ? dlsym(h, "IOReportStateGetNameForIndex") : NULL;
+    if (ch && merge && stname) { CFMutableDictionaryRef pc = copy(CFSTR("GPU Stats"), CFSTR("GPU Power Controller States"), 0, 0, 0); if (pc) merge(ch, pc, NULL); }   // PWRCTRL: why the controller holds the clock (PWR_ZONE: the power limit)
+    // The PMU's die temperatures (HID event system, usage page 0xff00 / 5, services named "PMU tdie..."; no root), as the harness's thermlog.py reads them
+    void *(*hcr)(CFAllocatorRef) = ik ? dlsym(ik, "IOHIDEventSystemClientCreate") : NULL; int (*hsm)(void *, CFDictionaryRef) = ik ? dlsym(ik, "IOHIDEventSystemClientSetMatching") : NULL;
+    CFArrayRef (*hcp)(void *) = ik ? dlsym(ik, "IOHIDEventSystemClientCopyServices") : NULL; CFTypeRef (*hsp)(void *, CFStringRef) = ik ? dlsym(ik, "IOHIDServiceClientCopyProperty") : NULL;
+    void *(*hev)(void *, int64_t, int32_t, int64_t) = ik ? dlsym(ik, "IOHIDServiceClientCopyEvent") : NULL; double (*hfv)(void *, int32_t) = ik ? dlsym(ik, "IOHIDEventGetFloatValue") : NULL;
+    void *tsv[32]; int ntsv = 0;
+    if (hcr && hsm && hcp && hsp && hev && hfv) {
+        int up = 0xff00, us = 5; CFNumberRef n1 = CFNumberCreate(NULL, kCFNumberIntType, &up), n2 = CFNumberCreate(NULL, kCFNumberIntType, &us);
+        const void *ks[] = {CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage")}, *vs[] = {n1, n2};
+        CFDictionaryRef md = CFDictionaryCreate(NULL, ks, vs, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        void *hc = hcr(kCFAllocatorDefault); if (hc) { hsm(hc, md); CFArrayRef sv = hcp(hc);
+            for (CFIndex i = 0; sv && i < CFArrayGetCount(sv) && ntsv < 32; i++) { void *v = (void *)CFArrayGetValueAtIndex(sv, i); CFStringRef nm = hsp(v, CFSTR("Product"));
+                if (nm && CFGetTypeID(nm) == CFStringGetTypeID() && CFStringFind(nm, CFSTR("tdie"), 0).location != kCFNotFound) tsv[ntsv++] = v; if (nm) CFRelease(nm); } }   // the client and the services array are kept for the process's life
+        CFRelease(md); CFRelease(n1); CFRelease(n2);
+    }
     DmIORSub sb = ch ? subscribe(NULL, ch, &sub, 0, NULL) : NULL;
-    if (!nf || !sb) { MLOG("[RED] DM_NVN_GPU_TS_CLOCK: no GPU clock to read (%s); counter-report times are left as they are", !nf ? "no frequency table in pmgr voltage-states9" : "no IOReport subscription to GPU Performance States"); return NULL; }
+    if (!nf || !sb) { MLOG("[RED] GPU clock sampler (DM_NVN_GPU_TS_CLOCK, DM_FRAMEGEN_SIZE): no GPU clock to read (%s); counter-report times are left as they are", !nf ? "no frequency table in pmgr voltage-states9" : "no IOReport subscription to GPU Performance States"); return NULL; }
     double top = mhz[nf - 1];
-    MLOG("counter timestamps: scaled to the GPU's top clock, %.0f MHz of %d states (DM_NVN_GPU_TS_CLOCK=1), sampled every 100 ms", top, nf);
-    CFDictionaryRef prev = samples(sb, sub, NULL); double sum = 0, lo = 9e9, hi = 0; int n = 0;
+    MLOG("GPU clock sampler: top clock %.0f MHz of %d states, sampled every 100 ms%s; %d die temperature sensors (once a second)%s", top, nf, atomic_load(&g_gclk_ts) ? "; counter timestamps are scaled to the top clock (DM_NVN_GPU_TS_CLOCK=1)" : "", ntsv, ntsv ? "" : ": [RED] none found, the size controller runs without a temperature");
+    CFDictionaryRef prev = samples(sb, sub, NULL); double sum = 0, lo = 9e9, hi = 0; int n = 0; unsigned it = 0;
     for (;;) {
         usleep(100000);
         CFDictionaryRef cur = samples(sb, sub, NULL); if (!cur) continue;
@@ -2424,6 +2443,9 @@ static void *gclk_thread(void *arg) {
         CFArrayRef arr = dl ? CFDictionaryGetValue(dl, CFSTR("IOReportChannels")) : NULL;
         for (CFIndex i = 0; arr && i < CFArrayGetCount(arr); i++) {
             CFDictionaryRef c = CFArrayGetValueAtIndex(arr, i); CFStringRef nm = chname(c);
+            if (nm && stname && CFStringCompare(nm, CFSTR("PWRCTRL"), 0) == kCFCompareEqualTo) { int ns = nstates(c); double tot = 0, pz = 0;
+                for (int k = 0; k < ns && k < 64; k++) { double r = (double)resid(c, k); tot += r; CFStringRef sn = stname(c, k); if (sn && CFStringCompare(sn, CFSTR("PWR_ZONE"), 0) == kCFCompareEqualTo) pz += r; }
+                atomic_store(&g_gclk_pz1024, tot > 0 ? (uint32_t)(pz / tot * 1024 + 0.5) : 0); continue; }
             if (!nm || CFStringCompare(nm, CFSTR("GPUPH"), 0) != kCFCompareEqualTo) continue;
             int ns = nstates(c); double act = 0, w = 0;   // state 0 is OFF; the active states follow in the table's order
             for (int k = 1; k < ns && k - 1 < nf; k++) { double r = (double)resid(c, k); act += r; w += r * mhz[k - 1]; }
@@ -2431,20 +2453,28 @@ static void *gclk_thread(void *arg) {
                 atomic_store(&g_gclk_k1024, (uint32_t)(f * 1024 + 0.5)); sum += m; n++; if (m < lo) lo = m; if (m > hi) hi = m; }
         }
         if (dl) CFRelease(dl);
+        if (ntsv && !(it++ % 10)) { double mx = 0; for (int i = 0; i < ntsv; i++) { void *e = hev(tsv[i], 15, 0, 0); if (!e) continue; double t = hfv(e, 15 << 16); CFRelease(e); if (t > -20 && t < 150 && t > mx) mx = t; }   // event type 15: temperature
+            atomic_store(&g_gclk_td10, mx > 0 ? (uint32_t)(mx * 10 + 0.5) : 0); }
+        if (n >= 100 && !atomic_load(&g_gclk_ts)) { sum = 0; n = 0; lo = 9e9; hi = 0; }
         if (n >= 100) { MLOG("GPU clock over the last %d samples: mean %.0f MHz, %.0f to %.0f (top %.0f): counter-report times x %.3f on average", n, sum / n, lo, hi, top, sum / n / top); sum = 0; n = 0; lo = 9e9; hi = 0; }
     }
     return NULL;
 }
 #endif
+static int gclk_start(void) {   // the sampler thread, once, for whoever asks first; 0: none on this platform or it did not start
+    static _Atomic int st;   // 0 not asked, 1 running, 2 none
+    int e = 0; if (!atomic_compare_exchange_strong(&st, &e, 1)) return e == 1;
+#if TARGET_OS_OSX
+    pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); int bad = pthread_create(&t, &at, gclk_thread, NULL); pthread_attr_destroy(&at);
+    if (bad) { MLOG("[RED] GPU clock sampler: the thread did not start"); atomic_store(&st, 2); return 0; }
+    return 1;
+#else
+    MLOG("[RED] GPU clock sampler: no GPU clock source on this platform"); atomic_store(&st, 2); return 0;
+#endif
+}
 static int ts_clock(void) {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("DM_NVN_GPU_TS_CLOCK"); v = e && atoi(e) != 0;
-#if TARGET_OS_OSX
-        if (v) { pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); if (pthread_create(&t, &at, gclk_thread, NULL)) { MLOG("[RED] DM_NVN_GPU_TS_CLOCK: the sampling thread did not start"); v = 0; } pthread_attr_destroy(&at); }
-#else
-        if (v) { MLOG("[RED] DM_NVN_GPU_TS_CLOCK: no GPU clock source on this platform; counter-report times are left as they are"); v = 0; }
-#endif
-    }
+    if (v < 0) { const char *e = getenv("DM_NVN_GPU_TS_CLOCK"); v = e && atoi(e) != 0; if (v) { atomic_store(&g_gclk_ts, 1); v = gclk_start(); } }
     return v;
 }
 static void seg_clk_put(seg_clk *c) { if (c && atomic_fetch_sub(&c->refs, 1) == 1) free(c); }

@@ -537,9 +537,62 @@ static uint64_t fg_compose(const tex_t *t, const int crop[4], int *slot) {
     return FG.win_serial[k];
 }
 // The present thread: whether this present's generated frame is shown. Not while frames come late or the queue is behind, until three presents in a row came in time
+// DM_FRAMEGEN_SIZE=auto[:<start level>] (T-127, a test switch; Ocarina of Time's level stub, state +0x44): one controller for the render size and the gate while frames
+// are generated. The user's rule: give up resolution before the frame rate. When the real frame plus the generator do not fit, late frames begin, the GPU is
+// power-limited or the die runs hot, the size steps down first, through the game's own dynamic-resolution levels (the stub answers the host's level: the game's rule does not
+// run, so nothing fights it); the gate closes only at the game's smallest size with lateness that lasts. It steps back up slowly, when there is room.
+//   down one level: two late real frames within 30 presents, or the frame's GPU time as work at the top clock (span x the sampler's clock factor, smoothed) over 92 % of
+//     the period; then 30 presents to settle. Down two: the GPU power-limited (PWR_ZONE over a quarter of the last second or so) or the die at 78 C; the work at that
+//     moment x 0.9 becomes a ceiling for steps up. Down one: the die at 75 C and risen more than 1 C in 10 s. The temperature rules act once in 10 s at most
+//   up one level: 600 presents with no late frame and no step, no power limit for 1,800, the die under 72 C, and the work one level up (+ 4 %) under 85 % of the period and
+//     under the ceiling. A step up followed by a step down within 300 presents doubles that wait (up to 3,600); 1,800 quiet presents halve it. The ceiling rises 2 % a minute
+//   a frame over 3 periods (a hitch, a load) and the 60 presents after it: nothing counts and nothing steps
+//   after a step: 30 presents in which late frames do not count (the interpolator is made again for the new size)
+//   at the smallest size: six late frames within 60 presents let the gate close by its own rule; fewer do not
+// Returns 1: the late frame is answered here, the gate does not close on it; 2: the gate may close; 0: off
+static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int closed, uint64_t *grace) {
+    static int on = -1, lvl, floor_l = 7; extern uint8_t *dm_fps_state;
+    static uint64_t settle, freeze, last_ev, last_pz = 0, last_up, last_t, lates[6], last_late; static int up_wait = 600, downs, ups, wn; static double wm, pzs, ceil_ms, td_was; static uint64_t td_at;
+    if (on < 0) { const char *e = getenv("DM_FRAMEGEN_SIZE"); on = e && !strncmp(e, "auto", 4); if (on) { uint32_t dyn = 0; if (dm_fps_state) memcpy(&dyn, dm_fps_state + 0x40, 4);
+            if (!dm_fps_state || !dyn) { MLOG("[RED] DM_FRAMEGEN_SIZE=auto needs a main with the level stub and DM_DYNAMIC_RESOLUTION=1; the size is left alone"); on = 0; }
+            else { lvl = e[4] == ':' ? atoi(e + 5) : 3; if (lvl < 0) lvl = 0; if (lvl > floor_l) lvl = floor_l; uint32_t pin = (uint32_t)lvl + 1; memcpy(dm_fps_state + 0x44, &pin, 4); gclk_start();
+                MLOG("frame generation size controller (DM_FRAMEGEN_SIZE=auto): the render size follows the frame's room, levels 0 to %d, starting at %d; the gate closes only at level %d", floor_l, lvl, floor_l); } } }
+    if (!on) return 0;
+    double k = atomic_load(&g_gclk_k1024) / 1024.0, pz = atomic_load(&g_gclk_pz1024) / 1024.0, td = atomic_load(&g_gclk_td10) / 10.0;
+    pzs += (pz - pzs) * 0.03;
+    if (!closed && g > 0 && g < 4 * per_ms) { wm = wm > 0 ? wm + (g * k - wm) * 0.05 : g * k; wn++; }   // the work rules wait for 40 frames of it after a step: one frame is no measure
+    if (!(n % 1800)) { if (ceil_ms > 0) ceil_ms *= 1.02; if (n - last_ev >= 1800 && up_wait > 600) up_wait /= 2;
+        MLOG("frame generation size: level %d after %d steps down and %d up; work %.1f ms of %.1f at the top clock (clock x %.2f), ceiling %.1f, power-limited share %.2f, die %.1f C, wait before a step up %d presents%s",
+             lvl, downs, ups, wm, per_ms, k, ceil_ms, pzs, td, up_wait, closed ? "; gate closed" : ""); }
+    if (dt > 3 * per_ms / 1e3) { freeze = n + 60; return 1; }
+    if (n < freeze) return 1;
+    int step = 0; const char *why = "";
+    if (late) { for (int i = 0; i < 5; i++) lates[i] = lates[i + 1]; lates[5] = n; }
+    int second = late && last_late && n - last_late <= 30; if (late) last_late = n;
+    if (closed) return lvl >= floor_l ? 2 : 1;
+    if (n >= settle) {
+        if (pzs > 0.25) { step = 2; why = "the GPU is power-limited"; last_pz = n; if (wm > 0) ceil_ms = wm * 0.9; }
+        else if (td >= 78 && n - last_t >= 300) { step = 2; why = "the die is at 78 C"; last_t = n; last_pz = n; if (wm > 0) ceil_ms = wm * 0.9; }
+        else if (td >= 75 && td_at && td - td_was > 1 && n - last_t >= 300) { step = 1; why = "the die is over 75 C and rising"; last_t = n; }
+        else if (second) { step = 1; why = "two late frames within 30 presents"; }
+        else if (wn >= 40 && wm > 0.92 * per_ms) { step = 1; why = "the frame's work is over 92 % of the period"; }
+    }
+    if (!td_at || n - td_at >= 300) { td_was = td; td_at = n; }
+    if (step && lvl < floor_l) {
+        if (last_up && n - last_up <= 300 && up_wait < 3600) up_wait *= 2;
+        lvl = MIN(lvl + step, floor_l); downs++; wm = 0; wn = 0;
+    } else if (step) step = 0;
+    else if (lvl > 0 && n >= settle && n - last_ev >= (uint64_t)up_wait && (!last_late || n - last_late >= (uint64_t)up_wait) && (!last_pz || n - last_pz >= 1800) && (td <= 0 || td < 72) && wn >= 40 && wm * 1.04 <= 0.85 * per_ms && (ceil_ms <= 0 || wm * 1.04 <= ceil_ms)) {
+        lvl--; ups++; step = -1; why = "room for a larger size"; last_up = n; wm = 0; wn = 0; }
+    if (step) { uint32_t pin = (uint32_t)lvl + 1; memcpy(dm_fps_state + 0x44, &pin, 4); settle = n + 30; *grace = n + 30; last_ev = n; int c = downs + ups;
+        if (c <= 40 || !(c & (c - 1))) MLOG("frame generation size: level %d (%s; work %.1f ms at the top clock of a %.1f ms period, clock x %.2f, power-limited share %.2f, die %.1f C; step %d)", lvl, why, g * k, per_ms, k, pzs, td, c);
+        return 1; }
+    if (late && lvl >= floor_l) return lates[0] && n - lates[0] <= 60 ? 2 : 1;
+    return late ? 1 : 0;
+}
 static int fg_pace(double t_in, double period, int waiting) {
     static double prev; static int steady;
-    double per = period > 0 ? period : 1.0 / 30; int late = prev > 0 && t_in - prev > per * 1.25; prev = t_in;
+    double per = period > 0 ? period : 1.0 / 30, fg_dt = prev > 0 ? t_in - prev : 0; int late = prev > 0 && t_in - prev > per * 1.25; prev = t_in;
     // The hook is the game's upscale drawn by MetalFX. Without one nothing is generated, and that was silent (seedds/nxnative#2279, devMlGUE: 0 generated on main,
     // where Ocarina of Time's agl_ndsr_vr upscaler was not recognised): say so every 3,600 presents while it lasts. Not after 600: the boot and the
     // file menu draw no upscale, and every good run had this red line (fgpin, 11-16: 600 presents at the boot's 60 a second are 10 s, the hook came after it)
@@ -570,6 +623,7 @@ static int fg_pace(double t_in, double period, int waiting) {
             // judged wrong (a penalty stands): a place that cannot hold it gets one such window, then the penalty, and closes as before
             if (!closed && open_grace && FG.made > made_open) { open_grace = 0; if (penalty <= 0) grace_until = n + 30; }
             if (!closed && drop && n < grace_until) drop = 0;
+            { int sz = fg_size(n, late && n >= grace_until, fg_dt, per_ms, g, closed, &grace_until); if (sz == 1 && !closed) drop = 0; }   // DM_FRAMEGEN_SIZE: a late frame is answered with the size first
             // One late frame alone does not close it: the route has late frames of its own, the same 9 over 1.25 periods in 3,400 at 960x540 with the generator idle, with the
             // gate off and with it on, and closing at each cost 190 frames a time (28 % generated against 44 % with the gate off; fgpin4, 11-16). The overload the gate is
             // for is late frame after late frame: it closes at the second within 30 presents (fg_pace's pause below still drops the generated frame beside each)
