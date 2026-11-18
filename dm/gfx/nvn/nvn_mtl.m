@@ -18136,10 +18136,8 @@ static int up_mfx_encode(NvShader *cs) {
 enum { LUMA_SLOTS = 256 };
 static id<MTLBuffer> g_luma_buf; static _Atomic uint64_t g_luma_frame[2][LUMA_SLOTS];
 static int luma_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_PRESENT_LUMA"); v = e && atoi(e) == 1; } return v; }
-static void luma_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src, int gen) {
-    if (!luma_on() || !src) return;
-    id<MTLTexture> rs = present_raw_src(src); if (!rs || rs.textureType != MTLTextureType2D) return;   // what the present pass reads
-    static id<MTLComputePipelineState> ps; static id<MTL4ArgumentTable> at; static int failed;
+static id<MTLComputePipelineState> luma_pso(void) {
+    static id<MTLComputePipelineState> ps; static int failed;
     if (!ps && !failed) {
         NSError *e = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
             "kernel void luma(texture2d<float, access::read> t [[texture(0)]], device float *out [[buffer(0)]], uint tid [[thread_index_in_threadgroup]], uint band [[threadgroup_position_in_grid]]) {\n"
@@ -18149,20 +18147,42 @@ static void luma_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src, int gen) {
             "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
             "  if (tid == 0) { float a = 0; for (uint i = 0; i < 256; i++) a += s[i]; out[band] = a / 256.0f * 255.0f; }\n}\n" options:nil error:&e];
         id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"luma"] : nil; ps = fn ? [g_dev newComputePipelineStateWithFunction:fn error:&e] : nil;
-        MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new]; d.maxBufferBindCount = 1; d.maxTextureBindCount = 1; at = ps ? [g_dev newArgumentTableWithDescriptor:d error:&e] : nil;
-        g_luma_buf = at ? [g_dev newBufferWithLength:2 * LUMA_SLOTS * 4 * sizeof(float) options:MTLResourceStorageModeShared] : nil;
-        if (!g_luma_buf) { failed = 1; MLOG("[RED] DM_PRESENT_LUMA: cannot build the luma readout: %s", e ? e.localizedDescription.UTF8String : "no buffer"); return; }
-        res_add(g_luma_buf); res_commit(); MLOG("DM_PRESENT_LUMA: each present's mean luma in 4 bands goes into frames.tsv (@luma0..3, generated frames @lumag0..3)");
+        g_luma_buf = ps ? [g_dev newBufferWithLength:2 * LUMA_SLOTS * 4 * sizeof(float) options:MTLResourceStorageModeShared] : nil;
+        if (!g_luma_buf) { failed = 1; ps = nil; MLOG("[RED] DM_PRESENT_LUMA: cannot build the luma readout: %s", e ? e.localizedDescription.UTF8String : "no buffer"); return nil; }
+        res_add(g_luma_buf); res_commit(); MLOG("DM_PRESENT_LUMA: each present's mean luma in 4 bands goes into frames.tsv (@luma0..3, frame-generation presents @lumag0..3)");
     }
-    if (!ps) return;
-    uint64_t f = atomic_load(&g_cur_frame); unsigned slot = (unsigned)(f % LUMA_SLOTS) + (gen ? LUMA_SLOTS : 0);
+    return ps;
+}
+// Every present (mtl_present: with or without a window, so headless runs too): its own command buffer on the classic queue, after GPU waits for everything committed so far on the
+// Metal 4 queue(s), which is where the frame was drawn
+static void luma_present(const tex_t *t) {
+    if (!luma_on() || !t) return;
+    id<MTLComputePipelineState> ps = luma_pso(); if (!ps) return;
+    id<MTLTexture> src = tex_mtl(t); src = src ? present_raw_src(src) : nil; if (!src || src.textureType != MTLTextureType2D) return;
+    uint64_t f = atomic_load(&g_cur_frame); unsigned slot = (unsigned)(f % LUMA_SLOTS);
+    id<MTLCommandBuffer> cb = [g_q commandBuffer]; if (!cb) return; if (g_res_cb) res_use(cb);
+    if (g_q4b) { for (int k = 0; k < 2; k++) { uint64_t v = atomic_load(&g_q2_sig[k]); if (v) [cb encodeWaitForEvent:g_evq[k] value:v]; } }
+    else if (g_ev && g_fence) [cb encodeWaitForEvent:g_ev value:g_fence];
+    id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+    [ce setComputePipelineState:ps]; [ce setTexture:src atIndex:0]; [ce setBuffer:g_luma_buf offset:slot * 4 * sizeof(float) atIndex:0];
+    [ce dispatchThreadgroups:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)]; [ce endEncoding];
+    [cb commit];
+    atomic_store(&g_luma_frame[0][slot], f + 1);
+}
+// Generated frames (frame generation's present, a window only): in the present's own command buffer, behind its queue's earlier work
+static void luma_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src, int gen) {
+    if (!luma_on() || !src || !gen) return;
+    id<MTLComputePipelineState> ps = luma_pso(); if (!ps) return;
+    id<MTLTexture> rs = present_raw_src(src); if (!rs || rs.textureType != MTLTextureType2D) return;
+    static id<MTL4ArgumentTable> at; if (!at) { NSError *e = nil; MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new]; d.maxBufferBindCount = 1; d.maxTextureBindCount = 1; at = [g_dev newArgumentTableWithDescriptor:d error:&e]; if (!at) return; }
+    uint64_t f = atomic_load(&g_cur_frame); unsigned slot = (unsigned)(f % LUMA_SLOTS) + LUMA_SLOTS;
     id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
     [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
     [ce setComputePipelineState:ps]; [ce setArgumentTable:at];
     [at setTexture:rs.gpuResourceID atIndex:0]; [at setAddress:g_luma_buf.gpuAddress + slot * 4 * sizeof(float) atIndex:0];
     [ce dispatchThreadgroups:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     [ce endEncoding];
-    atomic_store(&g_luma_frame[gen ? 1 : 0][f % LUMA_SLOTS], f + 1);
+    atomic_store(&g_luma_frame[1][f % LUMA_SLOTS], f + 1);
 }
 // The four band means of frame f's present (gen: the generated frame), once its slot still holds that frame; read 8 frames on, when its present has long completed
 int mtl_luma_take(uint64_t f, int gen, float out[4]) {
@@ -18329,7 +18349,6 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
     [pq4 waitForDrawable:dr];
     id<MTL4CommandBuffer> cb = g_present_cb[alloc_i];
     [cb beginCommandBufferWithAllocator:g_present_alloc4[alloc_i]];
-    luma_encode(cb, src, 0);   // DM_PRESENT_LUMA
     int kind = present_encode_m4(cb, src, dr.texture, crop, g_present_uv[alloc_i], pq4 == g_q4 ? &g_fx_present : NULL);
     if (!kind) { [cb endCommandBuffer]; [pq4 signalDrawable:dr]; return 0; }
     int fx_kind = kind == PRESENT_METALFX;
@@ -18660,7 +18679,7 @@ void mtl_link_pause(int on);
 // (hle_nvn.c nvnWindowAcquireTexture -> mtl_present_wait). Without clearing, the game cannot advance a single tick during those 2.5 seconds of waiting for the save, and the save is not written (the same pattern three times in player logs: 3 frames queued, 0 submits)
 void mtl_present_discard(int on) { atomic_store(&g_present_discard, on != 0); if (on) present_drop_for_suspend(); }
 static uint64_t present_enqueue(const tex_t *t, double period, const int crop[4], uint64_t ev_val, uint64_t *copy);
-uint64_t mtl_present(const tex_t *t, double period, const int crop[4], uint64_t *copy) { return present_enqueue(t, period, crop, 0, copy); }
+uint64_t mtl_present(const tex_t *t, double period, const int crop[4], uint64_t *copy) { luma_present(t); return present_enqueue(t, period, crop, 0, copy); }   // DM_PRESENT_LUMA first
 void *mtl_device(void) { mtl_init(); return (__bridge void *)g_dev; }
 void *mtl_device_classic(void) { g_classic_ok = 1; return mtl_device(); }   // the GL and Vulkan layers: a device without Metal 4 is taken too, with presents dropped (mtl_init)
 // An external producer's texture (the Vulkan layer's swapchain images, the GL layer's window surface): a serial the present path resolves (serial_put), resident for the Metal 4
