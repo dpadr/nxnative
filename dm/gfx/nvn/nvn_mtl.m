@@ -15339,7 +15339,7 @@ static int lc_keeps(uint32_t op) {
 }
 
 static void dispatch(const p_dispatch *dp);
-static int hz_on(void); static void hz_shader(NvShader *sh, int st); static void hz_add(uint64_t lo, uint64_t size, int w, int kind, const char *lab, uint32_t tid);   // DM_NVN_MTLQ2_HAZARD (below dispatch)
+static int hz_on(void); static void hz_shader(NvShader *sh, int st); static void hz_draw(const p_draw *dw, const p_draw_idx *di); static void hz_add(uint64_t lo, uint64_t size, int w, int kind, const char *lab, uint32_t tid);   // DM_NVN_MTLQ2_HAZARD (below dispatch)
 static int up_mfx_wanted(NvShader *cs); static int up_mfx_encode(NvShader *cs);   // a game's upscaler through MetalFX (see up_mfx_encode)
 static int ndve_engine_dispatch(NvShader *cs, const p_dispatch *dp);   // nn::ndve's movie network as the host's kernels (DM_NDVE_ENGINE=1, nvn_ndve.inc)
 // ---------- Compute dispatches moved ahead of the render pass they would split (DM_NVN_CS_HOIST) ----------
@@ -15894,7 +15894,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
 #endif
     udc_note_draw(pr, raster_mask);
     swrite_note(pr); order_note(pr);
-    if (hz_on()) for (int st = 0; st < 5; st++) hz_shader(pr->sh[st], st);   // DM_NVN_MTLQ2_HAZARD
+    if (hz_on()) { for (int st = 0; st < 5; st++) hz_shader(pr->sh[st], st); hz_draw(dw, di); }   // DM_NVN_MTLQ2_HAZARD
     if (g_mtk.on) { mtk_encode(en); return; }
     if (g_geo_mesh.on) { geo_mesh_encode(en); return; }
     if (g_wl.on) { wl_encode(en); return; }   // nvn_wline.inc: 6 vertices a segment
@@ -16145,9 +16145,9 @@ static id<MTL4ComputeCommandEncoder> dispatch_enc_cs(NvShader *cs, uint64_t ind)
 // writes that slot; textures read; render targets written; buffer copies and clears. At its commit, a submission is checked against every submission of the other Metal queue committed before it and not
 // complete: an overlap where either side writes is a hazard, ordered when this submission's cross-queue wait reaches that one ([hazard] lines, a count every 300 frames). A shader
 // writing global memory the translator traced to no buffer (GMEM) has no range: counted apart (gmem)
-typedef struct { uint64_t lo, hi; const char *lab; uint32_t tid; uint8_t w, kind; } hz_iv;   // kind: 1 storage buffer, 2 image, 3 texture, 4 render target
-static hz_iv *g_hzv; static int g_nhz, g_hzcap, g_hz_gw;
-typedef struct { uint64_t fence, frame; int mq, n, gw; hz_iv *iv; } hz_rec;
+typedef struct { uint64_t lo, hi; const char *lab; uint32_t tid; uint8_t w, kind; } hz_iv;   // kind: 1 storage buffer, 2 image, 3 texture, 4 render target, 5 vertex, 6 index, 7 indirect arguments, 8 uniform buffer
+static hz_iv *g_hzv; static int g_nhz, g_hzcap, g_hz_gw; static const char *g_hz_gwk;   // g_hz_gwk: the (last) shader writing global memory
+typedef struct { uint64_t fence, frame; int mq, n, gw; hz_iv *iv; const char *gwk; } hz_rec;
 static hz_rec g_hzr[POST_RING];
 static uint64_t g_hz_un, g_hz_ord, g_hz_gwn, g_hz_p_un, g_hz_p_ord, g_hz_p_gwn;
 static int hz_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_HAZARD"); v = e && *e && strcmp(e, "0"); } return v && g_q4b; }
@@ -16173,22 +16173,29 @@ static void hz_shader(NvShader *sh, int st) {
         if (b->kind == NVN_RB_SBUFP && b->reg < 16) { const p_bind_buf *p = &S.ssbo[st][b->reg]; hz_add(p->addr, p->size, b->rw != 0, 1, sh->key, 0); }
         else if ((b->kind == NVN_RB_IMG && b->reg < 32) || b->kind == NVN_RB_IMGU) hz_tex(b->kind == NVN_RB_IMGU ? ubo_tex_id(ubo_handle(st, b->reg, b->off)) : (int)(S.img[st][b->reg] & 0xfffff), b->rw || b->atom, 2, sh->key);
         else if (b->kind == NVN_RB_TEX && b->reg < NTEX) hz_tex((int)(S.tex[st][b->reg] & 0xfffff), 0, 3, sh->key);
-        else if (b->kind == NVN_RB_GMEM && b->rw) g_hz_gw = 1;
+        else if (b->kind == NVN_RB_GMEM && b->rw) { g_hz_gw = 1; g_hz_gwk = sh->key; }
     }
+    for (int i = 0; i < 16; i++) if (S.ubo_set[st] >> i & 1) hz_add(S.ubo[st][i].addr, S.ubo[st][i].size, 0, 8, sh->key, 0);   // uniform buffers read
+}
+// A draw's vertex streams, index buffer and indirect arguments (read); a dispatch's indirect arguments
+static void hz_draw(const p_draw *dw, const p_draw_idx *di) {
+    for (int i = 0; i < S.nstream && i < 16; i++) hz_add(S.vbuf[i].address, S.vbuf[i].size, 0, 5, "vbuf", 0);
+    if (di) { if (di->ibuf) hz_add(di->ibuf, (uint64_t)(di->count > 0 ? di->count : 1) * (di->itype >= 2 ? 4 : di->itype == 1 ? 2 : 1), 0, 6, "ibuf", 0); if (di->ind) hz_add(di->ind, 20, 0, 7, "ind", 0); if (di->mdi_cnt) hz_add(di->mdi_cnt, 4, 0, 7, "mdi", 0); }
+    if (dw) { if (dw->ind) hz_add(dw->ind, 16, 0, 7, "ind", 0); if (dw->mdi_cnt) hz_add(dw->mdi_cnt, 4, 0, 7, "mdi", 0); }
 }
 static void hz_rt(const p_set_rt *r) {
     for (int i = 0; i < r->n && i < 8; i++) if (r->color[i]) hz_add((uint64_t)(uintptr_t)r->color[i]->mem, r->color[i]->L.size, 1, 4, "rt", 0);
     if (r->depth) hz_add((uint64_t)(uintptr_t)r->depth->mem, r->depth->L.size, 1, 4, "depth", 0);
 }
-static const char *const hz_kind[] = {"", "buffer", "image", "texture", "target"};
+static const char *const hz_kind[] = {"", "buffer", "image", "texture", "target", "vertex", "index", "indirect", "uniform"};
 // At the submission's commit (fence, Metal queue mq; need: the cross-queue waits it encodes, g_q2_need)
 static void hz_commit(uint64_t fence, int mq, const uint64_t need[2]) {
     if (!hz_on()) return;
     uint64_t frame = atomic_load(&g_cur_frame), done = atomic_load(&g_done); int lg = hz_log(frame);
     for (uint64_t f = done + 1; f < fence; f++) { hz_rec *o = &g_hzr[f % POST_RING]; if (o->fence != f || o->mq == mq || mtl_fence_done(f)) continue;
         int ordered = need[o->mq] >= f;
-        if ((g_hz_gw && o->n) || (o->gw && g_nhz)) { g_hz_gwn++; if (lg && !ordered) MLOG("[hazard] F%llu fence %llu (mq %d)%s against in-flight fence %llu (mq %d, F%llu)%s: global-memory writes, no range", (unsigned long long)frame,
-            (unsigned long long)fence, mq, g_hz_gw ? " writes global memory" : "", (unsigned long long)f, o->mq, (unsigned long long)o->frame, o->gw ? " writes global memory" : ""); }
+        if ((g_hz_gw && o->n) || (o->gw && g_nhz)) { g_hz_gwn++; if (lg && !ordered) MLOG("[hazard] F%llu fence %llu (mq %d)%s%s against in-flight fence %llu (mq %d, F%llu)%s%s: global-memory writes, no range", (unsigned long long)frame,
+            (unsigned long long)fence, mq, g_hz_gw ? " writes global memory " : "", g_hz_gw && g_hz_gwk ? g_hz_gwk : "", (unsigned long long)f, o->mq, (unsigned long long)o->frame, o->gw ? " writes global memory " : "", o->gw && o->gwk ? o->gwk : ""); }
         for (int i = 0; i < g_nhz; i++) for (int k = 0; k < o->n; k++) { const hz_iv *a = &g_hzv[i], *b = &o->iv[k];
             if (a->hi <= b->lo || b->hi <= a->lo || !(a->w || b->w)) continue;
             if (ordered) { g_hz_ord++; continue; }
@@ -16200,7 +16207,7 @@ static void hz_commit(uint64_t fence, int mq, const uint64_t need[2]) {
     hz_rec *r = &g_hzr[fence % POST_RING]; free(r->iv);
     r->iv = g_nhz ? malloc(g_nhz * sizeof *g_hzv) : NULL; if (g_nhz && !r->iv) MDIE("hazard ranges of %d", g_nhz);
     if (g_nhz) memcpy(r->iv, g_hzv, g_nhz * sizeof *g_hzv);
-    r->fence = fence; r->frame = frame; r->mq = mq; r->n = g_nhz; r->gw = g_hz_gw; g_nhz = 0; g_hz_gw = 0;
+    r->fence = fence; r->frame = frame; r->mq = mq; r->n = g_nhz; r->gw = g_hz_gw; r->gwk = g_hz_gwk; g_nhz = 0; g_hz_gw = 0; g_hz_gwk = NULL;
 }
 void hz_commit_fw(uint64_t fence, int mq, const uint64_t need[2]) { hz_commit(fence, mq, need); }
 void mtl_hz_stats(uint64_t s[3]) { s[0] = g_hz_un; s[1] = g_hz_ord; s[2] = g_hz_gwn; }
@@ -16220,7 +16227,7 @@ static void dispatch(const p_dispatch *dp) {
     if (dp->ind) { static int once; if (!once++) MLOG("indirect dispatch: first time (the GPU reads the threadgroup counts from %#llx)", (unsigned long long)dp->ind); }
     NvShader *cs = prog_get(S.cprog)->sh[5];
     if (!cs) { RED_ONCE(28, "the dispatched program has no compute shader (or it is not mapped)"); return; }
-    if (hz_on()) hz_shader(cs, 5);   // DM_NVN_MTLQ2_HAZARD
+    if (hz_on()) { hz_shader(cs, 5); if (dp->ind) hz_add(dp->ind, 12, 0, 7, "ind", 0); }   // DM_NVN_MTLQ2_HAZARD
     if (dp->ind) ind_fly_put(cs->key, dp->ind, io, ib);
     if (passdump()) { uint32_t n[3] = {0, 0, 0}; if (dp->ind && nvn_host_readable(dp->ind, 12)) memcpy(n, (const void *)(uintptr_t)dp->ind, 12);
         PD("g %llu dispatch %s %ux%ux%u indirect=%#llx (now %u %u %u)", g_stat_pass, cs->key, dp->x, dp->y, dp->z, (unsigned long long)dp->ind, n[0], n[1], n[2]); }
