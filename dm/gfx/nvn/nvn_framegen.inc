@@ -541,7 +541,7 @@ static uint64_t fg_compose(const tex_t *t, const int crop[4], int *slot) {
 // are generated. The user's rule: give up resolution before the frame rate. When the real frame plus the generator do not fit, late frames begin, the GPU is
 // power-limited or the die runs hot, the size steps down first, through the game's own dynamic-resolution levels (the stub answers the host's level: the game's rule does not
 // run, so nothing fights it); the gate closes only at the game's smallest size with lateness that lasts. It steps back up slowly, when there is room.
-//   down one level: two late real frames within 30 presents, or the frame's GPU time as work at the top clock (span x the sampler's clock factor, smoothed) over 92 % of
+//   down one level: two late real frames within 30 presents while the work is over 85 % of the period, or the frame's GPU time as work at the top clock (span x the sampler's clock factor, smoothed) over 92 % of
 //     the period; then 30 presents to settle. Down two: the GPU power-limited (PWR_ZONE over a quarter of the last second or so) or the die at 78 C; the work at that
 //     moment x 0.9 becomes a ceiling for steps up. Down one: the die at 75 C and risen more than 1 C in 10 s. The temperature rules act once in 10 s at most
 //   up one level: 600 presents with no late frame and no step, no power limit for 1,800, the die under 72 C, and the work one level up (+ 4 %) under 85 % of the period and
@@ -577,7 +577,11 @@ static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int
         if (pzs > 0.25) { step = 2; why = "the GPU is power-limited"; last_pz = n; if (wm > 0) ceil_ms = wm * 0.9; }
         else if (td >= 78 && n - last_t >= 300) { step = 2; why = "the die is at 78 C"; last_t = n; last_pz = n; if (wm > 0) ceil_ms = wm * 0.9; }
         else if (td >= 75 && td_at && td - td_was > 1 && n - last_t >= 300) { step = 1; why = "the die is over 75 C and rising"; last_t = n; }
-        else if (second) { step = 1; why = "two late frames within 30 presents"; }
+        // Late frames step the size down only while the GPU is near full: the route has late frames of its own (from f1500 of the 25 min loop: 51 with level 7 pinned, 76
+        // with frame gen mostly off, 13 and 69 in two runs of this controller), and in fgsize2 ten of its steps down were for a late pair at a work of 18 to 28 ms of
+        // 33.3, which a smaller size cannot help: it spent 32 % of that run at the floor. (seedds/nxnative#2967 draws the same line for its own size steps:
+        // only while the interpolation itself is heavy)
+        else if (second && wn >= 40 && wm > 0.85 * per_ms) { step = 1; why = "two late frames within 30 presents with the GPU near full"; }
         else if (wn >= 40 && wm > 0.92 * per_ms) { step = 1; why = "the frame's work is over 92 % of the period"; }
     }
     if (!td_at || n - td_at >= 300) { td_was = td; td_at = n; }
@@ -588,7 +592,7 @@ static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int
         if (last_up && n - last_up <= 900) { if (up_wait < 7200) up_wait *= 2; bad_lvl = lvl; bad_until = n + 5400; }
         lvl = MIN(lvl + step, floor_l); downs++; wm = 0; wn = 0;
     } else if (step) step = 0;
-    else if (lvl > 0 && !(lvl - 1 == bad_lvl && n < bad_until) && n >= settle && n - last_ev >= (uint64_t)up_wait && (!last_late || n - last_late >= (uint64_t)up_wait) && (!last_pz || n - last_pz >= 1800) && (td <= 0 || td < 72) && wn >= 40 && wm * 1.04 <= 0.85 * per_ms && (ceil_ms <= 0 || wm * 1.04 <= ceil_ms)) {
+    else if (lvl > 0 && !(lvl - 1 == bad_lvl && n < bad_until) && n >= settle && n - last_ev >= (uint64_t)up_wait && (!last_late || n - last_late >= (uint64_t)up_wait) && (!last_pz || n - last_pz >= 1800) && (td <= 0 || td < 72) && wn >= 40 && wm > 0.3 * per_ms && wm * 1.04 <= 0.85 * per_ms && (ceil_ms <= 0 || wm * 1.04 <= ceil_ms)) {
         lvl--; ups++; step = -1; why = "room for a larger size"; last_up = n; wm = 0; wn = 0; }
     if (step) { uint32_t pin = (uint32_t)lvl + 1; memcpy(dm_fps_state + 0x44, &pin, 4); settle = n + 30; *grace = n + 30; last_ev = n; int c = downs + ups;
         if (c <= 40 || !(c & (c - 1))) MLOG("frame generation size: level %d (%s; work %.1f ms at the top clock of a %.1f ms period, clock x %.2f, power-limited share %.2f, die %.1f C; step %d)", lvl, why, g * k, per_ms, k, pzs, td, c);
