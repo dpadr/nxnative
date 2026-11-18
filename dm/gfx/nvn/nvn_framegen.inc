@@ -646,6 +646,7 @@ static int present_gen(const tex_t *t, double hold, const int crop[4]) {
     [pq waitForDrawable:dr];
     id<MTL4CommandBuffer> cb = g_fg_pcb[i];
     [cb beginCommandBufferWithAllocator:g_fg_palloc[i]];
+    luma_encode(cb, src, 1);   // DM_PRESENT_LUMA: the frame-generation present (generated and held real frames)
     int kind = present_encode_m4(cb, src, dr.texture, crop, g_fg_puv[i], pq == g_q4 ? &g_fx_present : NULL);
     if (g_res_cb) res_use(cb);   // DM_RES_CB (#2715)
     [cb endCommandBuffer];

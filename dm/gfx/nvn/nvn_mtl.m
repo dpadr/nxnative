@@ -18130,6 +18130,45 @@ static int up_mfx_encode(NvShader *cs) {
 }
 // The present pass: src's valid rectangle drawn into dst (the drawable, or a screenshot's texture) as present_encode draws it, through MetalFX first where fx_encode takes it
 // (fx: the scaler state to use, nil = bilinear). uvb: the pass's crop constants (one buffer per present allocator, written by the CPU)
+// DM_PRESENT_LUMA=1 (diagnostic, notes/.specs/e2v2-flashdet.md in the OoT work folder): at each present, one dispatch reads the frame being shown, 4 horizontal bands x 256
+// points, and keeps each band's mean luma (x255) in a 256-slot shared buffer by game frame; hle_nvn.c writes them into frames.tsv 8 frames later (@luma0..3, with frame generation
+// @lumag0..3), so a one-frame flash shows on any run, not only in a burst of screenshots at a still. Reads only: its barrier waits for the present queue's own earlier work
+enum { LUMA_SLOTS = 256 };
+static id<MTLBuffer> g_luma_buf; static _Atomic uint64_t g_luma_frame[2][LUMA_SLOTS];
+static int luma_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_PRESENT_LUMA"); v = e && atoi(e) == 1; } return v; }
+static void luma_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src, int gen) {
+    if (!luma_on() || !src) return;
+    id<MTLTexture> rs = present_raw_src(src); if (!rs || rs.textureType != MTLTextureType2D) return;   // what the present pass reads
+    static id<MTLComputePipelineState> ps; static id<MTL4ArgumentTable> at; static int failed;
+    if (!ps && !failed) {
+        NSError *e = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+            "kernel void luma(texture2d<float, access::read> t [[texture(0)]], device float *out [[buffer(0)]], uint tid [[thread_index_in_threadgroup]], uint band [[threadgroup_position_in_grid]]) {\n"
+            "  threadgroup float s[256]; uint w = t.get_width(), h = t.get_height();\n"
+            "  uint x = min((uint)(((tid % 16) + 0.5f) / 16.0f * w), w - 1), y = min((uint)((band + ((tid / 16) + 0.5f) / 16.0f) / 4.0f * h), h - 1);\n"
+            "  s[tid] = dot(t.read(uint2(x, y)).rgb, float3(0.299f, 0.587f, 0.114f));\n"
+            "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+            "  if (tid == 0) { float a = 0; for (uint i = 0; i < 256; i++) a += s[i]; out[band] = a / 256.0f * 255.0f; }\n}\n" options:nil error:&e];
+        id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"luma"] : nil; ps = fn ? [g_dev newComputePipelineStateWithFunction:fn error:&e] : nil;
+        MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new]; d.maxBufferBindCount = 1; d.maxTextureBindCount = 1; at = ps ? [g_dev newArgumentTableWithDescriptor:d error:&e] : nil;
+        g_luma_buf = at ? [g_dev newBufferWithLength:2 * LUMA_SLOTS * 4 * sizeof(float) options:MTLResourceStorageModeShared] : nil;
+        if (!g_luma_buf) { failed = 1; MLOG("[RED] DM_PRESENT_LUMA: cannot build the luma readout: %s", e ? e.localizedDescription.UTF8String : "no buffer"); return; }
+        res_add(g_luma_buf); res_commit(); MLOG("DM_PRESENT_LUMA: each present's mean luma in 4 bands goes into frames.tsv (@luma0..3, generated frames @lumag0..3)");
+    }
+    if (!ps) return;
+    uint64_t f = atomic_load(&g_cur_frame); unsigned slot = (unsigned)(f % LUMA_SLOTS) + (gen ? LUMA_SLOTS : 0);
+    id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
+    [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+    [ce setComputePipelineState:ps]; [ce setArgumentTable:at];
+    [at setTexture:rs.gpuResourceID atIndex:0]; [at setAddress:g_luma_buf.gpuAddress + slot * 4 * sizeof(float) atIndex:0];
+    [ce dispatchThreadgroups:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    [ce endEncoding];
+    atomic_store(&g_luma_frame[gen ? 1 : 0][f % LUMA_SLOTS], f + 1);
+}
+// The four band means of frame f's present (gen: the generated frame), once its slot still holds that frame; read 8 frames on, when its present has long completed
+int mtl_luma_take(uint64_t f, int gen, float out[4]) {
+    if (!g_luma_buf || atomic_load(&g_luma_frame[gen ? 1 : 0][f % LUMA_SLOTS]) != f + 1) return 0;
+    memcpy(out, (const float *)g_luma_buf.contents + ((f % LUMA_SLOTS) + (gen ? LUMA_SLOTS : 0)) * 4, 4 * sizeof(float)); return 1;
+}
 static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const int crop[4], id<MTLBuffer> uvb, fx_state *fx) {
     NSUInteger r[4]; if (!present_crop_rect(src, crop, r)) return 0;
     present_pipeline(dst.pixelFormat);
@@ -18290,6 +18329,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
     [pq4 waitForDrawable:dr];
     id<MTL4CommandBuffer> cb = g_present_cb[alloc_i];
     [cb beginCommandBufferWithAllocator:g_present_alloc4[alloc_i]];
+    luma_encode(cb, src, 0);   // DM_PRESENT_LUMA
     int kind = present_encode_m4(cb, src, dr.texture, crop, g_present_uv[alloc_i], pq4 == g_q4 ? &g_fx_present : NULL);
     if (!kind) { [cb endCommandBuffer]; [pq4 signalDrawable:dr]; return 0; }
     int fx_kind = kind == PRESENT_METALFX;

@@ -2796,6 +2796,8 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         }
         plib = lib_; ppso = pso_;
         trow(f, "@t_s", (now_ns() - g_t0_ns) / 1e9);
+        { int mtl_luma_take(uint64_t, int, float[4]); static const char *const ln[2][4] = {{"@luma0", "@luma1", "@luma2", "@luma3"}, {"@lumag0", "@lumag1", "@lumag2", "@lumag3"}};   // DM_PRESENT_LUMA
+          float l[4]; uint64_t g = f >= 8 ? f - 8 : 0; for (int k = 0; k < 2; k++) if (f >= 8 && mtl_luma_take(g, k, l)) for (int b = 0; b < 4; b++) if (g_tsv) fprintf(g_tsv, "%llu\t%s\t%.3f\n", (unsigned long long)g, ln[k][b], l[b]); }   // straight to the file: an older frame's row (trow's ring is the slow-frame report's)
         trow(f, "@drawable_ms", mtl_drawable_ns_take() / 1e6);
         trow(f, "@sub_wall_ms", atomic_exchange(&g_sub_wall_ns, 0) / 1e6); trow(f, "@sub_cpu_ms", atomic_exchange(&g_sub_cpu_ns, 0) / 1e6); trow(f, "@sub_instr", (double)atomic_exchange(&g_sub_instr, 0));
     } else atomic_store(&g_nvn_ns, 0);
