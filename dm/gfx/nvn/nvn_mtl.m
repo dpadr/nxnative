@@ -2692,6 +2692,8 @@ static void q2_watch(void) {
         w->fence = 0;
     }
     pthread_mutex_unlock(&g_q2w_mu);
+    // A cross-queue wait stuck past 2 s: the commit ring at once (the host may be ended before the 5 s stuck-fence dump below: fp5 phi-1, whose blocker on queue 0 was not named)
+    { static int ringed; if (dump && !ringed++) q2_ring_to("commits-wait.txt"); }
     // Any command buffer, with or without a cross-queue wait: the oldest fence not done after 5 s (a GPU hang on either queue)
     static uint64_t said_f; uint64_t d = atomic_load(&g_done), top = atomic_load(&g_fence);
     for (uint64_t f = d + 1; f <= top && f <= d + POST_RING; f++) {
