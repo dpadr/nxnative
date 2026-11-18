@@ -1624,8 +1624,9 @@ static int g_last_end_relaxed, g_game_barrier, g_q2_rel0, g_q2_gb0;   // DM_NVN_
 static int g_rel_pre, g_rel_act;   // g_last_end_relaxed as it was before mtl_queue_activate cleared it, and whether it ran since the last submission began
 static uint64_t g_m0_serial, g_cur_serial;   // the NVN queue whose submission went last to the first Metal queue; the active one (mtl_queue_activate)
 static int g_sub_gw;   // this submission dispatches a shader that writes global memory through pointers (GMEM rw): DM_NVN_MTLQ2_WAITALL=q0gm
+static int g_sub_ux;   // ... or one with any access the hazard tracker has no range for (pointers either way, storage or textures reached through uniform buffers or handles, texture buffers): =q0ux
 void mtl_sub_begin(void) {
-    g_sub_gw = 0;
+    g_sub_gw = 0; g_sub_ux = 0;
     g_q2_rel0 = g_rel_act ? g_rel_pre : g_last_end_relaxed; g_q2_gb0 = g_game_barrier; g_rel_act = 0;
     mtl_init(); g_sub_serial++; g_seg = 0; g_vis_need = 1; g_sub_segs = 0;   // its first samples-passed reset or report decides (vis_need_on)
     treg_sparse_notes();   // the mappings made before this submission
@@ -2600,6 +2601,7 @@ static int q2_on(void) { int sw_on_(int); return g_q4b && sw_on_(g_q2_mode); }
 void mtl_sub_route(int want_b, const uint64_t need[2]) { g_q2_want = want_b; g_q2_need[0] = need[0]; g_q2_need[1] = need[1]; }
 int mtl_sub_mq(void) { return g_q2_mq; }
 int mtl_sub_gw(void) { return g_sub_gw; }
+int mtl_sub_ux(void) { return g_sub_ux; }
 int mtl_fence_mq(uint64_t fence) { return g_q4b && fence ? g_fmq[fence % POST_RING] : 0; }
 void mtl_q2_stats(uint64_t s[Q2S_N]) { for (int i = 0; i < Q2S_N; i++) s[i] = atomic_load(&g_q2_stat[i]); }
 static unsigned g_q2_chk;   // mtl_q2_chain: the Metal queues the next submission's chain waits ask for
@@ -2618,7 +2620,7 @@ int mtl_q2_syncdone(void) { static int v = -1; if (v < 0) { const char *e = gete
 // showed a frame with the canopy cut to sky or the ground blown out (pic1-pic8, 3 of 9; with this rule 0 of 8, pic10; render waiting for compute instead, 5 of 9, pic9). It keeps
 // most of the overlap: still A/B s2q0 frame p50 -1.82 ms against one queue (s1 without it -2.1).
 // DM_NVN_MTLQ2_WAITALL (default q0): 0 off (bisects), 1 both ways, q0 = waits for the first queue's last commit only, q1 = for the second's only. A mask of Metal queues
-int mtl_q2_waitall(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_WAITALL"); v = !e ? 1 : !strcmp(e, "q0") ? 1 : !strcmp(e, "q1") ? 2 : !strcmp(e, "q0all") ? 5 : !strcmp(e, "q0gm") ? 9 : atoi(e) == 1 ? 3 : 0;   /* q0all (bit 4): every second-queue piece, not only one after a wait; q0gm (bit 8): every one that writes global memory through pointers */ } return q2_on() ? v : 0; }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
+int mtl_q2_waitall(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_WAITALL"); v = !e ? 1 : !strcmp(e, "q0") ? 1 : !strcmp(e, "q1") ? 2 : !strcmp(e, "q0all") ? 5 : !strcmp(e, "q0gm") ? 9 : !strcmp(e, "q0ux") ? 17 : atoi(e) == 1 ? 3 : 0;   /* q0all (bit 4): every second-queue piece, not only one after a wait; q0gm (bit 8): every one that writes global memory through pointers */ } return q2_on() ? v : 0; }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
 int mtl_q2_strict(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_STRICT"); v = e && atoi(e) == 1; } return v; }
 // Out-of-order completion: the highest fence through which every fence is done, from done (g_fdone holds each done fence's number in its slot)
 static uint64_t q2_done_through(uint64_t done) { while (g_fdone[(done + 1) % POST_RING] == done + 1) done++; return done; }
@@ -16239,6 +16241,8 @@ static void dispatch(const p_dispatch *dp) {
     NvShader *cs = prog_get(S.cprog)->sh[5];
     if (!cs) { RED_ONCE(28, "the dispatched program has no compute shader (or it is not mapped)"); return; }
     if (g_q4b && !g_sub_gw) for (int i = 0; i < cs->rf.nb; i++) if (cs->rf.b[i].kind == NVN_RB_GMEM && cs->rf.b[i].rw) { g_sub_gw = 1; break; }   // DM_NVN_MTLQ2_WAITALL=q0gm
+    if (g_q4b && !g_sub_ux) for (int i = 0; i < cs->rf.nb; i++) { int k = cs->rf.b[i].kind;   // =q0ux
+        if (k == NVN_RB_GMEM || k == NVN_RB_GMEML || k == NVN_RB_SBUFU || k == NVN_RB_SBUFQ || k == NVN_RB_TBUF || k == NVN_RB_TBUFU || k == NVN_RB_TEXU || k == NVN_RB_TEXD || k == NVN_RB_TEXA) { g_sub_ux = 1; break; } }
     if (hz_on()) { hz_shader(cs, 5); if (dp->ind) hz_add(dp->ind, 12, 0, 7, "ind", 0); }   // DM_NVN_MTLQ2_HAZARD
     if (dp->ind) ind_fly_put(cs->key, dp->ind, io, ib);
     if (passdump()) { uint32_t n[3] = {0, 0, 0}; if (dp->ind && nvn_host_readable(dp->ind, 12)) memcpy(n, (const void *)(uintptr_t)dp->ind, 12);

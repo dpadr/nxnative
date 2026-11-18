@@ -63,7 +63,7 @@ static uint64_t nq_event_pending(volatile uint32_t *word) { for(nq_event_write *
 static nq_event_write *nq_event_write_of(volatile uint32_t *word) { nq_event_write *w=nq_event_writes; while(w && w->word!=word) w=w->next; return w; }
 // The write has landed: its command buffer and the other queue's earlier pieces of its NVN queue (fence2) are complete
 static int nq_event_landed(const nq_event_write *w) { return !w || (mtl_fence_done(w->fence) && mtl_fence_done(w->fence2)); }
-int mtl_q2_trace(void); int mtl_fence_mq(uint64_t fence); uint64_t mtl_q2_last(int k); int mtl_q2_waitall(void); int mtl_sub_gw(void);
+int mtl_q2_trace(void); int mtl_fence_mq(uint64_t fence); uint64_t mtl_q2_last(int k); int mtl_q2_waitall(void); int mtl_sub_gw(void); int mtl_sub_ux(void);
 static void nq_event_issued(volatile uint32_t *word,uint64_t fence,uint64_t fence2,unsigned mode,uint32_t value) {
     nq_event_write *w=nq_event_write_of(word);
     if(!w) { w=calloc(1,sizeof *w); if(!w) die("event ordering allocation failed"); w->word=word; w->next=nq_event_writes; nq_event_writes=w; }
@@ -282,6 +282,7 @@ static void *nq_worker(void *unused) {
                 // with bits recorded after that piece's last work (pend) or anywhere in this one; NVN orders nothing else between a queue's submissions. DM_NVN_MTLQ2_STRICT=1: always (E2 as built)
                 if((mtl_q2_waitall()&4) && nq_to_q1(q,n)) nq_q2_need(q,mtl_q2_last(0));   // DM_NVN_MTLQ2_WAITALL=q0all: every second-queue piece waits for the first queue's last commit
                 if((mtl_q2_waitall()&8) && mtl_sub_gw() && nq_to_q1(q,n)) nq_q2_need(q,mtl_q2_last(0));   // =q0gm: one that writes global memory through pointers (their ranges are unknown to the host)
+                if((mtl_q2_waitall()&16) && mtl_sub_ux() && nq_to_q1(q,n)) nq_q2_need(q,mtl_q2_last(0));   // =q0ux: one with any access the hazard tracker cannot range
                 uint64_t nd[2]={q->q2_need[0],q->q2_need[1]}, hn[2]={nd[0],nd[1]}, cf[2]={0,0}; int strict=mtl_q2_strict(); unsigned chw=0;
                 unsigned chk=0;   // the Metal queues a chain asks for: counted in q2_route against the queue the piece goes to (a chain on its own queue orders itself)
                 for(int k=0;k<2;k++) if(q->lf[k] && (strict || q->pend[k] || n->bar_any) && !mtl_fence_done(q->lf[k])) { if(q->lf[k]>nd[k]) nd[k]=q->lf[k]; cf[k]=q->lf[k]; chw|=((strict?1u:0u)|(q->pend[k]?2u:0u)|(n->bar_any?4u:0u))<<(4*k); chk|=1u<<k; }
