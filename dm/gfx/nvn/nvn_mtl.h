@@ -13,7 +13,12 @@ void mtl_set_queue_origin_lower_left(int on); // Raster flip captured at NVN que
 void bf_want_note(const char *key);
 
 // Memory pool: [mem, mem+size) is expanded outward to page boundaries to build a zero-copy buffer; look up the buffer and offset by GPU address (= CPU address)
-void mtl_pool_add(const void *mem, uint64_t size);
+uint64_t mtl_pool_add(const void *mem, uint64_t size);   // → the GPU address the game gets for mem when mtl_gva_on, else 0
+int mtl_gva_on(void);                                    // NVN hands out Metal's GPU addresses (the profile's shader_raw_direct)
+int mtl_gva_back(uint64_t gpu, uint64_t *cpu);           // such an address → the CPU address; 0 when no pool's
+void mtl_gva_stats(int *n, uint64_t *lo, uint64_t *hi);
+uint64_t mtl_pool_gva(const void *mem);                 // the GPU address of a pool's start (the pool registered at mem), 0 when none
+uint64_t mtl_gva_fwd(uint64_t cpu);                      // the GPU address of a CPU byte in a pool (a large pool's from its address buffer); cpu itself when none
 void mtl_pool_addressed(const void *mem, uint64_t size);   // the game holds a GPU address in this range, so raw global memory may reach it
 void mtl_pool_del(const void *mem);
 void mtl_pool_replace(const void *const *del, int ndel, const void *const *add, const uint64_t *size, int nadd);   // in one step for every lookup (a sparse pool's runs, hle_nvn.c vrun_set)
