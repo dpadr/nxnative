@@ -748,7 +748,7 @@ static int present_gen(const tex_t *t, double hold, const int crop[4]) {
     if (!layer) return 0;
     g_fg_real_on_q = 1; id<MTL4CommandQueue> pq = fg_item_ov(t->serial) ? fg_present_q(layer) : nil; g_fg_real_on_q = 0;   // overlap: behind the job that draws the picture, on its queue
     if (!pq) { pq = g_q4; if (g_present_layer_resident != layer) { [g_q4 addResidencySet:layer.residencySet]; g_present_layer_resident = layer; } }
-    present_pipeline(layer.pixelFormat);
+    present_pipeline(layer.pixelFormat, present_variant(present_pq(src), layer.pixelFormat));   // #3009 port: the variant by the picture's encoding, as present_now
     uint64_t seq = ++g_fg_pseq; int i = (int)(seq & 1);
     if (!g_fg_palloc[i]) { g_fg_palloc[i] = [g_dev newCommandAllocator]; g_fg_pcb[i] = [g_dev newCommandBuffer]; g_fg_puv[i] = [g_dev newBufferWithLength:sizeof(float) * 12 options:MTLResourceStorageModeShared];
         if (!g_fg_palloc[i] || !g_fg_pcb[i] || !g_fg_puv[i]) { g_fg_palloc[i] = nil; return 0; }
