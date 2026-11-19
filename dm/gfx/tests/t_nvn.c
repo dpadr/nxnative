@@ -796,10 +796,13 @@ int main(void) {
         P(nvnCommandBufferInitialize)(&ca, &dev); P(nvnCommandBufferSetMemoryCallback)(&ca, blk_cb); P(nvnCommandBufferSetMemoryCallbackData)(&ca, NULL);
         P(nvnCommandBufferInitialize)(&cb, &dev); P(nvnCommandBufferInitialize)(&cx, &dev); P(nvnCommandBufferInitialize)(&cv, &dev);   // no callbacks: an overflow goes to a host segment at once
         int nseg = -1, good = 1;
+        // the tags are made-up addresses: under shader_raw_direct (mtl_gva_on) NVN maps every address it is handed that lies in a pool's Metal range back to the CPU, and
+        // frame << 32 reaches Metal's (from 0x15_0000_0000: frame 21's 7th bind fell in one of this test's pools), so there they start above Metal's range
+        const uint64_t tag0 = mtl_gva_on() ? UINT64_C(0x80) << 32 : 0;
         for (int frame = 0; frame < 100; frame++) {
             g_blkoff = 64; P(nvnCommandBufferAddCommandMemory)(&ca, &g_blkpool, 0, 64);
-            NVNcommandHandle h = rec_vp_binds(&ca, 0, (uint64_t)frame << 32);
-            good &= vp_binds_ok(h, (uint64_t)frame << 32) == VP_NB;
+            NVNcommandHandle h = rec_vp_binds(&ca, 0, tag0 + ((uint64_t)frame << 32));
+            good &= vp_binds_ok(h, tag0 + ((uint64_t)frame << 32)) == VP_NB;
             if (frame == 0) nseg = g_nhostseg;
         }
         EXPECT("an overflow before the first record: each frame's list replays whole", 1, good);
