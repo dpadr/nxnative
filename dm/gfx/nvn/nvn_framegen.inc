@@ -152,8 +152,14 @@ static NSString *const FG_MSL = @"#include <metal_stdlib>\nusing namespace metal
     "      for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { float z = vz(pd.read(uint2(qq + int2(x, y)))); zmin = min(zmin, z); zmax = max(zmax, z); nr = nr || fabs(z - ze) <= ze * 0.01; }\n"
     "      still = (zmax <= zmin * 1.05 ? (ze >= zmin * 0.99 && ze <= zmax * 1.01) : nr) ? 1 : 0; } }\n"
     "  if (still == 0) m = 0.0; if (any(isnan(m)) || any(isinf(m))) m = 0.0; return float4(m, 0.0, 0.0); }\n"
-    "struct CP { int2 org; int2 csize; int flip; int view; int encode; int pad; };\n"
+    "struct CP { int2 org; int2 csize; int flip; int view; int encode; float pw; };\n"
     "static float3 oetf(float3 c) { c = saturate(c); return mix(12.92 * c, 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, step(float3(0.0031308), c)); }\n"
+    // HDR (encode 2; nvn/hdr.h hdr_fg_encode is the same maths, tested in t_hdr): the window texture holds HDR10, PQ (SMPTE ST 2084) codes of BT.2020 colours. The scene is
+    // linear BT.709 with 1.0 = paper white, so its code is PQ(BT.709 -> BT.2020 x paper white / 10000 nits); pw = paper white / 10000
+    "static float3 pq_oetf(float3 l) { const float m1 = 2610.0 / 16384.0, m2 = 2523.0 / 4096.0 * 128.0, c1 = 3424.0 / 4096.0, c2 = 2413.0 / 4096.0 * 32.0, c3 = 2392.0 / 4096.0 * 32.0;\n"
+    "  float3 q = pow(clamp(l, 0.0, 1.0), m1); return pow((c1 + c2 * q) / (1.0 + c3 * q), m2); }\n"
+    "static float3 hdr_enc(float3 c, float pw) { c = max(c, 0.0);\n"
+    "  return pq_oetf(float3(dot(float3(0.627404, 0.329283, 0.043313), c), dot(float3(0.069097, 0.919540, 0.011362), c), dot(float3(0.016391, 0.088013, 0.895595), c)) * pw); }\n"
     // The generated frame's window picture: win = the real frame's window texture (encoded bytes), gen = the generated scene upscaled (linear), cv = the canvas now (with the HUD),
     // cv0 = the canvas right after the real frame's upscale. A canvas pixel that changed is HUD: it keeps the real frame's picture. Any other takes the real picture plus the
     // difference between the generated and the real scene, both encoded, so a still scene comes out exactly as the real frame whatever the game's last pass does to the colour
@@ -165,6 +171,7 @@ static NSString *const FG_MSL = @"#include <metal_stdlib>\nusing namespace metal
     "  if (hud && p->view != 1) return w;\n"
     "  float3 c = gen.read(uint2(q)).rgb;\n"
     "  if (p->encode == 0) return float4(c, w.a);\n"
+    "  if (p->encode == 2) { if (p->view == 1) return float4(hdr_enc(c, p->pw), w.a); return float4(saturate(w.rgb + (hdr_enc(c, p->pw) - hdr_enc(b, p->pw))), w.a); }\n"
     "  if (p->view == 1) return float4(oetf(c), w.a);\n"
     "  return float4(saturate(w.rgb + oetf(c) - oetf(b)), w.a); }\n";
 static int fg_pipes(void) {
@@ -406,7 +413,12 @@ static int fg_win_prep(const tex_t *t, const int crop[4], id<MTLTexture> *raw_, 
 }
 static void fg_comp_params(id<MTLBuffer> buf, const NSUInteger r[4], id<MTLTexture> raw) {
     int32_t *p = (int32_t *)buf.contents; p[0] = (int32_t)r[0]; p[1] = (int32_t)r[1]; p[2] = (int32_t)FG.ow; p[3] = (int32_t)FG.oh; p[4] = g_fg_flip; p[5] = g_fg_view;
-    p[6] = raw.pixelFormat == MTLPixelFormatRGBA8Unorm || raw.pixelFormat == MTLPixelFormatBGRA8Unorm; p[7] = 0;
+    // The window picture's encoding: 1 the sRGB curve (8-bit), 2 HDR10 (the game's RGB10A2 window texture once it has been told HDR, as present_pq: PQ codes of BT.2020
+    // colours; until 11-19 this fell to 0 and the linear scene was written as PQ codes, so every generated frame showed dark and off-hue between HDR real frames), 0 the
+    // linear value as it is. p[7]: paper white / 10000 nits, a float, for case 2
+    p[6] = raw.pixelFormat == MTLPixelFormatRGBA8Unorm || raw.pixelFormat == MTLPixelFormatBGRA8Unorm ? 1 : present_pq(raw) ? 2 : 0;
+    { float pw = p[6] == 2 ? dm_hdr_paper_white() / 10000.0f : 0; memcpy(&p[7], &pw, sizeof pw); }
+    { static int last = -1; if (p[6] != last) { last = p[6]; MLOG("frame generation: the window picture is composed as %s (window format %lu)", p[6] == 2 ? "HDR10 (PQ, BT.2020; paper white from DM_HDR_PAPER_WHITE)" : p[6] == 1 ? "sRGB bytes" : "linear values", (unsigned long)raw.pixelFormat); } }
 }
 static void fg_q_barrier(id<MTL4CommandBuffer> cb) {
     id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];

@@ -1,5 +1,6 @@
 // HDR output's pure parts (nvn/hdr.h): DM_HDR's values, the per-screen decision through screen changes (the setting is never changed by them), the peak the game is told,
-// paper white, the PQ (ST 2084) decode at known code values, the RGB10A2 unpack, the PQ → extended linear sRGB mapping fs_edr does and the screenshots' SDR curve.
+// paper white, the PQ (ST 2084) decode at known code values, the RGB10A2 unpack, the PQ → extended linear sRGB mapping fs_edr does, the screenshots' SDR curve, and the
+// HDR10 encoding of frame generation's window picture (PQ encode, BT.709 → BT.2020, the compose of a generated frame).
 // CPU only; the GPU side of the same mapping is in t_present_crop
 #include "../nvn/hdr.h"
 #include <stdio.h>
@@ -82,6 +83,40 @@ int main(void) {
     EXPECT("SDR shoulder: paper white in sRGB bytes", 247, lround(hdr_srgb_encode(hdr_sdr_shoulder(1.0)) * 255));
     NEAR("SDR shoulder: continuous at 0.8", 0.8, hdr_sdr_shoulder(0.8 + 1e-9), 1e-8);
     EXPECT("SDR shoulder: 50 × paper white stays below 1", 1, hdr_sdr_shoulder(50) <= 1.0);
+
+    // PQ encode (the inverse EOTF) at the same known points, and the round trip code → nits → code over the 10-bit range
+    for (unsigned i = 0; i < sizeof pq / sizeof *pq; i++) {
+        char name[64]; snprintf(name, sizeof name, "%.1f nits → PQ %.6f", pq[i][1], pq[i][0]);
+        NEAR(name, pq[i][0], hdr_pq_code(pq[i][1]), 2e-5);
+    }
+    { double worst = 0; for (int v = 0; v <= 1023; v++) { double d = fabs(hdr_pq_code(hdr_pq_nits(v / 1023.0)) - v / 1023.0); if (d > worst) worst = d; }
+      EXPECT("PQ round trip: every 10-bit code within a tenth of a step", 1, worst < 0.1 / 1023); }
+    NEAR("PQ encode below 0 → 0", 0, hdr_pq_code(-1), 0); NEAR("PQ encode above 10000 → 1", 1, hdr_pq_code(20000), 1e-12);
+    // BT.709 → BT.2020 → BT.709 is the identity (the two matrices are inverses), and white stays white
+    { double worst = 0; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { double v = 0; for (int m = 0; m < 3; m++) v += HDR_BT2020_TO_709[i][m] * HDR_BT709_TO_2020[m][j]; double d = fabs(v - (i == j)); if (d > worst) worst = d; }
+      EXPECT("BT.709 → BT.2020 → BT.709: the identity within 1e-4", 1, worst < 1e-4); }
+    // Frame generation's window picture in HDR (hdr_fg_encode, hdr_fg_comp; the shader is nvn_framegen.inc's fg_comp, encode 2)
+    { double white[3] = {1, 1, 1}, code[3]; hdr_fg_encode(white, 203, code);
+      for (int i = 0; i < 3; i++) NEAR("generated frame: scene white 1.0 → the paper-white code", 0.580689, code[i], 2e-4); }
+    { double neg[3] = {-0.5, -0.5, -0.5}, code[3]; hdr_fg_encode(neg, 203, code); NEAR("generated frame: a negative scene value → code 0", 0, code[0], 0); }
+    // a still scene: generated = real scene, so the picture is the real frame's window code, bit for bit, whatever the window holds (the game's own grading included)
+    { const double wins[][3] = {{0.580689, 0.2, 0.9}, {0, 0, 0}, {1, 1, 1}, {594 / 1023.0, 12 / 1023.0, 1000 / 1023.0}}; const double scenes[][3] = {{0.3, 0.7, 1.9}, {0, 0, 0}, {40, 40, 40}, {0.01, 2.5, 0.4}};
+      int same = 1; for (unsigned n = 0; n < 4; n++) { double out[3]; hdr_fg_comp(wins[n], scenes[n], scenes[n], 203, out); for (int i = 0; i < 3; i++) same &= out[i] == wins[n][i]; }
+      EXPECT("generated frame, still scene: the real frame's code exactly", 1, same); }
+    // a window that follows the model (window = encode(real scene)): the generated picture, decoded as the present decodes a real HDR frame (hdr_pq_to_edr, fs_edr), is the
+    // generated scene's linear colour with paper white = 1: the generated and the real frame go through one transfer
+    { const double reals[][3] = {{0.2, 0.2, 0.2}, {0.9, 0.1, 0.05}, {0, 0, 0}, {3.0, 2.0, 1.0}}; const double gens[][3] = {{0.6, 0.6, 0.6}, {0.1, 0.8, 0.3}, {2.5, 2.5, 2.5}, {0.05, 0.05, 0.05}};
+      for (unsigned n = 0; n < 4; n++) { double win[3], out[3], edr[3]; hdr_fg_encode(reals[n], 203, win); hdr_fg_comp(win, gens[n], reals[n], 203, out); hdr_pq_to_edr(out, 203, 16, edr);
+          for (int i = 0; i < 3; i++) { char name[96]; snprintf(name, sizeof name, "generated frame %u channel %d: shown as the generated scene's light", n, i); NEAR(name, gens[n][i], edr[i], fmax(gens[n][i] * 4e-3, 2e-3)); } } }
+    // the old path for comparison: the linear scene value written as a PQ code (what the generated frame held before): scene white 1.0 is code 1.0, 10000 nits, 49 times the
+    // real frame's paper white
+    { double lin[3] = {1, 1, 1}, e2[3]; hdr_pq_to_edr(lin, 203, 100, e2); EXPECT("the linear value as a PQ code is not the real frame's light (white → 49 × paper white)", 1, e2[1] > 40); }
+    // a brighter generated pixel gives a larger code, a darker one a smaller, and the result stays within 0..1
+    { double win[3] = {0.5, 0.5, 0.5}, sc[3] = {0.2, 0.2, 0.2}, up[3] = {0.4, 0.4, 0.4}, dn[3] = {0.1, 0.1, 0.1}, big[3] = {1e6, 1e6, 1e6}, o1[3], o2[3], o3[3];
+      hdr_fg_comp(win, up, sc, 203, o1); hdr_fg_comp(win, dn, sc, 203, o2); hdr_fg_comp(win, big, sc, 203, o3);
+      EXPECT("generated frame: brighter scene, larger code", 1, o1[0] > win[0]); EXPECT("generated frame: darker scene, smaller code", 1, o2[0] < win[0]); EXPECT("generated frame: clamped to 1", 1, o3[0] <= 1.0); }
+    // paper white moves the code: the same scene at 400 nits paper white is brighter than at 203
+    { double white[3] = {1, 1, 1}, a[3], b2[3]; hdr_fg_encode(white, 203, a); hdr_fg_encode(white, 400, b2); EXPECT("generated frame: a higher paper white, a larger code", 1, b2[0] > a[0]); NEAR("400 nits", 400, hdr_pq_nits(b2[1]), 0.5); }
     printf("== %d checks, %d failed ==\n", cases, failed);
     return failed != 0;
 }

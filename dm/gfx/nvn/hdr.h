@@ -71,6 +71,30 @@ static const double HDR_BT2020_TO_709[3][3] = {
     {-0.124550,  1.132900, -0.008349},
     {-0.018151, -0.100579,  1.118730},
 };
+// The PQ inverse EOTF: nits (0..10000) → a code value 0..1. The same constants as nvn_framegen.inc's pq_oetf
+static inline double hdr_pq_code(double nits) {
+    if (!(nits > 0)) return 0;
+    if (nits > 10000) nits = 10000;
+    double q = pow(nits / 10000.0, HDR_PQ_M1);
+    return pow((HDR_PQ_C1 + HDR_PQ_C2 * q) / (1 + HDR_PQ_C3 * q), HDR_PQ_M2);
+}
+// Linear BT.709 → linear BT.2020, rows (ITU-R BT.2087). The same matrix as nvn_framegen.inc's hdr_enc
+static const double HDR_BT709_TO_2020[3][3] = {
+    {0.627404, 0.329283, 0.043313},
+    {0.069097, 0.919540, 0.011362},
+    {0.016391, 0.088013, 0.895595},
+};
+// Frame generation's window picture in HDR (nvn_framegen.inc fg_comp, encode 2). The generator works on the scene before the game's output pass: linear BT.709 with 1.0 = paper
+// white. hdr_fg_encode: that colour as the HDR10 code the window texture holds (negative values are cut: PQ has none). hdr_fg_comp: the generated frame's code = the real
+// frame's window code + encode(generated scene) − encode(real scene), within 0..1: a still scene gives the real frame's code exactly, and what the game's last pass did to
+// the real pixel beyond this model (its grading, its dither) is carried over as a difference of PQ codes
+static inline void hdr_fg_encode(const double lin[3], double paper_white, double code[3]) {
+    for (int i = 0; i < 3; i++) { double v = 0; for (int j = 0; j < 3; j++) v += HDR_BT709_TO_2020[i][j] * (lin[j] > 0 ? lin[j] : 0); code[i] = hdr_pq_code(v * paper_white); }
+}
+static inline void hdr_fg_comp(const double win[3], const double gen[3], const double scene[3], double paper_white, double out[3]) {
+    double g[3], b[3]; hdr_fg_encode(gen, paper_white, g); hdr_fg_encode(scene, paper_white, b);
+    for (int i = 0; i < 3; i++) { double v = win[i] + (g[i] - b[i]); out[i] = v < 0 ? 0 : v > 1 ? 1 : v; }
+}
 // One RGB10A2Unorm texel (R bits 0-9, G 10-19, B 20-29, A 30-31) → code values 0..1
 static inline void hdr_rgb10a2_codes(uint32_t t, double c[3]) { for (int i = 0; i < 3; i++) c[i] = ((t >> (10 * i)) & 0x3ff) / 1023.0; }
 // A PQ BT.2020 texel → extended linear sRGB with paper white = 1.0, clamped to the headroom above (negative values outside BT.709 are kept, as extended sRGB carries them):
