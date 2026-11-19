@@ -2620,7 +2620,7 @@ int mtl_q2_syncdone(void) { static int v = -1; if (v < 0) { const char *e = gete
 // showed a frame with the canopy cut to sky or the ground blown out (pic1-pic8, 3 of 9; with this rule 0 of 8, pic10; render waiting for compute instead, 5 of 9, pic9). It keeps
 // most of the overlap: still A/B s2q0 frame p50 -1.82 ms against one queue (s1 without it -2.1).
 // DM_NVN_MTLQ2_WAITALL (default q0): 0 off (bisects), 1 both ways, q0 = waits for the first queue's last commit only, q1 = for the second's only. A mask of Metal queues
-int mtl_q2_waitall(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_WAITALL"); v = !e ? 1 : !strcmp(e, "q0") ? 1 : !strcmp(e, "q1") ? 2 : !strcmp(e, "q0all") ? 5 : !strcmp(e, "q0gm") ? 9 : !strcmp(e, "q0ux") ? 17 : atoi(e) == 1 ? 3 : 0;   /* q0all (bit 4): every second-queue piece, not only one after a wait; q0gm (bit 8): every one that writes global memory through pointers */ } return q2_on() ? v : 0; }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
+int mtl_q2_waitall(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_WAITALL"); v = !e ? 1 : !strcmp(e, "q0") ? 1 : !strcmp(e, "q1") ? 2 : !strcmp(e, "q0all") ? 5 : !strcmp(e, "q0gm") ? 9 : !strcmp(e, "q0ux") ? 17 : !strcmp(e, "q0w") ? 33 : !strcmp(e, "q0gmw") ? 41 : atoi(e) == 1 ? 3 : 0;   /* q0all (bit 4): every second-queue piece, not only one after a wait; q0gm (bit 8): every one that writes global memory through pointers */ } return q2_on() ? v : 0; }   // DM_NVN_MTLQ2 in effect now (the DM_AB phase, with =ab)
 int mtl_q2_strict(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_STRICT"); v = e && atoi(e) == 1; } return v; }
 // Out-of-order completion: the highest fence through which every fence is done, from done (g_fdone holds each done fence's number in its slot)
 static uint64_t q2_done_through(uint64_t done) { while (g_fdone[(done + 1) % POST_RING] == done + 1) done++; return done; }
@@ -2886,7 +2886,7 @@ uint64_t mtl_sub_commit(void) {
     rt_preserve_bound();   // The game may reuse completed command memory; queue bindings must not point into its texture snapshots.
     queue_program_preserve(); // Submitted metadata may retire while these programs remain bound.
     uint64_t fence = ++g_fence;
-    { void hz_commit_fw(uint64_t, int, const uint64_t[2]); if (g_q4b) hz_commit_fw(fence, g_q2_mq, g_q2_need); }   // DM_NVN_MTLQ2_HAZARD
+    { void hz_commit_fw(uint64_t, int, uint64_t[2]); if (g_q4b) hz_commit_fw(fence, g_q2_mq, g_q2_need); }   // DM_NVN_MTLQ2_HAZARD
     if (g_q4b) {   // DM_NVN_MTLQ2: the fence's queue (g_fdone keeps the fence number itself: an older slot never matches); the fences an upload batch is behind
         g_fmq[fence % POST_RING] = (uint8_t)g_q2_mq; g_ftime[fence % POST_RING] = q2_now(); atomic_fetch_add(&g_q2_stat[Q2S_ALL], 1); if (g_q2_mq) atomic_fetch_add(&g_q2_stat[Q2S_Q1], 1);
         if (g_q2_up1_now) { g_q2_up_fence[1] = fence; g_q2_up1_now = 0; }
@@ -16154,8 +16154,10 @@ typedef struct { uint64_t lo, hi; const char *lab; uint32_t tid; uint8_t w, kind
 static hz_iv *g_hzv; static int g_nhz, g_hzcap, g_hz_gw; static const char *g_hz_gwk;   // g_hz_gwk: the (last) shader writing global memory
 typedef struct { uint64_t fence, frame; int mq, n, gw; hz_iv *iv; const char *gwk; } hz_rec;
 static hz_rec g_hzr[POST_RING];
-static uint64_t g_hz_un, g_hz_ord, g_hz_gwn, g_hz_p_un, g_hz_p_ord, g_hz_p_gwn;
-static int hz_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_HAZARD"); v = e && *e && strcmp(e, "0"); } return v && g_q4b; }
+static uint64_t g_hz_un, g_hz_ord, g_hz_gwn, g_hz_p_un, g_hz_p_ord, g_hz_p_gwn, g_hz_w, g_hz_p_w;   // g_hz_w: overlaps q0w ordered by a wait it added
+static int hz_env(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTLQ2_HAZARD"); v = e && *e && strcmp(e, "0"); } return v; }
+static int hz_q0w(void) { return (mtl_q2_waitall() & 32) != 0; }   // DM_NVN_MTLQ2_WAITALL=q0w / q0gmw: a commit waits for in-flight work of the other queue its ranges overlap with a write (notes/.specs/e2v2.md, q0w)
+static int hz_on(void) { return (hz_env() || hz_q0w()) && g_q4b; }
 static int hz_log(uint64_t f) { static long a = -2, b; if (a == -2) { const char *e = getenv("DM_NVN_MTLQ2_HAZARD"); char *x; a = -1; b = -1;
         if (e && strchr(e, '-')) { a = strtol(e, &x, 10); b = *x == '-' ? strtol(x + 1, NULL, 10) : a; } } return a >= 0 && (long)f >= a && (long)f <= b; }
 static void hz_add(uint64_t lo, uint64_t size, int w, int kind, const char *lab, uint32_t tid) {
@@ -16186,7 +16188,7 @@ static void hz_shader(NvShader *sh, int st) {
         if (b->kind == NVN_RB_SBUFP && b->reg < 16) { const p_bind_buf *p = &S.ssbo[st][b->reg]; hz_add(p->addr, p->size, b->rw != 0, 1, sh->key, 0); }
         else if ((b->kind == NVN_RB_IMG && b->reg < 32) || b->kind == NVN_RB_IMGU) hz_tex(b->kind == NVN_RB_IMGU ? ubo_tex_id(ubo_handle(st, b->reg, b->off)) : (int)(S.img[st][b->reg] & 0xfffff), b->rw || b->atom, 2, sh->key);
         else if (b->kind == NVN_RB_TEX && b->reg < NTEX) hz_tex((int)(S.tex[st][b->reg] & 0xfffff), 0, 3, sh->key);
-        else if (b->kind == NVN_RB_GMEM) { if (b->rw) { g_hz_gw = 1; g_hz_gwk = sh->key; } hz_gptr(st, b->rw != 0, sh->key); }
+        else if (b->kind == NVN_RB_GMEM) { if (b->rw) { g_hz_gw = 1; g_hz_gwk = sh->key; } if (hz_env()) hz_gptr(st, b->rw != 0, sh->key); }   // the pointer scan is the diagnostic's only (hz3: 400 ms frames)
     }
     for (int i = 0; i < 16; i++) if (S.ubo_set[st] >> i & 1) hz_add(S.ubo[st][i].addr, S.ubo[st][i].size, 0, 8, sh->key, 0);   // uniform buffers read
 }
@@ -16202,7 +16204,7 @@ static void hz_rt(const p_set_rt *r) {
 }
 static const char *const hz_kind[] = {"", "buffer", "image", "texture", "target", "vertex", "index", "indirect", "uniform", "gptr"};
 // At the submission's commit (fence, Metal queue mq; need: the cross-queue waits it encodes, g_q2_need)
-static void hz_commit(uint64_t fence, int mq, const uint64_t need[2]) {
+static void hz_commit(uint64_t fence, int mq, uint64_t need[2]) {
     if (!hz_on()) return;
     uint64_t frame = atomic_load(&g_cur_frame), done = atomic_load(&g_done); int lg = hz_log(frame);
     for (uint64_t f = done + 1; f < fence; f++) { hz_rec *o = &g_hzr[f % POST_RING]; if (o->fence != f || o->mq == mq || mtl_fence_done(f)) continue;
@@ -16212,6 +16214,7 @@ static void hz_commit(uint64_t fence, int mq, const uint64_t need[2]) {
         for (int i = 0; i < g_nhz; i++) for (int k = 0; k < o->n; k++) { const hz_iv *a = &g_hzv[i], *b = &o->iv[k];
             if (a->hi <= b->lo || b->hi <= a->lo || !(a->w || b->w)) continue;
             if (ordered) { g_hz_ord++; continue; }
+            if (hz_q0w()) { need[o->mq] = f; ordered = 1; g_hz_w++; continue; }   // =q0w: wait for that fence (and with it every earlier one of its queue) on the GPU
             g_hz_un++;
             if (lg) MLOG("[hazard] F%llu fence %llu (mq %d) %s %s %s tex %u [%#llx, %#llx) against in-flight fence %llu (mq %d, F%llu) %s %s %s tex %u [%#llx, %#llx)", (unsigned long long)frame,
                 (unsigned long long)fence, mq, a->w ? "writes" : "reads", hz_kind[a->kind], a->lab ? a->lab : "-", a->tid, (unsigned long long)a->lo, (unsigned long long)a->hi,
@@ -16222,13 +16225,13 @@ static void hz_commit(uint64_t fence, int mq, const uint64_t need[2]) {
     if (g_nhz) memcpy(r->iv, g_hzv, g_nhz * sizeof *g_hzv);
     r->fence = fence; r->frame = frame; r->mq = mq; r->n = g_nhz; r->gw = g_hz_gw; r->gwk = g_hz_gwk; g_nhz = 0; g_hz_gw = 0; g_hz_gwk = NULL;
 }
-void hz_commit_fw(uint64_t fence, int mq, const uint64_t need[2]) { hz_commit(fence, mq, need); }
+void hz_commit_fw(uint64_t fence, int mq, uint64_t need[2]) { hz_commit(fence, mq, need); }
 void mtl_hz_stats(uint64_t s[3]) { s[0] = g_hz_un; s[1] = g_hz_ord; s[2] = g_hz_gwn; }
 void mtl_hz_frame(uint64_t f) {
     if (!hz_on() || f % 300) return;
-    MLOG("[hazard] up to frame %llu, per frame: unordered overlaps with the other queue's in-flight work %.2f, ordered by a cross-queue wait %.2f, global-memory writers in flight together %.2f, pointers found %.2f",
-        (unsigned long long)f, (g_hz_un - g_hz_p_un) / 300.0, (g_hz_ord - g_hz_p_ord) / 300.0, (g_hz_gwn - g_hz_p_gwn) / 300.0, hz_gptr_n / 300.0); hz_gptr_n = 0;
-    g_hz_p_un = g_hz_un; g_hz_p_ord = g_hz_ord; g_hz_p_gwn = g_hz_gwn;
+    MLOG("[hazard] up to frame %llu, per frame: unordered overlaps with the other queue's in-flight work %.2f, ordered by a cross-queue wait %.2f, global-memory writers in flight together %.2f, pointers found %.2f, waits added by q0w %.2f",
+        (unsigned long long)f, (g_hz_un - g_hz_p_un) / 300.0, (g_hz_ord - g_hz_p_ord) / 300.0, (g_hz_gwn - g_hz_p_gwn) / 300.0, hz_gptr_n / 300.0, (g_hz_w - g_hz_p_w) / 300.0); hz_gptr_n = 0;
+    g_hz_p_un = g_hz_un; g_hz_p_ord = g_hz_ord; g_hz_p_gwn = g_hz_gwn; g_hz_p_w = g_hz_w;
 }
 static void dispatch(const p_dispatch *dp) {
     zskip_clear();
