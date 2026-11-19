@@ -116,7 +116,7 @@ int main(void) {
       hdr_fg_comp(win, up, sc, 203, o1); hdr_fg_comp(win, dn, sc, 203, o2); hdr_fg_comp(win, big, sc, 203, o3);
       EXPECT("generated frame: brighter scene, larger code", 1, o1[0] > win[0]); EXPECT("generated frame: darker scene, smaller code", 1, o2[0] < win[0]); EXPECT("generated frame: clamped to 1", 1, o3[0] <= 1.0); }
     // paper white moves the code: the same scene at 400 nits paper white is brighter than at 203
-    { double white[3] = {1, 1, 1}, a[3], b2[3]; hdr_fg_encode(white, 203, a); hdr_fg_encode(white, 400, b2); EXPECT("generated frame: a higher paper white, a larger code", 1, b2[0] > a[0]); NEAR("400 nits", 400, hdr_pq_nits(b2[1]), 0.5); }
+    { double white[3] = {1, 1, 1}, c203[3], c400[3]; hdr_fg_encode(white, 203, c203); hdr_fg_encode(white, 400, c400); EXPECT("generated frame: a higher paper white, a larger code", 1, c400[0] > c203[0]); NEAR("400 nits", 400, hdr_pq_nits(c400[1]), 0.5); }
     printf("== %d checks, %d failed ==\n", cases, failed);
     return failed != 0;
 }
