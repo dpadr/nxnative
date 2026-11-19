@@ -10,6 +10,9 @@
 #include <mach/mach_time.h>
 #include <mach/mach.h>
 #include <dlfcn.h>
+#if TARGET_OS_OSX
+#include <IOKit/IOKitLib.h>   // the GPU's clock table (DM_NVN_GPU_TS_CLOCK)
+#endif
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
@@ -2423,6 +2426,108 @@ static int ts_mode(void) {   // 0 submission, 1 segment (the default), 2 segment
     return v;
 }
 static int seg_ts(void) { return ts_mode() > 0; }
+// DM_NVN_GPU_TS_CLOCK=1 (off by default; a test switch): counter-report times as a GPU at a fixed clock would give them. A Switch GPU's clock does not move with its load, so a game
+// that times its GPU work between two reports reads work. An Apple GPU's governor lowers the clock when the frame leaves it time (a capped frame rate): Ocarina of Time at cap 30 on a
+// 16 GB M2 Air ran 14 % less GPU work at its level 6 in 5.5 % less time (1134 MHz against 1279), so its dynamic resolution saw no gain in a smaller size. With the switch each
+// submission's time on the timeline (sub_place) is scaled by the GPU's mean clock over its active time, as last sampled, over the top clock of its table. Only what the game reads
+// changes: the governor is left alone. The clock comes from IOReport ("GPU Stats" / "GPU Performance States", channel GPUPH) and pmgr's voltage-states9, read without root every
+// 100 ms on a thread of its own, so the factor is up to two samples old. An approximation: work is taken as time x clock, which memory-bound work does not follow exactly. Mac only
+static _Atomic uint32_t g_gclk_k1024 = 1024;   // the clock factor x 1024 (1024 = the top clock, or the switch off)
+static _Atomic uint32_t g_gclk_pz1024, g_gclk_td10;   // the same thread, for the frame generation size controller (DM_FRAMEGEN_SIZE): the share of the last sample the GPU's power controller spent in PWR_ZONE (x 1024), and the hottest PMU die sensor in tenths of a degree C, read once a second through the HID event system (0: not read)
+static _Atomic int g_gclk_ts;   // DM_NVN_GPU_TS_CLOCK asked for the thread (its log lines)
+#if TARGET_OS_OSX
+typedef struct IOReportSubscription *DmIORSub;
+static void *gclk_thread(void *arg) {
+    (void)arg; pthread_setname_np("dm-gpu-clock");
+    double mhz[32]; int nf = 0; io_iterator_t it;
+    // IOKit through dlsym, as IOReport below: the graphics tests link this file without the IOKit framework
+    void *ik = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+    kern_return_t (*matching)(mach_port_t, CFDictionaryRef, io_iterator_t *) = ik ? dlsym(ik, "IOServiceGetMatchingServices") : NULL;
+    CFMutableDictionaryRef (*named)(const char *) = ik ? dlsym(ik, "IOServiceNameMatching") : NULL;
+    io_object_t (*next)(io_iterator_t) = ik ? dlsym(ik, "IOIteratorNext") : NULL;
+    CFTypeRef (*prop)(io_registry_entry_t, CFStringRef, CFAllocatorRef, IOOptionBits) = ik ? dlsym(ik, "IORegistryEntryCreateCFProperty") : NULL;
+    kern_return_t (*release)(io_object_t) = ik ? dlsym(ik, "IOObjectRelease") : NULL;
+    if (matching && named && next && prop && release && matching(0 /* the default main port */, named("pmgr"), &it) == KERN_SUCCESS) {
+        for (io_object_t o; (o = next(it));) {
+            CFDataRef d = prop(o, CFSTR("voltage-states9"), kCFAllocatorDefault, 0);
+            if (d && CFGetTypeID(d) == CFDataGetTypeID()) { const uint32_t *w = (const uint32_t *)CFDataGetBytePtr(d); int k = (int)CFDataGetLength(d) / 8;
+                for (int i = 0; i < k && nf < 32; i++) if (w[2 * i]) mhz[nf++] = w[2 * i] / 1e6; }
+            if (d) CFRelease(d); release(o); if (nf) break;
+        }
+        release(it);
+    }
+    void *h = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY);
+    CFMutableDictionaryRef (*copy)(CFStringRef, CFStringRef, uint64_t, uint64_t, uint64_t) = h ? dlsym(h, "IOReportCopyChannelsInGroup") : NULL;
+    DmIORSub (*subscribe)(void *, CFMutableDictionaryRef, CFMutableDictionaryRef *, uint64_t, CFTypeRef) = h ? dlsym(h, "IOReportCreateSubscription") : NULL;
+    CFDictionaryRef (*samples)(DmIORSub, CFMutableDictionaryRef, CFTypeRef) = h ? dlsym(h, "IOReportCreateSamples") : NULL;
+    CFDictionaryRef (*delta)(CFDictionaryRef, CFDictionaryRef, CFTypeRef) = h ? dlsym(h, "IOReportCreateSamplesDelta") : NULL;
+    CFStringRef (*chname)(CFDictionaryRef) = h ? dlsym(h, "IOReportChannelGetChannelName") : NULL;
+    int (*nstates)(CFDictionaryRef) = h ? dlsym(h, "IOReportStateGetCount") : NULL;
+    int64_t (*resid)(CFDictionaryRef, int) = h ? dlsym(h, "IOReportStateGetResidency") : NULL;
+    CFMutableDictionaryRef ch = copy && subscribe && samples && delta && chname && nstates && resid ? copy(CFSTR("GPU Stats"), CFSTR("GPU Performance States"), 0, 0, 0) : NULL, sub = NULL;
+    void (*merge)(CFMutableDictionaryRef, CFMutableDictionaryRef, CFTypeRef) = h ? dlsym(h, "IOReportMergeChannels") : NULL;
+    CFStringRef (*stname)(CFDictionaryRef, int) = h ? dlsym(h, "IOReportStateGetNameForIndex") : NULL;
+    if (ch && merge && stname) { CFMutableDictionaryRef pc = copy(CFSTR("GPU Stats"), CFSTR("GPU Power Controller States"), 0, 0, 0); if (pc) merge(ch, pc, NULL); }   // PWRCTRL: why the controller holds the clock (PWR_ZONE: the power limit)
+    // The PMU's die temperatures (HID event system, usage page 0xff00 / 5, services named "PMU tdie..."; no root), as the harness's thermlog.py reads them
+    void *(*hcr)(CFAllocatorRef) = ik ? dlsym(ik, "IOHIDEventSystemClientCreate") : NULL; int (*hsm)(void *, CFDictionaryRef) = ik ? dlsym(ik, "IOHIDEventSystemClientSetMatching") : NULL;
+    CFArrayRef (*hcp)(void *) = ik ? dlsym(ik, "IOHIDEventSystemClientCopyServices") : NULL; CFTypeRef (*hsp)(void *, CFStringRef) = ik ? dlsym(ik, "IOHIDServiceClientCopyProperty") : NULL;
+    void *(*hev)(void *, int64_t, int32_t, int64_t) = ik ? dlsym(ik, "IOHIDServiceClientCopyEvent") : NULL; double (*hfv)(void *, int32_t) = ik ? dlsym(ik, "IOHIDEventGetFloatValue") : NULL;
+    void *tsv[32]; int ntsv = 0;
+    if (hcr && hsm && hcp && hsp && hev && hfv) {
+        int up = 0xff00, us = 5; CFNumberRef n1 = CFNumberCreate(NULL, kCFNumberIntType, &up), n2 = CFNumberCreate(NULL, kCFNumberIntType, &us);
+        const void *ks[] = {CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage")}, *vs[] = {n1, n2};
+        CFDictionaryRef md = CFDictionaryCreate(NULL, ks, vs, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        void *hc = hcr(kCFAllocatorDefault); if (hc) { hsm(hc, md); CFArrayRef sv = hcp(hc);
+            for (CFIndex i = 0; sv && i < CFArrayGetCount(sv) && ntsv < 32; i++) { void *v = (void *)CFArrayGetValueAtIndex(sv, i); CFStringRef nm = hsp(v, CFSTR("Product"));
+                if (nm && CFGetTypeID(nm) == CFStringGetTypeID() && CFStringFind(nm, CFSTR("tdie"), 0).location != kCFNotFound) tsv[ntsv++] = v; if (nm) CFRelease(nm); } }   // the client and the services array are kept for the process's life
+        CFRelease(md); CFRelease(n1); CFRelease(n2);
+    }
+    DmIORSub sb = ch ? subscribe(NULL, ch, &sub, 0, NULL) : NULL;
+    if (!nf || !sb) { MLOG("[RED] GPU clock sampler (DM_NVN_GPU_TS_CLOCK, DM_FRAMEGEN_SIZE): no GPU clock to read (%s); counter-report times are left as they are", !nf ? "no frequency table in pmgr voltage-states9" : "no IOReport subscription to GPU Performance States"); return NULL; }
+    double top = mhz[nf - 1];
+    MLOG("GPU clock sampler: top clock %.0f MHz of %d states, sampled every 100 ms%s; %d die temperature sensors (once a second)%s", top, nf, atomic_load(&g_gclk_ts) ? "; counter timestamps are scaled to the top clock (DM_NVN_GPU_TS_CLOCK=1)" : "", ntsv, ntsv ? "" : ": [RED] none found, the size controller runs without a temperature");
+    CFDictionaryRef prev = samples(sb, sub, NULL); double sum = 0, lo = 9e9, hi = 0; int n = 0; unsigned tick = 0;
+    for (;;) {
+        usleep(100000);
+        CFDictionaryRef cur = samples(sb, sub, NULL); if (!cur) continue;
+        CFDictionaryRef dl = prev ? delta(prev, cur, NULL) : NULL; if (prev) CFRelease(prev); prev = cur;
+        CFArrayRef arr = dl ? CFDictionaryGetValue(dl, CFSTR("IOReportChannels")) : NULL;
+        for (CFIndex i = 0; arr && i < CFArrayGetCount(arr); i++) {
+            CFDictionaryRef c = CFArrayGetValueAtIndex(arr, i); CFStringRef nm = chname(c);
+            if (nm && stname && CFStringCompare(nm, CFSTR("PWRCTRL"), 0) == kCFCompareEqualTo) { int ns = nstates(c); double tot = 0, pz = 0;
+                for (int k = 0; k < ns && k < 64; k++) { double r = (double)resid(c, k); tot += r; CFStringRef sn = stname(c, k); if (sn && CFStringCompare(sn, CFSTR("PWR_ZONE"), 0) == kCFCompareEqualTo) pz += r; }
+                atomic_store(&g_gclk_pz1024, tot > 0 ? (uint32_t)(pz / tot * 1024 + 0.5) : 0); continue; }
+            if (!nm || CFStringCompare(nm, CFSTR("GPUPH"), 0) != kCFCompareEqualTo) continue;
+            int ns = nstates(c); double act = 0, w = 0;   // state 0 is OFF; the active states follow in the table's order
+            for (int k = 1; k < ns && k - 1 < nf; k++) { double r = (double)resid(c, k); act += r; w += r * mhz[k - 1]; }
+            if (act > 0) { double m = w / act, f = m / top; if (f > 1) f = 1; if (f < 0.25) f = 0.25;
+                atomic_store(&g_gclk_k1024, (uint32_t)(f * 1024 + 0.5)); sum += m; n++; if (m < lo) lo = m; if (m > hi) hi = m; }
+        }
+        if (dl) CFRelease(dl);
+        if (ntsv && !(tick++ % 10)) { double mx = 0; for (int i = 0; i < ntsv; i++) { void *e = hev(tsv[i], 15, 0, 0); if (!e) continue; double t = hfv(e, 15 << 16); CFRelease(e); if (t > -20 && t < 150 && t > mx) mx = t; }   // event type 15: temperature
+            atomic_store(&g_gclk_td10, mx > 0 ? (uint32_t)(mx * 10 + 0.5) : 0); }
+        if (n >= 100 && !atomic_load(&g_gclk_ts)) { sum = 0; n = 0; lo = 9e9; hi = 0; }
+        if (n >= 100) { MLOG("GPU clock over the last %d samples: mean %.0f MHz, %.0f to %.0f (top %.0f): counter-report times x %.3f on average", n, sum / n, lo, hi, top, sum / n / top); sum = 0; n = 0; lo = 9e9; hi = 0; }
+    }
+    return NULL;
+}
+#endif
+static int gclk_start(void) {   // the sampler thread, once, for whoever asks first; 0: none on this platform or it did not start
+    static _Atomic int st;   // 0 not asked, 1 running, 2 none
+    int e = 0; if (!atomic_compare_exchange_strong(&st, &e, 1)) return e == 1;
+#if TARGET_OS_OSX
+    pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); int bad = pthread_create(&t, &at, gclk_thread, NULL); pthread_attr_destroy(&at);
+    if (bad) { MLOG("[RED] GPU clock sampler: the thread did not start"); atomic_store(&st, 2); return 0; }
+    return 1;
+#else
+    MLOG("[RED] GPU clock sampler: no GPU clock source on this platform"); atomic_store(&st, 2); return 0;
+#endif
+}
+static int ts_clock(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DM_NVN_GPU_TS_CLOCK"); v = e && atoi(e) != 0; if (v) { atomic_store(&g_gclk_ts, 1); v = gclk_start(); } }
+    return v;
+}
 static void seg_clk_put(seg_clk *c) { if (c && atomic_fetch_sub(&c->refs, 1) == 1) free(c); }
 static uint64_t gpu_s_guest_ns(double s) {   // a feedback GPU time (seconds on the mach absolute time base) on the guest clock; 0 when unknown
     uint64_t now = now_ns();
@@ -2457,6 +2562,7 @@ static uint64_t place_back(seg_clk *sc, uint64_t ns, uint64_t c0, uint64_t off) 
     if (sc && (m == 1 || m == 3)) back += seg_idle_before(sc, ns, c0);
     return back < ns ? back : 0;
 }
+static uint64_t g_line_s; static uint32_t g_line_k = 1024;   // DM_NVN_GPU_TS_CLOCK, set by sub_place for the submission whose reports post_run writes (under g_post_mu): its first command buffer's place on the timeline (0: not scaled) and the clock factor x 1024
 static uint64_t rep_ticks(const post_op *o, seg_clk *sc, uint32_t last, uint64_t c0, uint64_t c1, uint64_t off) {   // the time a counter report records (614.4 MHz); c0 / c1: the last segment's GPU start / end on the guest clock; off: sub_place's
     int top = o->type == 0x10; uint64_t ns = 0;
     uint32_t bi = o->seg + !top;
@@ -2472,6 +2578,7 @@ static uint64_t rep_ticks(const post_op *o, seg_clk *sc, uint32_t last, uint64_t
     if (!ns && sc && o->seg < last && o->seg < SEG_CLK_N) ns = atomic_load(&sc->t[o->seg][!top]);
     if (!ns) ns = top ? c0 : c1;
     if (ns) ns -= place_back(sc, ns, c0, off);
+    if (ns && g_line_s && ns > g_line_s && g_line_k < 1024) ns = g_line_s + (ns - g_line_s) * g_line_k / 1024;   // DM_NVN_GPU_TS_CLOCK: from the submission's place, at the top clock
     return ns ? nvn_timestamp_from_ns(ns) : gpu_ticks();
 }
 
@@ -2486,7 +2593,8 @@ static uint64_t g_bp_lib_n, g_bp_lib_ns, g_bp_pso_n, g_bp_pso_ns, g_bp_up_bytes,
 static uint64_t g_up_total_ns;   // Cumulative upload time (same source as the per-frame @upload_ms)
 // ---------- Per-frame GPU time aggregation ----------
 #define GRING 1024
-static struct { _Atomic uint64_t frame, ns, t0, t1; _Atomic int pending; } g_gpu[GRING];   // t0 / t1: the frame's earliest GPUStart / latest GPUEnd (mach absolute time, ns)
+#define GIV 96
+static struct { _Atomic uint64_t frame, ns, t0, t1; _Atomic int pending, ni; uint64_t iv[GIV][2]; } g_gpu[GRING];   // t0 / t1: the frame's earliest GPUStart / latest GPUEnd (mach absolute time, ns)
 static _Atomic uint64_t g_cur_frame;
 // ---------- Same-process alternating measurement (DM_NVN_UB, off by default: without the environment variable the code below only adds one 'is it enabled' check) ----------
 // On a hot real device the system keeps adjusting power / frequency, and segment comparison (segments A and B each run for a minute) cannot resolve differences of <10%; within the same run, toggle by phase in turn and take differences of adjacent phase pairs, so the drift cancels.
@@ -2593,7 +2701,7 @@ void mtl_set_frame(uint64_t f) { atomic_store(&g_cur_frame, f); if (g_ub_n) ub_f
 // Old-queue command buffers go through gpu_tag_f; the Metal 4 main submission backfills in the feedback of mtl_sub_commit (when switching to Metal 4 all the call sites were lost and the GPU column of the timing line became empty)
 static void gpu_tag_begin(uint64_t f) {
     unsigned k = f % GRING;
-    if (atomic_load(&g_gpu[k].frame) != f) { atomic_store(&g_gpu[k].frame, f); atomic_store(&g_gpu[k].ns, 0); atomic_store(&g_gpu[k].pending, 0); atomic_store(&g_gpu[k].t0, UINT64_MAX); atomic_store(&g_gpu[k].t1, 0); }
+    if (atomic_load(&g_gpu[k].frame) != f) { atomic_store(&g_gpu[k].frame, f); atomic_store(&g_gpu[k].ns, 0); atomic_store(&g_gpu[k].pending, 0); atomic_store(&g_gpu[k].t0, UINT64_MAX); atomic_store(&g_gpu[k].t1, 0); atomic_store(&g_gpu[k].ni, 0); }
     atomic_fetch_add(&g_gpu[k].pending, 1);
 }
 static void gpu_tag_done(uint64_t f, double g0, double g1) {
@@ -2605,6 +2713,7 @@ static void gpu_tag_done(uint64_t f, double g0, double g1) {
         uint64_t s0 = (uint64_t)(g0 * 1e9), s1 = (uint64_t)(g1 * 1e9), v;
         for (v = atomic_load(&g_gpu[k].t0); s0 < v && !atomic_compare_exchange_weak(&g_gpu[k].t0, &v, s0);) {}
         for (v = atomic_load(&g_gpu[k].t1); s1 > v && !atomic_compare_exchange_weak(&g_gpu[k].t1, &v, s1);) {}
+        int i = atomic_fetch_add(&g_gpu[k].ni, 1); if (i < GIV) { g_gpu[k].iv[i][0] = s0; g_gpu[k].iv[i][1] = s1; }   // for mtl_gpu_busy_ms
     }
     atomic_fetch_sub(&g_gpu[k].pending, 1);
 }
@@ -2614,6 +2723,19 @@ double mtl_gpu_ms(uint64_t f) {
     unsigned k = f % GRING;
     if (atomic_load(&g_gpu[k].frame) != f || atomic_load(&g_gpu[k].pending)) return -1;
     return atomic_load(&g_gpu[k].ns) / 1e6;
+}
+// The time the GPU ran any of the frame's command buffers: the union of their start-to-end intervals. With one Metal queue the buffers run one after another and this
+// is mtl_gpu_ms. With two (DM_NVN_MTLQ2) or the generator's own (DM_FRAMEGEN_OVERLAP) they run side by side, and the sum counts that time twice: over the start-to-end
+// span in 4 of 10 frames, about 2 ms more than one queue's reading of the same frame (fgq2e, 11-18), which the frame-generation size controller took for a fuller frame
+// and answered with a smaller size. Returns mtl_gpu_ms when the frame had more than GIV buffers
+double mtl_gpu_busy_ms(uint64_t f) {
+    unsigned k = f % GRING;
+    if (atomic_load(&g_gpu[k].frame) != f || atomic_load(&g_gpu[k].pending)) return -1;
+    int n = atomic_load(&g_gpu[k].ni); if (n > GIV) return atomic_load(&g_gpu[k].ns) / 1e6;
+    uint64_t iv[GIV][2]; memcpy(iv, g_gpu[k].iv, sizeof iv[0] * (size_t)n);
+    for (int i = 1; i < n; i++) { uint64_t a = iv[i][0], b = iv[i][1]; int j = i; for (; j > 0 && iv[j - 1][0] > a; j--) { iv[j][0] = iv[j - 1][0]; iv[j][1] = iv[j - 1][1]; } iv[j][0] = a; iv[j][1] = b; }
+    uint64_t sum = 0, e = 0; for (int i = 0; i < n; i++) { uint64_t a = iv[i][0] > e ? iv[i][0] : e; if (iv[i][1] > a) { sum += iv[i][1] - a; e = iv[i][1]; } }
+    return sum / 1e6;
 }
 int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) {
     unsigned k = f % GRING;
@@ -2807,12 +2929,17 @@ static int post_claim(post_rec *r, uint64_t fence) {
 static uint64_t g_line_fence, g_line_end;   // the last submission placed, and the timeline's end (guest ns)
 static uint64_t sub_place(const post_rec *r, uint64_t c0, uint64_t c1) {
     uint64_t fence = atomic_load(&r->fence);
+    g_line_s = 0; g_line_k = 1024;
     if (ts_mode() != 1 || fence <= g_line_fence) return 0;
     uint64_t s = c0, gaps = 0, off = 0;   // its first command buffer's real GPU start, and the gaps between its command buffers
     if (r->sc && r->sc->ncm) { s = atomic_load(&r->sc->t[r->sc->cm[0]][0]); gaps = seg_idle_before(r->sc, c1, c0); }
     uint64_t end = c1 ? c1 : guest_ns();   // its end as its last report reads it unmoved (rep_ticks: with no GPU end, the time of the write)
     if (gaps < end) end -= gaps;
     if (r->t_ready && s && c1 >= s) { uint64_t at = g_line_end > r->t_ready ? g_line_end : r->t_ready; if (at < s) { off = s - at; end -= off; } }
+    if (ts_clock() && s && c1 >= s) {   // its GPU time as at the top clock: its reports and its end move toward its place, so the next submission is placed after less time
+        uint32_t k = atomic_load(&g_gclk_k1024); uint64_t at = s - off;
+        if (k < 1024 && end > at) { g_line_s = at; g_line_k = k; end = at + (end - at) * k / 1024; }
+    }
     if (end > g_line_end) g_line_end = end;
     g_line_fence = fence;
     return off;
@@ -18898,7 +19025,7 @@ static void *present_main(void *arg) {
         if (it.gen && fg_pace(it.t_in, it.period, fg_waiting)) { @autoreleasepool { fg_show = present_gen(&fg_t, it.period * 0.5, it.crop); } }
         else if (!it.gen) fg_pace(it.t_in, it.period, fg_waiting);
         g_fg_pres_adj = fg_show ? -(it.period > 0 ? it.period * 0.5 : 1.0 / 60) : 0;
-        g_fg_real_on_q = fg_show && g_fg_overlap;
+        g_fg_real_on_q = fg_show && fg_item_ov(it.gen);
         @autoreleasepool { submitted = present_now(&it.t, fg_show ? it.period * 0.5 : it.period, it.frame, ticket, it.crop, nil, 0); mtl_tex_unpin(it.t.serial); }
         g_fg_real_on_q = 0;
         g_fg_pres_adj = 0;

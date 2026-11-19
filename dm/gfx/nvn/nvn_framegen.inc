@@ -30,7 +30,7 @@ static _Atomic int g_fg_hooked;   // the hook was reached: an upscale of the gam
 static struct {
     id<MTL4FXFrameInterpolator> fi; NSUInteger iw, ih, ow, oh; MTLPixelFormat cvf; int bad;
     id<MTLTexture> c[3], d[3], mv, gen, gen_up, cv0[3], cv1[FG_WIN], cv, depth_seen[4], win[FG_WIN];   // c, d, cv0: rings of three (this frame, the previous, and the one a late generator job still reads)
-    uint64_t win_serial[FG_WIN], win_ticket[FG_WIN], win_next;
+    uint64_t win_serial[FG_WIN], win_ticket[FG_WIN], win_next; _Atomic int win_ov[FG_WIN];   // win_ov: the slot's picture was drawn by a job on the generator's queue (fg_item_ov)
     id<MTL4CommandAllocator> walloc[FG_WIN]; id<MTL4CommandBuffer> wcb[FG_WIN]; id<MTLBuffer> wpar[FG_WIN];
     id<MTL4ArgumentTable> margs, wargs; id<MTLRenderPipelineState> mv_pso, comp_pso; MTLPixelFormat comp_fmt; id<MTLFunction> vf, f_mv, f_comp;
     int cur, warm, prev_ok, gen_ready; long last_frame, cam_frame; float cam[96];
@@ -64,6 +64,10 @@ static int g_fg_dt, g_fg_cam;   // item 6: DM_FRAMEGEN_DT=1 the measured time be
 #define FG_NEED 30
 static int g_fg_gate_mode, g_fg_need = FG_NEED; static _Atomic int g_fg_closed; static _Atomic uint64_t g_fg_closes, g_fg_closed_frames;
 double nvn_last_gpu_ms(void);   // hle_nvn.c
+// DM_FRAMEGEN_OVERLAP=ab[:k,k/n] (with DM_AB; the user, 11-18: the frame-gen arms in one run at a fixed spot): g_fg_ov_mode is the switch's mode, g_fg_ov_cap whether the
+// generator's queue and its textures exist at all, g_fg_overlap the path of the frame being drawn: it changes only in fg_frame, on the game's thread, once the jobs in
+// flight are done, and the history starts again. The present thread asks the picture it shows (fg_item_ov), not the switch: a picture is presented behind the queue that drew it
+static int g_fg_ov_mode, g_fg_ov_cap;
 static int g_fg_overlap, g_fg_real_on_q;   // g_fg_real_on_q: the present thread, around the real frame's present behind a generated one
 static const char *g_fg_shot_dir; static long g_fg_shot_a = -1, g_fg_shot_b = -1;
 // The scene camera's uniform block, by the main's build ID: which binding it is (stage, slot, bound size) and the float that tells the scene camera's binding from the others
@@ -81,7 +85,7 @@ static int fg_on(void) {
     if ((x = getenv("DM_FRAMEGEN_FLIP"))) g_fg_flip = atoi(x);
     if ((x = getenv("DM_FRAMEGEN_PAUSE"))) g_fg_pause = atoi(x);
     if ((x = getenv("DM_FRAMEGEN_UPTO"))) g_fg_upto = atoi(x);
-    if ((x = getenv("DM_FRAMEGEN_OVERLAP"))) g_fg_overlap = atoi(x) > 0;
+    if ((x = getenv("DM_FRAMEGEN_OVERLAP"))) { g_fg_ov_mode = sw_mode("DM_FRAMEGEN_OVERLAP", 0); g_fg_ov_cap = g_fg_ov_mode != 0; g_fg_overlap = g_fg_ov_mode == 1; }
     if ((x = getenv("DM_FRAMEGEN_DT"))) g_fg_dt = atoi(x) > 0;
     if ((x = getenv("DM_FRAMEGEN_CAM"))) g_fg_cam = atoi(x);
     if ((x = getenv("DM_FRAMEGEN_OWNPREV"))) g_fg_ownprev = atoi(x) > 0;
@@ -95,7 +99,7 @@ static int fg_on(void) {
     if (v && rec_on()) { MLOG("[RED] frame generation (scratch build): not with DM_NVN_ENC_THREAD=1; frames are shown as the game draws them"); v = 0; }
     if (v) MLOG("frame generation (DM_FRAMEGEN=1, scratch build): the scene before the HUD is interpolated from depth and the camera, upscaled a second time, and the HUD is kept from the real frame; "
                 "pause while late %d, view %d, flip %d, stages up to %d, generator %s", g_fg_pause, g_fg_view, g_fg_flip, g_fg_upto,
-                g_fg_overlap ? "on a queue of its own, beside the game's next frame (DM_FRAMEGEN_OVERLAP=1)" : "in the frame's command buffer");
+                g_fg_ov_mode >= 2 ? "on a queue of its own in the DM_AB phases of DM_FRAMEGEN_OVERLAP, in the frame's command buffer in the others" : g_fg_overlap ? "on a queue of its own, beside the game's next frame (DM_FRAMEGEN_OVERLAP=1)" : "in the frame's command buffer");
     if (v) MLOG("frame generation inputs: deltaTime %s; camera matrices %s; motion vectors %s, scale 1 (pixels toward the previous position, as the interpolator wants them); jitter 0 (the statistics give the projection's off-centre terms)",
                 g_fg_dt ? "measured between real frames (DM_FRAMEGEN_DT=1)" : "1/30 s", g_fg_cam ? "given (DM_FRAMEGEN_CAM)" : "not given", g_fg_cam == 2 ? "zero (DM_FRAMEGEN_CAM=2: the interpolator's own camera motion)" : "reprojected from depth and the camera");
     if (v) MLOG("frame generation gate (DM_FRAMEGEN_GATE %s): no generator work after a real frame missed its period; again once the frame's GPU time leaves room for it for %d frames in a row",
@@ -187,7 +191,7 @@ static NSMutableArray *g_fg_old; static pthread_mutex_t g_fg_old_mu = PTHREAD_MU
 static void fg_fx_retire(id obj) {
     if (!obj) return;
     uint64_t n = FG.job_n;
-    if (!(g_fg_overlap && FG.q) || atomic_load(&FG.job_done) >= n) { defer_obj_release(obj); return; }
+    if (!FG.q || atomic_load(&FG.job_done) >= n) { defer_obj_release(obj); return; }
     pthread_mutex_lock(&g_fg_old_mu); if (!g_fg_old) g_fg_old = [NSMutableArray array]; [g_fg_old addObject:@[@(n), obj]]; pthread_mutex_unlock(&g_fg_old_mu);
 }
 static void fg_fx_drain(uint64_t done) {   // the generator queue's feedback: job `done` has left the GPU
@@ -198,7 +202,7 @@ static void fg_fx_drain(uint64_t done) {   // the generator queue's feedback: jo
 // The interpolator and its textures for a scene of iw x ih upscaled to ow x oh (made again when a size changes: dynamic resolution)
 static int fg_setup(NSUInteger iw, NSUInteger ih, NSUInteger ow, NSUInteger oh, MTLPixelFormat cvf, id<MTL4FXSpatialScaler> sc) {
     if (FG.iw == iw && FG.ih == ih && FG.ow == ow && FG.oh == oh && FG.cvf == cvf) return !FG.bad;
-    if (g_fg_overlap && FG.q) { uint64_t t1 = now_ns(); while (atomic_load(&FG.job_done) < FG.job_n && now_ns() - t1 < 500000000ull) usleep(500); }   // a size change: the jobs still read the old textures
+    if (FG.q) { uint64_t t1 = now_ns(); while (atomic_load(&FG.job_done) < FG.job_n && now_ns() - t1 < 500000000ull) usleep(500); }   // a size change: the jobs still read the old textures
     id<MTLTexture> old[] = {FG.c[0], FG.c[1], FG.c[2], FG.d[0], FG.d[1], FG.d[2], FG.mv, FG.gen, FG.gen_up, FG.cv0[0], FG.cv0[1], FG.cv0[2], FG.cv1[0], FG.cv1[1], FG.cv1[2]};
     for (unsigned i = 0; i < sizeof old / sizeof *old; i++) if (old[i]) { res_remove(old[i]); defer_obj_release(old[i]); }
     for (int i = 0; i < 3; i++) FG.c[i] = FG.d[i] = FG.cv0[i] = FG.cv1[i] = nil;
@@ -215,9 +219,9 @@ static int fg_setup(NSUInteger iw, NSUInteger ih, NSUInteger ow, NSUInteger oh, 
     MTLTextureUsage rd = MTLTextureUsageShaderRead;
     int bad = 0;
     for (int i = 0; i < 3; i++) { FG.c[i] = fg_tex(MTLPixelFormatRGBA16Float, iw, ih, fi.colorTextureUsage | rd | MTLTextureUsageRenderTarget, @"framegen colour"); FG.d[i] = fg_tex(MTLPixelFormatDepth32Float, iw, ih, fi.depthTextureUsage | rd, @"framegen depth");
-        FG.cv0[i] = fg_tex(cvf, ow, oh, rd, @"framegen canvas before the HUD"); if (g_fg_overlap) FG.cv1[i] = fg_tex(cvf, ow, oh, rd, @"framegen canvas with the HUD");
-        bad |= !FG.c[i] || !FG.d[i] || !FG.cv0[i] || (g_fg_overlap && !FG.cv1[i]); }
-    if (g_fg_overlap) {   // a queue, an event and a scaler of the generator's own: the game's scaler draws the next frame on the game's queue meanwhile
+        FG.cv0[i] = fg_tex(cvf, ow, oh, rd, @"framegen canvas before the HUD"); if (g_fg_ov_cap) FG.cv1[i] = fg_tex(cvf, ow, oh, rd, @"framegen canvas with the HUD");
+        bad |= !FG.c[i] || !FG.d[i] || !FG.cv0[i] || (g_fg_ov_cap && !FG.cv1[i]); }
+    if (g_fg_ov_cap) {   // a queue, an event and a scaler of the generator's own: the game's scaler draws the next frame on the game's queue meanwhile
         if (!FG.q) {   // a feedback queue of its own: a second descriptor given g_feedback_q released it once too often when it went away (SIGTRAP in dispatch_release at the first set-up)
             static dispatch_queue_t fbq; if (!fbq) fbq = dispatch_queue_create("dm.nvn.framegen-feedback", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
             MTL4CommandQueueDescriptor *qd = [MTL4CommandQueueDescriptor new]; qd.feedbackQueue = fbq; qd.label = @"framegen";
@@ -235,7 +239,7 @@ static int fg_setup(NSUInteger iw, NSUInteger ih, NSUInteger ow, NSUInteger oh, 
     if (bad || !FG.mv || !FG.gen || !FG.gen_up) { MLOG("[RED] frame generation: a texture could not be made; frames are shown as the game draws them"); return 0; }
     FG.fi = fi; FG.bad = 0;
     MLOG("frame generation: MetalFX frame interpolator %lux%lu RGBA16Float, generated scene upscaled to %lux%lu (canvas format %lu), made in %.1f ms; about %.0f MB of textures",
-         (unsigned long)iw, (unsigned long)ih, (unsigned long)ow, (unsigned long)oh, (unsigned long)cvf, (now_ns() - t0) / 1e6, (iw * ih * (8 * 4 + 4 * 3 + 4) + ow * oh * (8 + 4 * (g_fg_overlap ? 6 : 3))) / 1048576.0);
+         (unsigned long)iw, (unsigned long)ih, (unsigned long)ow, (unsigned long)oh, (unsigned long)cvf, (now_ns() - t0) / 1e6, (iw * ih * (8 * 4 + 4 * 3 + 4) + ow * oh * (8 + 4 * (g_fg_ov_cap ? 6 : 3))) / 1048576.0);
     return 1;
 }
 static void fg_barrier(void) {   // as up_mfx_encode: MetalFX opens encoders of its own, which take no barrier
@@ -270,6 +274,11 @@ static void fg_frame(up_mfx_scaler *e, id<MTLTexture> color, int srgb, id<MTLTex
     FG.p_ok = 0;
     // The gate is closed (DM_FRAMEGEN_GATE): nothing is copied or generated for this frame, and the history starts again when it opens
     if (atomic_load(&g_fg_closed) && sw_on(g_fg_gate_mode)) { atomic_fetch_add(&g_fg_closed_frames, 1); if (FG.warm) FG.resets++; FG.warm = 0; FG.prev_ok = 0; FG.gen_ready = 0; FG.last_frame = -2; return; }
+    // DM_FRAMEGEN_OVERLAP=ab: the path changes here, between frames, with no job of the old path in flight (they read the ring textures this frame's copies write)
+    if (g_fg_ov_mode >= 2) { int want = sw_on(g_fg_ov_mode); if (want != g_fg_overlap) {
+            if (FG.q) { uint64_t t1 = now_ns(); while (atomic_load(&FG.job_done) < FG.job_n && now_ns() - t1 < 500000000ull) usleep(500); }
+            g_fg_overlap = want; if (FG.warm) FG.resets++; FG.warm = 0; FG.prev_ok = 0; FG.gen_ready = 0; FG.last_frame = -2;
+            static int n; if (n++ < 8) MLOG("frame generation: the generator runs %s from here (DM_FRAMEGEN_OVERLAP, a DM_AB phase); the history starts again", want ? "on its own queue" : "in the frame's command buffer"); } }
     // Overlap: this frame's copies overwrite the ring slot the job of two frames ago read. Not while that job is unfinished (the generator is more than a frame behind):
     // no copy and no generated frame for this one, and the history starts again
     if (g_fg_overlap && FG.job_n - atomic_load(&FG.job_done) >= 2) { FG.gen_behind++; if (FG.warm) FG.resets++; FG.warm = 0; FG.prev_ok = 0; FG.gen_ready = 0; FG.last_frame = -2; return; }
@@ -413,6 +422,7 @@ static uint64_t fg_job(const tex_t *t, const int crop[4], int *slot) {
     FG.p_ok = 0; int show = FG.gen_ready; FG.gen_ready = 0;
     id<MTLTexture> raw = nil, dst = nil; NSUInteger r[4] = {0}; int k = 0;
     if (show) show = fg_win_prep(t, crop, &raw, r, &k, &dst);
+    if (show) atomic_store(&FG.win_ov[k], 1);
     int j = (int)(FG.job_n % FG_WIN);
     if (!FG.jalloc[j]) {
         NSError *e = nil; MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new]; ad.maxTextureBindCount = 4; ad.maxBufferBindCount = 1;
@@ -478,7 +488,9 @@ static uint64_t fg_job(const tex_t *t, const int crop[4], int *slot) {
     if (g_res_cb) res_use(cb);   // DM_RES_CB (#2715)
     [cb endCommandBuffer];
     MTL4CommitOptions *o = [MTL4CommitOptions new];
+    uint64_t gpu_f = atomic_load(&g_cur_frame); gpu_tag_begin(gpu_f);   // the job's GPU time belongs to its frame's (it was outside it: the size controller read 4 to 5 ms too little with DM_FRAMEGEN_OVERLAP, fgq2e 11-18)
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+        gpu_tag_done(gpu_f, fb.GPUStartTime, fb.GPUEndTime);
         if (fb.error) { MLOG("[RED] frame generation: generator command buffer error: %s", fb.error.description.UTF8String); gpu_lost_check(fb.error, "frame generation"); }
         static double sum; static int cnt; sum += (fb.GPUEndTime - fb.GPUStartTime) * 1e3;   // the feedback queue is serial
         if (++cnt == 300) { MLOG("frame generation: generator jobs on their own queue, GPU start to end mean %.2f ms over 300", sum / cnt); sum = 0; cnt = 0; }
@@ -496,6 +508,8 @@ static uint64_t fg_job(const tex_t *t, const int crop[4], int *slot) {
     *slot = k;
     return FG.win_serial[k];
 }
+// Whether the generated picture with this serial was drawn by a job on the generator's queue (the present thread)
+static int fg_item_ov(uint64_t serial) { for (int k = 0; k < FG_WIN; k++) if (serial && FG.win_serial[k] == serial) return atomic_load(&FG.win_ov[k]); return 0; }
 // The queue the present thread commits the real frame's present to: the generator's, behind the generated frame's picture and present, when one was just shown from it
 static id<MTL4CommandQueue> fg_present_q(CAMetalLayer *layer) {
     if (!g_fg_real_on_q || !FG.q) return nil;
@@ -511,6 +525,7 @@ static uint64_t fg_compose(const tex_t *t, const int crop[4], int *slot) {
     FG.gen_ready = 0;
     id<MTLTexture> raw = nil, dst = nil; NSUInteger r[4]; int k = 0;
     if (!fg_win_prep(t, crop, &raw, r, &k, &dst)) return 0;
+    atomic_store(&FG.win_ov[k], 0);
     if (!FG.walloc[k]) { FG.walloc[k] = [g_dev newCommandAllocator]; FG.wcb[k] = [g_dev newCommandBuffer]; FG.wpar[k] = [g_dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
         if (!FG.walloc[k] || !FG.wcb[k] || !FG.wpar[k]) { MLOG("[RED] frame generation: no command allocator or buffer for the window picture"); FG.walloc[k] = nil; return 0; }
         res_add(FG.wpar[k]); }
@@ -537,9 +552,90 @@ static uint64_t fg_compose(const tex_t *t, const int crop[4], int *slot) {
     return FG.win_serial[k];
 }
 // The present thread: whether this present's generated frame is shown. Not while frames come late or the queue is behind, until three presents in a row came in time
+// DM_FRAMEGEN_SIZE=auto[:<start level>] (T-127, a test switch; Ocarina of Time's level stub, state +0x44): one controller for the render size and the gate while frames
+// are generated. The user's rule: give up resolution before the frame rate, and (11-18) push the GPU: "if it doesnt push the gpu, its not a good test". It holds the
+// largest of the game's own dynamic-resolution levels (the stub answers the host's level: the game's rule does not run, so nothing fights it) at which the real frame
+// plus the generator keep the period, the GPU's work near 90 % of it, and it steps down only for lateness the GPU caused.
+//   work: the frame's GPU busy time (nvn_last_gpu_ms: the union of its command buffers, 8 presents behind), smoothed, as work at the top clock (x the sampler's clock
+//     factor) unless the GPU is power-limited (PWR_ZONE over a quarter of the last second or so), where the clock cannot rise and the measured time counts
+//   a late frame (the game's enqueue interval over 1.25 periods) is judged 10 presents later, when the GPU times of the frames around it have arrived:
+//     GPU-late when the largest of them, as measured, is 97 % of the period or more (the busy time plus the frame's gaps, about 1.6 ms, did not fit); present-late
+//     otherwise: the work was done and a present missed its slot (fg3way, 11-18: the harness's busy probe on every 4th frame made 1,608 such frames of 50 ms at
+//     25 ms of GPU work, the late-pair rule took them for overload at levels 2 to 5, and the size went to the floor). Present-late frames are counted, nothing else
+//   down one level: two GPU-late frames within 30 presents, or the work over 96 % of the period (after 40 frames of it at this level); then 30 presents to settle
+//   the power limit steps nothing: it only picks the measured time as the work (until 11-19 it stepped down two and barred steps up for 1,800 presents. fgctl-val:
+//     on the fanless Air the limit comes on at about 77 C after 3 minutes at level 2 and then stays, 60 to 100 % of samples, holding the die at 70 C; the size went
+//     2, 4, 6, 7 with no late frame, the work 31.6, 29.4 and 27.3 ms, and stayed at the floor at 80 % of the period, since the limit never ended)
+//   up one level: 600 presents with no step and 300 with no GPU-late frame, and the work predicted one level up at 94 % of the period or
+//     under: the work last seen at that level if it was seen within 5,400 presents (and not under today's), else the work x 1.07 (a level is about 6 % of the frame:
+//     29.5 ms at level 4 and about 25.5 at 6 at the Kokiri still spot). So it settles between about 88 and 96 % (92 % until 11-19: the floor's 26.7 ms under the limit
+//     would stop one level up at 86 %). A step up followed by a step down within 900
+//     presents doubles that wait (up to 3,600) and bars that level for 1,800; 1,800 quiet presents halve the wait. Nothing counts while the present's period is
+//     not the target's (the boot and the title run at 60)
+//   temperature steps nothing (until 11-18: down at 75 C and rising, down two at 78 C with a ceiling for steps up, no step up over 72 C; in fg3way the ceiling, 21.7 ms,
+//     lay under the floor's own work and the die sat at 70 to 72 C, so the floor held for 20 minutes at 76 % of the period). What heat does to the frame arrives as
+//     a longer measured time under the power limit and as GPU-late frames
+//   a frame over 3 periods (a hitch, a load) and the 60 presents after it: nothing counts and nothing steps
+//   after a step: 30 presents in which late frames do not count (the interpolator is made again for the new size)
+//   at the smallest size: six GPU-late frames within 60 presents let the gate close by its own rule for the next 60; fewer do not
+//   every 300 presents one line: the level, the work, the late frames of each kind
+// Returns 1: the late frame is answered here, the gate does not close on it; 2: the gate may close; 0: off
+static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int closed, uint64_t *grace) {
+    static int on = -1, lvl, floor_l = 7; extern uint8_t *dm_fps_state;
+    static uint64_t settle, freeze, last_ev, last_up, glates[6], last_glate, close_ok_until, pend[8], seen_at[8], bad_until, r_n[16];
+    static int up_wait = 600, downs, ups, wn, bad_lvl = -1, npend, b_g, b_p, b_n; static double wm, pzs, seen_w[8], r_g[16], b_w, b_raw;
+    if (on < 0) { const char *e = getenv("DM_FRAMEGEN_SIZE"); on = e && !strncmp(e, "auto", 4); if (on) { uint32_t dyn = 0; if (dm_fps_state) memcpy(&dyn, dm_fps_state + 0x40, 4);
+            if (!dm_fps_state || !dyn) { MLOG("[RED] DM_FRAMEGEN_SIZE=auto needs a main with the level stub and DM_DYNAMIC_RESOLUTION=1; the size is left alone"); on = 0; }
+            else { lvl = e[4] == ':' ? atoi(e + 5) : 3; if (lvl < 0) lvl = 0; if (lvl > floor_l) lvl = floor_l; uint32_t pin = (uint32_t)lvl + 1; memcpy(dm_fps_state + 0x44, &pin, 4); gclk_start();
+                MLOG("frame generation size controller (DM_FRAMEGEN_SIZE=auto): the render size follows the frame's room, levels 0 to %d, starting at %d; the gate closes only at level %d; down for GPU-late frames or work over 96 %% of the period, up while the work one level up is predicted at 94 %% or under", floor_l, lvl, floor_l); } } }
+    if (!on) return 0;
+    double k = atomic_load(&g_gclk_k1024) / 1024.0, pz = atomic_load(&g_gclk_pz1024) / 1024.0, td = atomic_load(&g_gclk_td10) / 10.0;
+    pzs += (pz - pzs) * 0.03;
+    int valid = g > 0 && g < 4 * per_ms; double w = pzs > 0.25 ? g : g * k;
+    r_n[n % 16] = n; r_g[n % 16] = valid ? g : 0;
+    if (!closed && valid) { wm = wm > 0 ? wm + (w - wm) * 0.05 : w; wn++; b_w += w; b_raw += g; b_n++; }   // the work rules wait for 40 frames of it after a step: one frame is no measure
+    if (wn >= 40 && lvl >= 0 && lvl < 8) { seen_w[lvl] = wm; seen_at[lvl] = n; }
+    if (!(n % 300)) {
+        if (!(n % 1800) && n - last_ev >= 1800 && up_wait > 600) up_wait /= 2;
+        MLOG("frame generation size: block to present %llu: level %d, work %.1f ms = %.0f %% of %.1f (measured %.1f ms, clock x %.2f), late frames GPU %d / present %d, power-limited share %.2f, die %.1f C, wait before a step up %d presents, %d steps down and %d up%s",
+             (unsigned long long)n, lvl, b_n ? b_w / b_n : 0, b_n ? 100 * b_w / b_n / per_ms : 0, per_ms, b_n ? b_raw / b_n : 0, k, b_g, b_p, pzs, td, up_wait, downs, ups, closed ? "; gate closed" : "");
+        b_g = b_p = b_n = 0; b_w = b_raw = 0; }
+    // Not at the target's period (the title and the boot present at 60 a second: run A stepped straight to the floor there, "work 19 ms of a 16.7 ms period"): nothing counts
+    { float tf = 0; memcpy(&tf, dm_fps_state, sizeof tf); if (tf > 0 && per_ms < 0.9 * 1000.0 / tf) { freeze = n + 60; npend = 0; return 1; } }
+    if (dt > 3 * per_ms / 1e3) { freeze = n + 60; npend = 0; return 1; }
+    if (n < freeze) return 1;
+    if (late && npend < 8) pend[npend++] = n;
+    // The late frames whose GPU times have arrived: which kind each was
+    int second = 0;
+    while (npend && n >= pend[0] + 10) { uint64_t p = pend[0]; double mx = 0; for (int i = 0; i < 16; i++) if (r_n[i] > p && r_n[i] <= p + 10 && r_g[i] > mx) mx = r_g[i];
+        for (int i = 1; i < npend; i++) pend[i - 1] = pend[i]; npend--;
+        if (mx >= 0.97 * per_ms) { b_g++; for (int i = 0; i < 5; i++) glates[i] = glates[i + 1]; glates[5] = n; if (last_glate && n - last_glate <= 30) second = 1; last_glate = n;
+            if (lvl >= floor_l && glates[0] && n - glates[0] <= 60) close_ok_until = n + 60; }
+        else b_p++; }
+    if (closed) return lvl >= floor_l ? 2 : 1;
+    int step = 0; const char *why = "";
+    if (n >= settle) {
+        if (second) { step = 1; why = "two GPU-late frames within 30 presents"; }
+        else if (wn >= 40 && wm > 0.96 * per_ms) { step = 1; why = "the frame's work is over 96 % of the period"; }
+    }
+    double pred = lvl > 0 && seen_at[lvl - 1] && n - seen_at[lvl - 1] <= 5400 && seen_w[lvl - 1] > wm ? seen_w[lvl - 1] : wm * 1.07;
+    if (step && lvl < floor_l) {
+        // A step up that did not hold: the wait doubles, up to 3,600 presents, and the level it failed at is not tried again for 1,800 (a minute). Counted once for a
+        // step up (last_up is cleared). (7,200 and 5,400 until 11-18: with the 96 % line a failed step is seen within seconds, and the floor must not hold for minutes)
+        if (last_up && n - last_up <= 900) { if (up_wait < 3600) up_wait *= 2; bad_lvl = lvl; bad_until = n + 1800; last_up = 0; }
+        lvl = MIN(lvl + step, floor_l); downs++; wm = 0; wn = 0;
+    } else if (step) step = 0;
+    else if (lvl > 0 && !(lvl - 1 == bad_lvl && n < bad_until) && n >= settle && n - last_ev >= (uint64_t)up_wait && (!last_glate || n - last_glate >= 300) && wn >= 40 && wm > 0.3 * per_ms && pred <= 0.94 * per_ms) {
+        lvl--; ups++; step = -1; why = "room for a larger size"; last_up = n; wm = 0; wn = 0; }
+    if (step) { uint32_t pin = (uint32_t)lvl + 1; memcpy(dm_fps_state + 0x44, &pin, 4); settle = n + 30; *grace = n + 30; last_ev = n; npend = 0; int c = downs + ups;
+        if (c <= 60 || !(c & (c - 1))) MLOG("frame generation size: level %d (%s; work %.1f ms of a %.1f ms period, predicted one level up %.1f, clock x %.2f, power-limited share %.2f, die %.1f C; step %d)", lvl, why, w, per_ms, pred, k, pzs, td, c);
+        return 1; }
+    if (late && lvl >= floor_l) return n < close_ok_until ? 2 : 1;
+    return late ? 1 : 0;
+}
 static int fg_pace(double t_in, double period, int waiting) {
     static double prev; static int steady;
-    double per = period > 0 ? period : 1.0 / 30; int late = prev > 0 && t_in - prev > per * 1.25; prev = t_in;
+    double per = period > 0 ? period : 1.0 / 30, fg_dt = prev > 0 ? t_in - prev : 0; int late = prev > 0 && t_in - prev > per * 1.25; prev = t_in;
     // The hook is the game's upscale drawn by MetalFX. Without one nothing is generated, and that was silent (seedds/nxnative#2279, devMlGUE: 0 generated on main,
     // where Ocarina of Time's agl_ndsr_vr upscaler was not recognised): say so every 3,600 presents while it lasts. Not after 600: the boot and the
     // file menu draw no upscale, and every good run had this red line (fgpin, 11-16: 600 presents at the boot's 60 a second are 10 s, the hook came after it)
@@ -549,7 +645,7 @@ static int fg_pace(double t_in, double period, int waiting) {
              (unsigned long long)n, (unsigned long long)g_up_mfx_kept); }
     if (g_fg_upto < 9) return 0;
     if (g_fg_gate_mode) {   // see DM_FRAMEGEN_GATE
-        static uint64_t n, closes_at[3], hold_until, win_n, win_closed, last_close, opened_at, made_open, grace_until, last_late; static int room, graces, had_win; static double on_ms, off_ms, penalty; int drop = late || waiting > 2; n++;
+        static uint64_t n, closes_at[3], hold_until, win_n, win_closed, last_close, opened_at, made_open, grace_until, last_late; static int room, graces, had_win, open_grace; static double on_ms, off_ms, penalty; int drop = late || waiting > 2; n++;
         double per_ms = per * 1e3, g = nvn_last_gpu_ms(); int closed = atomic_load(&g_fg_closed);
         if (!sw_on(g_fg_gate_mode)) { if (closed) atomic_store(&g_fg_closed, 0); room = 0; }   // an ab phase with the gate off
         else {
@@ -562,7 +658,15 @@ static int fg_pace(double t_in, double period, int waiting) {
             // the 30 presents after the first of them is made is let through: three times at most, so a place that cannot hold it still closes. (Counted from the
             // opening it ran out before the first generated frame, which waits for its history: fgpin3, 11-16)
             { int w = FG.win[0] != nil; if (w && !had_win && graces < 3) { graces++; grace_until = n + 30; } had_win = w; }
+            // The same at every later opening (rslong, 11-17, cut9q at render scale 0.83, a 25 min loop): the first generated frames after an opening put two real frames at
+            // 50 ms, six frames apart (f5405 / f5411, f12603 / f12609, f13245 / f13251: the history starts again, and the GPU's clock is still where the lighter frame left
+            // it), and "two late within 30 presents" closed the gate on them. With the three graces above spent at the boot, each opening closed inside 300 frames, the second
+            // try with the penalty closed at once, and the run sat in the 1,800-present hold: 0 to 4 % generated for its first 8 minutes, at a place that then held 48 to 50 %
+            // for 4.5 minutes once one opening got through. So the 30 presents after an opening's first generated frame are let through too, unless the opening before it was
+            // judged wrong (a penalty stands): a place that cannot hold it gets one such window, then the penalty, and closes as before
+            if (!closed && open_grace && FG.made > made_open) { open_grace = 0; if (penalty <= 0) grace_until = n + 30; }
             if (!closed && drop && n < grace_until) drop = 0;
+            { int sz = fg_size(n, late && n >= grace_until, fg_dt, per_ms, g, closed, &grace_until); if (sz == 1 && !closed) drop = 0; }   // DM_FRAMEGEN_SIZE: a late frame is answered with the size first
             // One late frame alone does not close it: the route has late frames of its own, the same 9 over 1.25 periods in 3,400 at 960x540 with the generator idle, with the
             // gate off and with it on, and closing at each cost 190 frames a time (28 % generated against 44 % with the gate off; fgpin4, 11-16). The overload the gate is
             // for is late frame after late frame: it closes at the second within 30 presents (fg_pace's pause below still drops the generated frame beside each)
@@ -583,15 +687,26 @@ static int fg_pace(double t_in, double period, int waiting) {
                 room = !drop && n - last_close > 12 && off_ms > 0 && off_ms + cost <= 0.95 * per_ms ? room + 1 : 0;
                 // The penalty and the longer wait wear off while closed too (they did so only while open: one wrong opening closed the gate for the rest of a run)
                 if (!((n - last_close) % 600) && (g_fg_need > FG_NEED || penalty > 0)) { if (g_fg_need > FG_NEED) g_fg_need /= 2; penalty *= 0.5; if (penalty < 1) penalty = 0; }
-                if (room >= g_fg_need && n >= hold_until) { atomic_store(&g_fg_closed, 0); closed = 0; room = 0; opened_at = n; made_open = FG.made;
+                if (room >= g_fg_need && n >= hold_until) { atomic_store(&g_fg_closed, 0); closed = 0; room = 0; opened_at = n; made_open = FG.made; open_grace = 1;
                     uint64_t c = atomic_load(&g_fg_closes); if (c <= 20 || !(c & (c - 1))) MLOG("frame generation gate: %d frames with room (GPU %.1f ms smoothed + generator about %.1f ms %s in a period of %.1f ms), frames are generated again", g_fg_need, off_ms, cost, measured ? "measured" : "assumed", per_ms); }
             } else if (n - last_close >= 1800 && (g_fg_need > FG_NEED || penalty > 0)) { if (g_fg_need > FG_NEED) g_fg_need /= 2; penalty *= 0.5; if (penalty < 1) penalty = 0; last_close = n; }
             if (n >= hold_until) { win_n++; win_closed += closed; }   // not during a hold: it is closed by the hold, and counting that renewed the hold for the rest of the run
-            if (win_n >= 1800) { if (win_closed * 5 > win_n * 4) { hold_until = n + 1800;
+            // A hold also forgets the GPU time measured with the generator (on_ms), so the cost goes back to the assumed 5 ms: it is updated only while open, and a value
+            // taken while the GPU was power-limited (rslong: 29 to 32 ms at 1,200 MHz from minute 13) kept "GPU + cost" over the room test for the rest of the run, ten
+            // minutes after the limit had gone (closed for 1,800 of 1,800 presents, five holds in a row). After each hold the gate tries once on the assumed cost
+            if (win_n >= 1800) { if (win_closed * 5 > win_n * 4) { hold_until = n + 1800; on_ms = 0;
                     MLOG("frame generation gate: closed for %llu of the last %llu presents: frame generation cannot be held here (GPU %.1f ms without it, generator about %.1f ms, period %.1f ms); it stays off for the next 1800",
                          (unsigned long long)win_closed, (unsigned long long)win_n, off_ms > 0 ? off_ms : g, cost, per_ms); }
                 win_n = win_closed = 0; }
         }
+        // DM_FRAMEGEN_DR=follow (test, Ocarina of Time's level stub, state +0x2a0): the dynamic resolution's budget follows the gate. The game's load counts the generator's
+        // work only while it runs (level 3: about 170 units with it, 147 without), so one fixed factor is wrong in one of the two states: while the gate is closed the factor
+        // leaves the generator's cost out of the period, so the size comes down until there is room to open; while it is open the generator is already in the load and the
+        // factor is the 0.95 the gate's own room test uses. Either way the level aimed at is the one where the real frame plus the generator fit
+        { static int follow = -1; extern uint8_t *dm_fps_state; if (follow < 0) { const char *e = getenv("DM_FRAMEGEN_DR"); follow = e && !strcmp(e, "follow"); }
+          if (follow && dm_fps_state && per_ms > 0) { static double gc = 5.0; if (on_ms > 0 && off_ms > 0) gc = MIN(MAX(on_ms - off_ms, 4.0), 8.0);
+              float bf = closed ? (float)((0.95 * per_ms - gc) / per_ms) : 0.95f, was; memcpy(&was, dm_fps_state + 0x2a0, sizeof was);
+              if (was != bf) { memcpy(dm_fps_state + 0x2a0, &bf, sizeof bf); static int nl; if (nl++ < 12) MLOG("frame generation: dynamic resolution's threshold x %.3f while the gate is %s (DM_FRAMEGEN_DR=follow)", bf, closed ? "closed" : "open"); } } }
         if (closed && sw_on(g_fg_gate_mode)) { steady = 0; return 0; }   // nothing was generated for this present; after it opens, fg_pace settles for three presents below
     }
     if (!g_fg_pause) return 1;
@@ -631,7 +746,7 @@ static int present_gen(const tex_t *t, double hold, const int crop[4]) {
     if (!src || atomic_load(&g_gpu_lost)) return 0;
     CAMetalLayer *layer = (__bridge CAMetalLayer *)front_metal_layer();
     if (!layer) return 0;
-    g_fg_real_on_q = 1; id<MTL4CommandQueue> pq = g_fg_overlap ? fg_present_q(layer) : nil; g_fg_real_on_q = 0;   // overlap: behind the job that draws the picture, on its queue
+    g_fg_real_on_q = 1; id<MTL4CommandQueue> pq = fg_item_ov(t->serial) ? fg_present_q(layer) : nil; g_fg_real_on_q = 0;   // overlap: behind the job that draws the picture, on its queue
     if (!pq) { pq = g_q4; if (g_present_layer_resident != layer) { [g_q4 addResidencySet:layer.residencySet]; g_present_layer_resident = layer; } }
     present_pipeline(layer.pixelFormat);
     uint64_t seq = ++g_fg_pseq; int i = (int)(seq & 1);
@@ -672,7 +787,7 @@ static int present_gen(const tex_t *t, double hold, const int crop[4]) {
 static void fg_shots(uint64_t frame, const tex_t *gen, const tex_t *real, const int crop[4]) {
     if (!g_fg_shot_dir || (long)frame < g_fg_shot_a || (long)frame > g_fg_shot_b) return;
     char path[1024]; mtl_finish_gpu();
-    if (g_fg_overlap && FG.q) { uint64_t t1 = now_ns(), n = FG.job_n; while (atomic_load(&FG.job_done) < n && now_ns() - t1 < 2000000000ull) usleep(500); }   // the generator's queue too: the picture is drawn there
+    if (FG.q) { uint64_t t1 = now_ns(), n = FG.job_n; while (atomic_load(&FG.job_done) < n && now_ns() - t1 < 2000000000ull) usleep(500); }   // the generator's queue too: the picture is drawn there
     id<MTLTexture> g = gen ? tex_mtl(gen) : nil, r = tex_mtl(real);
     if (g) { snprintf(path, sizeof path, "%s/F%llu_generated.png", g_fg_shot_dir, (unsigned long long)frame); shot(g, path, 1, crop); }
     if (r) { snprintf(path, sizeof path, "%s/F%llu_real.png", g_fg_shot_dir, (unsigned long long)frame); shot(r, path, 1, crop); }

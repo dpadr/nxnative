@@ -321,7 +321,7 @@ void dm_fps_state_apply(void) {
     const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET;
     if (t != 0 && t != 30 && t != 60) { LOG("[RED] DM_FPS_TARGET=%s: must be 0, 30 or 60; using the game's own frame step", e); t = 0; }
     float f = (float)t; memcpy(dm_fps_state, &f, sizeof f);
-    // Render scale of the 3D views (the stubs at Tears of the Kingdom's main+0xd5cc0, Breath of the Wild's main+0x1266880, Hades II's render size): 1.0 keeps the game's own size
+    // Render scale of the 3D views (the stubs at Tears of the Kingdom's main+0xd5cc0, Breath of the Wild's main+0x1266880, Hades II's render size, Ocarina of Time's view-size update): 1.0 keeps the game's own size
     // and dynamic resolution; another factor fixes the size at that fraction (DM_RENDER_SCALE, 0.5 to the stub's largest scale: 1.0, or above for a stub that also raises it,
     // Hades II's 3.0). Independent of the frame step: written at target 0 too
     const char *rs = getenv("DM_RENDER_SCALE"); float sc = 1.0f, hi = g_render_scale_max;
@@ -332,6 +332,25 @@ void dm_fps_state_apply(void) {
     const char *dr = getenv("DM_DYNAMIC_RESOLUTION"); uint32_t dyn = dr && !strcmp(dr, "1");
     if (dr && strcmp(dr, "0") && strcmp(dr, "1")) LOG("[RED] DM_DYNAMIC_RESOLUTION=%s: must be 0 or 1; keeping full resolution", dr);
     memcpy(dm_fps_state + 0x40, &dyn, sizeof dyn);
+    // Dynamic resolution's budget under frame generation (Ocarina of Time's level stub, state +0x2a0: a float that multiplies its threshold, 0 = none). With DM_FRAMEGEN 1,
+    // DM_DYNAMIC_RESOLUTION 1 and a frame rate target, DM_FRAMEGEN_DR=1 leaves the generator its share of the period: (0.95 x period - 5 ms) / period, 0.80 at 30 fps (5 ms: the
+    // gate's default cost of a generated frame, nvn_framegen.inc); a value from 0.5 to under 1.0 is the factor itself, for trials. Fixed for the run: it does not follow the gate,
+    // or the size would climb while the gate is closed and leave it no room to reopen
+    const char *fd = getenv("DM_FRAMEGEN_DR"), *fg = getenv("DM_FRAMEGEN"); float bf = 0;
+    if (fd && strcmp(fd, "0")) {
+        char *end; float v = strtof(fd, &end);
+        if (!strcmp(fd, "follow")) { v = 1; end = (char *)fd + strlen(fd); }   // the default factor to start with; the host then moves it with the gate (nvn_framegen.inc)
+        if (end == fd || *end || !(v >= 0.5f && v <= 1.0f)) LOG("[RED] DM_FRAMEGEN_DR=%s: must be 0, 1 or a factor from 0.5 to 1.0; dynamic resolution keeps its own budget", fd);
+        else if (!dyn || !t || !fg || atoi(fg) <= 0) LOG("%s: DM_FRAMEGEN_DR=%s has no effect without DM_FRAMEGEN=1, DM_DYNAMIC_RESOLUTION=1 and a frame rate target", g_fps_mod, fd);
+        else { float period = 1000.0f / (float)t; bf = v < 1.0f ? v : (0.95f * period - 5.0f) / period;
+               LOG("%s: dynamic resolution's threshold x %.3f under frame generation (DM_FRAMEGEN_DR=%s: %.1f of the period's %.1f ms for the scene)", g_fps_mod, bf, fd, bf * period, period); }
+    }
+    if (bf > 0) memcpy(dm_fps_state + 0x2a0, &bf, sizeof bf);   // the page starts zeroed; a build without the stub's read is never written past what it uses
+    // Test switch DM_DR_LEVEL=<0..15>: with dynamic resolution on, the level function's stub returns this level (clamped to the game's level count) and its rules do not run
+    // (Ocarina of Time's patches.py drs_controller, state +0x44 = level + 1; 0 = unset). For measuring GPU time against render size; builds without that stub ignore it
+    { const char *dl = getenv("DM_DR_LEVEL"); uint32_t pin = 0;
+      if (dl && *dl) { char *end; long v = strtol(dl, &end, 10); if (*end || v < 0 || v > 15) LOG("[RED] DM_DR_LEVEL=%s: must be 0 to 15; not pinned", dl); else { pin = (uint32_t)v + 1; LOG("%s: dynamic resolution level pinned at %ld (DM_DR_LEVEL, a test switch)%s", g_fps_mod, v, dyn ? "" : "; it needs DM_DYNAMIC_RESOLUTION=1"); } }
+      memcpy(dm_fps_state + 0x44, &pin, sizeof pin); }
     // Screen shape: DM_SCREEN_ASPECT, the screen's width / height between 1.3 and 1.77, makes the builds with screen-shape stubs
     // (Breath of the Wild 1.9.0's patches.py) render that shape: the output keeps its width (1920) and takes the height that gives the ratio, a multiple of 48 so the
     // 2/3-size layout space (1280 wide) stays whole: 1.43 → 1920x1344 and 1280x896. State +0x48 u32 output height, +0x4c u32 layout height, +0x50 its float; 0 = 16:9

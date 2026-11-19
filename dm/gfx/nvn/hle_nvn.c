@@ -2279,6 +2279,11 @@ static void power_line(uint64_t frame) {
     else { char yt[192], rs[400], tc[400]; dm_yield_top(yt, sizeof yt); mtl_res_stats(rs, sizeof rs); dm_thread_cpu(tc, sizeof tc, 1); }   // the first call only takes the baselines
     pt = t; pe = e; pcpu = cpu; pp = p; piw = iw; ppw = idw; pg = g; pf = frame; mtl_bw(&pld, &pst, &pfu); pudc = mtl_udc_saved_bytes();
 }
+// Test readout (Saffron, T-103): the load Ocarina of Time's dynamic-resolution update measured each frame (the level stub copies it to state +0x2a4), so its spread shows
+// at any level, pinned or not, with dynamic resolution on or off
+static float g_drl[4096]; static unsigned g_drl_n;
+static void drl_note(void) { float l; if (!dm_fps_state) return; memcpy(&l, dm_fps_state + 0x2a4, sizeof l); if (l > 0 && g_drl_n < 4096) g_drl[g_drl_n++] = l; }
+static int fcmp_(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
 static void tsummary(uint64_t frame) {
     char line[1024]; size_t o = 0;
     for (int k = 0; k < 6; k++) {
@@ -2287,6 +2292,17 @@ static void tsummary(uint64_t frame) {
         o += snprintf(line + o, sizeof line - o, " %s p50 %.2f / p95 %.2f / max %.2f ms (%u frames);", g_tname[k], v[n / 2], v[(n * 95) / 100 < n ? (n * 95) / 100 : n - 1], v[n - 1], n);
     }
     LOG("[nvn] timing up to frame %llu:%s", frame, line);
+    if (dm_fps_state && __atomic_load_n((uint32_t *)(dm_fps_state + 0x40), __ATOMIC_RELAXED) && __atomic_load_n((uint32_t *)(dm_fps_state + 0x200), __ATOMIC_RELAXED)) {
+        // the dynamic-resolution stub's memory (Ocarina of Time's patches.py drs_controller: +0x200 calls, +0x204 level, +0x210 the load measured at each level, +0x250 the call)
+        char dl[256] = ""; size_t q = 0; float ld[16]; uint32_t at[16]; memcpy(ld, dm_fps_state + 0x210, sizeof ld); memcpy(at, dm_fps_state + 0x250, sizeof at);
+        uint32_t calls = *(volatile uint32_t *)(dm_fps_state + 0x200);
+        for (int i = 0; i < 16 && q < sizeof dl; i++) if (at[i]) q += (size_t)snprintf(dl + q, sizeof dl - q, " %d: %.0f (%u calls ago)", i, ld[i], calls - at[i]);
+        float bf; memcpy(&bf, dm_fps_state + 0x2a0, sizeof bf); char bl[48] = ""; if (bf > 0) snprintf(bl, sizeof bl, " (threshold x %.3f, DM_FRAMEGEN_DR)", bf);
+        LOG("[nvn] dynamic resolution up to frame %llu: level %u%s; last load by level%s", frame, *(volatile uint32_t *)(dm_fps_state + 0x204), bl, dl[0] ? dl : " none yet");
+    }
+    if (g_drl_n) { unsigned n = g_drl_n; double sum = 0; for (unsigned i = 0; i < n; i++) sum += g_drl[i]; qsort(g_drl, n, sizeof *g_drl, fcmp_);
+        LOG("[nvn] dynamic resolution load up to frame %llu: level %u, mean %.1f, p10 %.1f, p50 %.1f, p90 %.1f, max %.1f over %u frames (the game's units)", frame,
+            *(volatile uint32_t *)(dm_fps_state + 0x204), sum / n, g_drl[n / 10], g_drl[n / 2], g_drl[(n * 9) / 10], g_drl[n - 1], n); g_drl_n = 0; }
     { void mtl_pso_line(char *, size_t); char pl[1024]; mtl_pso_line(pl, sizeof pl); LOG("[nvn] pipelines up to frame %llu: %s", frame, pl); }
     double tgt = 1000.0 / mtl_fps_target();   // milliseconds one frame should take: 16.7 at 60 fps, 33.3 when the game itself asks for 30 (the over-time / dropped-frame counts below use it)
     { unsigned n = g_tn[0] < TWIN ? g_tn[0] : TWIN, over = 0; double v[TWIN];   // frame interval gets its own line (M1 baseline): number of frames longer than one frame period in this window and p99
@@ -2920,7 +2936,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         trow(f, "@sub_wall_ms", atomic_exchange(&g_sub_wall_ns, 0) / 1e6); trow(f, "@sub_cpu_ms", atomic_exchange(&g_sub_cpu_ns, 0) / 1e6); trow(f, "@sub_instr", (double)atomic_exchange(&g_sub_instr, 0));
     } else atomic_store(&g_nvn_ns, 0);
     g_acq_wait_ns = g_pq_wait_ns = 0;
-    if (f >= 8) { double g = mtl_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; atomic_store(&g_last_gpu_us, (uint64_t)(g * 1e3)); }   // GPU time is taken 8 frames late (already completed)
+    if (f >= 8) { double g = mtl_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; double gb = mtl_gpu_busy_ms(f - 8); if (gb < 0) gb = g; trow(f - 8, "@gpu_busy_ms", gb); atomic_store(&g_last_gpu_us, (uint64_t)(gb * 1e3)); }   // GPU time is taken 8 frames late (already completed)
         { lf_rec *r = &g_lf[(f - 8) % LFN]; if (g >= 0 && r->f == f - 8) mtl_ab_gpu(f - 8, g, r->fr); }   // DM_AB phases
         { lf_rec *r = &g_lf[(f - 8) % LFN];   // long-frame log (on by default, DM_LONGFRAME=0 turns it off): a line is printed only when the whole frame > 20 ms or GPU > 16.7 ms, and it is clearly above recent conditions
           static int on = -1; if (on < 0) { const char *e = getenv("DM_LONGFRAME"); on = !(e && !strcmp(e, "0")); }
@@ -2936,6 +2952,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     prev_in = t0; prev_pass = ps; prev_draw = dr;
     dump_frame();
     { void dm_vi_frame_queued(uint64_t); dm_vi_frame_queued(g_frame); }   // the layer's frame history (hle_vi.c), numbered as GetLatestFrameNumber
+    drl_note();
     if (g_frame % TWIN == 0) tsummary(g_frame);
     // GPU replay carries the submitted frame, even when a later CPU frame is already queued.
     // Real-device semantics: present only enqueues and returns immediately; this frame's display time is scheduled by the pacer, and the texture can be acquired again only at "display time + one period" (blocking in AcquireTexture)
