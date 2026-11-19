@@ -478,7 +478,9 @@ static uint64_t fg_job(const tex_t *t, const int crop[4], int *slot) {
     if (g_res_cb) res_use(cb);   // DM_RES_CB (#2715)
     [cb endCommandBuffer];
     MTL4CommitOptions *o = [MTL4CommitOptions new];
+    uint64_t gpu_f = atomic_load(&g_cur_frame); gpu_tag_begin(gpu_f);   // the job's GPU time belongs to its frame's (it was outside it: the size controller read 4 to 5 ms too little with DM_FRAMEGEN_OVERLAP, fgq2e 11-18)
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+        gpu_tag_done(gpu_f, fb.GPUStartTime, fb.GPUEndTime);
         if (fb.error) { MLOG("[RED] frame generation: generator command buffer error: %s", fb.error.description.UTF8String); gpu_lost_check(fb.error, "frame generation"); }
         static double sum; static int cnt; sum += (fb.GPUEndTime - fb.GPUStartTime) * 1e3;   // the feedback queue is serial
         if (++cnt == 300) { MLOG("frame generation: generator jobs on their own queue, GPU start to end mean %.2f ms over 300", sum / cnt); sum = 0; cnt = 0; }

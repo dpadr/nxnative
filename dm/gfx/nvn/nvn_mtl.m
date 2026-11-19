@@ -2542,7 +2542,8 @@ static uint64_t g_bp_lib_n, g_bp_lib_ns, g_bp_pso_n, g_bp_pso_ns, g_bp_up_bytes,
 static uint64_t g_up_total_ns;   // Cumulative upload time (same source as the per-frame @upload_ms)
 // ---------- Per-frame GPU time aggregation ----------
 #define GRING 1024
-static struct { _Atomic uint64_t frame, ns, t0, t1; _Atomic int pending; } g_gpu[GRING];   // t0 / t1: the frame's earliest GPUStart / latest GPUEnd (mach absolute time, ns)
+#define GIV 96
+static struct { _Atomic uint64_t frame, ns, t0, t1; _Atomic int pending, ni; uint64_t iv[GIV][2]; } g_gpu[GRING];   // t0 / t1: the frame's earliest GPUStart / latest GPUEnd (mach absolute time, ns)
 static _Atomic uint64_t g_cur_frame;
 // ---------- Same-process alternating measurement (DM_NVN_UB, off by default: without the environment variable the code below only adds one 'is it enabled' check) ----------
 // On a hot real device the system keeps adjusting power / frequency, and segment comparison (segments A and B each run for a minute) cannot resolve differences of <10%; within the same run, toggle by phase in turn and take differences of adjacent phase pairs, so the drift cancels.
@@ -2649,7 +2650,7 @@ void mtl_set_frame(uint64_t f) { atomic_store(&g_cur_frame, f); if (g_ub_n) ub_f
 // Old-queue command buffers go through gpu_tag_f; the Metal 4 main submission backfills in the feedback of mtl_sub_commit (when switching to Metal 4 all the call sites were lost and the GPU column of the timing line became empty)
 static void gpu_tag_begin(uint64_t f) {
     unsigned k = f % GRING;
-    if (atomic_load(&g_gpu[k].frame) != f) { atomic_store(&g_gpu[k].frame, f); atomic_store(&g_gpu[k].ns, 0); atomic_store(&g_gpu[k].pending, 0); atomic_store(&g_gpu[k].t0, UINT64_MAX); atomic_store(&g_gpu[k].t1, 0); }
+    if (atomic_load(&g_gpu[k].frame) != f) { atomic_store(&g_gpu[k].frame, f); atomic_store(&g_gpu[k].ns, 0); atomic_store(&g_gpu[k].pending, 0); atomic_store(&g_gpu[k].t0, UINT64_MAX); atomic_store(&g_gpu[k].t1, 0); atomic_store(&g_gpu[k].ni, 0); }
     atomic_fetch_add(&g_gpu[k].pending, 1);
 }
 static void gpu_tag_done(uint64_t f, double g0, double g1) {
@@ -2661,6 +2662,7 @@ static void gpu_tag_done(uint64_t f, double g0, double g1) {
         uint64_t s0 = (uint64_t)(g0 * 1e9), s1 = (uint64_t)(g1 * 1e9), v;
         for (v = atomic_load(&g_gpu[k].t0); s0 < v && !atomic_compare_exchange_weak(&g_gpu[k].t0, &v, s0);) {}
         for (v = atomic_load(&g_gpu[k].t1); s1 > v && !atomic_compare_exchange_weak(&g_gpu[k].t1, &v, s1);) {}
+        int i = atomic_fetch_add(&g_gpu[k].ni, 1); if (i < GIV) { g_gpu[k].iv[i][0] = s0; g_gpu[k].iv[i][1] = s1; }   // for mtl_gpu_busy_ms
     }
     atomic_fetch_sub(&g_gpu[k].pending, 1);
 }
@@ -2670,6 +2672,19 @@ double mtl_gpu_ms(uint64_t f) {
     unsigned k = f % GRING;
     if (atomic_load(&g_gpu[k].frame) != f || atomic_load(&g_gpu[k].pending)) return -1;
     return atomic_load(&g_gpu[k].ns) / 1e6;
+}
+// The time the GPU ran any of the frame's command buffers: the union of their start-to-end intervals. With one Metal queue the buffers run one after another and this
+// is mtl_gpu_ms. With two (DM_NVN_MTLQ2) or the generator's own (DM_FRAMEGEN_OVERLAP) they run side by side, and the sum counts that time twice: over the start-to-end
+// span in 4 of 10 frames, about 2 ms more than one queue's reading of the same frame (fgq2e, 11-18), which the frame-generation size controller took for a fuller frame
+// and answered with a smaller size. Returns mtl_gpu_ms when the frame had more than GIV buffers
+double mtl_gpu_busy_ms(uint64_t f) {
+    unsigned k = f % GRING;
+    if (atomic_load(&g_gpu[k].frame) != f || atomic_load(&g_gpu[k].pending)) return -1;
+    int n = atomic_load(&g_gpu[k].ni); if (n > GIV) return atomic_load(&g_gpu[k].ns) / 1e6;
+    uint64_t iv[GIV][2]; memcpy(iv, g_gpu[k].iv, sizeof iv[0] * (size_t)n);
+    for (int i = 1; i < n; i++) { uint64_t a = iv[i][0], b = iv[i][1]; int j = i; for (; j > 0 && iv[j - 1][0] > a; j--) { iv[j][0] = iv[j - 1][0]; iv[j][1] = iv[j - 1][1]; } iv[j][0] = a; iv[j][1] = b; }
+    uint64_t sum = 0, e = 0; for (int i = 0; i < n; i++) { uint64_t a = iv[i][0] > e ? iv[i][0] : e; if (iv[i][1] > a) { sum += iv[i][1] - a; e = iv[i][1]; } }
+    return sum / 1e6;
 }
 int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) {
     unsigned k = f % GRING;
