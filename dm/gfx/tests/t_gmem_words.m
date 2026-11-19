@@ -70,7 +70,7 @@ int main(void) { @autoreleasepool {
     mtl_pool_add(mem + 48 * MB, 4 * MB); mtl_pool_addressed(mem + 48 * MB, 4 * MB);             // then a pool that table lacks
     gmem_slot_note(&w8, NULL);
     mdi_wait();
-    CHECK("a count wait's commit points the words encoded before it at the pools", w8 == g_gmem_buf.gpuAddress && table_has(w8, a + 48 * MB));
+    CHECK("a count wait's commit points the words encoded before it at the pools", w8 == g_gmem_buf.gpuAddress && table_has(w8, mem + 48 * MB));
     CHECK("and leaves none of them noted, so the next commit does not rewrite them after the GPU ran them", g_gmem_nslots == 0);
     CHECK("submission completes", mtl_wait(mtl_sub_commit(), 5000000000ull));
     CHECK("GPU has no submission error", !mtl_last_commit_error());
