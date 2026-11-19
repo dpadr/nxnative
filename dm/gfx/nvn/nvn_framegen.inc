@@ -30,7 +30,7 @@ static _Atomic int g_fg_hooked;   // the hook was reached: an upscale of the gam
 static struct {
     id<MTL4FXFrameInterpolator> fi; NSUInteger iw, ih, ow, oh; MTLPixelFormat cvf; int bad;
     id<MTLTexture> c[3], d[3], mv, gen, gen_up, cv0[3], cv1[FG_WIN], cv, depth_seen[4], win[FG_WIN];   // c, d, cv0: rings of three (this frame, the previous, and the one a late generator job still reads)
-    uint64_t win_serial[FG_WIN], win_ticket[FG_WIN], win_next;
+    uint64_t win_serial[FG_WIN], win_ticket[FG_WIN], win_next; _Atomic int win_ov[FG_WIN];   // win_ov: the slot's picture was drawn by a job on the generator's queue (fg_item_ov)
     id<MTL4CommandAllocator> walloc[FG_WIN]; id<MTL4CommandBuffer> wcb[FG_WIN]; id<MTLBuffer> wpar[FG_WIN];
     id<MTL4ArgumentTable> margs, wargs; id<MTLRenderPipelineState> mv_pso, comp_pso; MTLPixelFormat comp_fmt; id<MTLFunction> vf, f_mv, f_comp;
     int cur, warm, prev_ok, gen_ready; long last_frame, cam_frame; float cam[96];
@@ -64,6 +64,10 @@ static int g_fg_dt, g_fg_cam;   // item 6: DM_FRAMEGEN_DT=1 the measured time be
 #define FG_NEED 30
 static int g_fg_gate_mode, g_fg_need = FG_NEED; static _Atomic int g_fg_closed; static _Atomic uint64_t g_fg_closes, g_fg_closed_frames;
 double nvn_last_gpu_ms(void);   // hle_nvn.c
+// DM_FRAMEGEN_OVERLAP=ab[:k,k/n] (with DM_AB; the user, 11-18: the frame-gen arms in one run at a fixed spot): g_fg_ov_mode is the switch's mode, g_fg_ov_cap whether the
+// generator's queue and its textures exist at all, g_fg_overlap the path of the frame being drawn: it changes only in fg_frame, on the game's thread, once the jobs in
+// flight are done, and the history starts again. The present thread asks the picture it shows (fg_item_ov), not the switch: a picture is presented behind the queue that drew it
+static int g_fg_ov_mode, g_fg_ov_cap;
 static int g_fg_overlap, g_fg_real_on_q;   // g_fg_real_on_q: the present thread, around the real frame's present behind a generated one
 static const char *g_fg_shot_dir; static long g_fg_shot_a = -1, g_fg_shot_b = -1;
 // The scene camera's uniform block, by the main's build ID: which binding it is (stage, slot, bound size) and the float that tells the scene camera's binding from the others
@@ -81,7 +85,7 @@ static int fg_on(void) {
     if ((x = getenv("DM_FRAMEGEN_FLIP"))) g_fg_flip = atoi(x);
     if ((x = getenv("DM_FRAMEGEN_PAUSE"))) g_fg_pause = atoi(x);
     if ((x = getenv("DM_FRAMEGEN_UPTO"))) g_fg_upto = atoi(x);
-    if ((x = getenv("DM_FRAMEGEN_OVERLAP"))) g_fg_overlap = atoi(x) > 0;
+    if ((x = getenv("DM_FRAMEGEN_OVERLAP"))) { g_fg_ov_mode = sw_mode("DM_FRAMEGEN_OVERLAP", 0); g_fg_ov_cap = g_fg_ov_mode != 0; g_fg_overlap = g_fg_ov_mode == 1; }
     if ((x = getenv("DM_FRAMEGEN_DT"))) g_fg_dt = atoi(x) > 0;
     if ((x = getenv("DM_FRAMEGEN_CAM"))) g_fg_cam = atoi(x);
     if ((x = getenv("DM_FRAMEGEN_OWNPREV"))) g_fg_ownprev = atoi(x) > 0;
@@ -95,7 +99,7 @@ static int fg_on(void) {
     if (v && rec_on()) { MLOG("[RED] frame generation (scratch build): not with DM_NVN_ENC_THREAD=1; frames are shown as the game draws them"); v = 0; }
     if (v) MLOG("frame generation (DM_FRAMEGEN=1, scratch build): the scene before the HUD is interpolated from depth and the camera, upscaled a second time, and the HUD is kept from the real frame; "
                 "pause while late %d, view %d, flip %d, stages up to %d, generator %s", g_fg_pause, g_fg_view, g_fg_flip, g_fg_upto,
-                g_fg_overlap ? "on a queue of its own, beside the game's next frame (DM_FRAMEGEN_OVERLAP=1)" : "in the frame's command buffer");
+                g_fg_ov_mode >= 2 ? "on a queue of its own in the DM_AB phases of DM_FRAMEGEN_OVERLAP, in the frame's command buffer in the others" : g_fg_overlap ? "on a queue of its own, beside the game's next frame (DM_FRAMEGEN_OVERLAP=1)" : "in the frame's command buffer");
     if (v) MLOG("frame generation inputs: deltaTime %s; camera matrices %s; motion vectors %s, scale 1 (pixels toward the previous position, as the interpolator wants them); jitter 0 (the statistics give the projection's off-centre terms)",
                 g_fg_dt ? "measured between real frames (DM_FRAMEGEN_DT=1)" : "1/30 s", g_fg_cam ? "given (DM_FRAMEGEN_CAM)" : "not given", g_fg_cam == 2 ? "zero (DM_FRAMEGEN_CAM=2: the interpolator's own camera motion)" : "reprojected from depth and the camera");
     if (v) MLOG("frame generation gate (DM_FRAMEGEN_GATE %s): no generator work after a real frame missed its period; again once the frame's GPU time leaves room for it for %d frames in a row",
@@ -187,7 +191,7 @@ static NSMutableArray *g_fg_old; static pthread_mutex_t g_fg_old_mu = PTHREAD_MU
 static void fg_fx_retire(id obj) {
     if (!obj) return;
     uint64_t n = FG.job_n;
-    if (!(g_fg_overlap && FG.q) || atomic_load(&FG.job_done) >= n) { defer_obj_release(obj); return; }
+    if (!FG.q || atomic_load(&FG.job_done) >= n) { defer_obj_release(obj); return; }
     pthread_mutex_lock(&g_fg_old_mu); if (!g_fg_old) g_fg_old = [NSMutableArray array]; [g_fg_old addObject:@[@(n), obj]]; pthread_mutex_unlock(&g_fg_old_mu);
 }
 static void fg_fx_drain(uint64_t done) {   // the generator queue's feedback: job `done` has left the GPU
@@ -198,7 +202,7 @@ static void fg_fx_drain(uint64_t done) {   // the generator queue's feedback: jo
 // The interpolator and its textures for a scene of iw x ih upscaled to ow x oh (made again when a size changes: dynamic resolution)
 static int fg_setup(NSUInteger iw, NSUInteger ih, NSUInteger ow, NSUInteger oh, MTLPixelFormat cvf, id<MTL4FXSpatialScaler> sc) {
     if (FG.iw == iw && FG.ih == ih && FG.ow == ow && FG.oh == oh && FG.cvf == cvf) return !FG.bad;
-    if (g_fg_overlap && FG.q) { uint64_t t1 = now_ns(); while (atomic_load(&FG.job_done) < FG.job_n && now_ns() - t1 < 500000000ull) usleep(500); }   // a size change: the jobs still read the old textures
+    if (FG.q) { uint64_t t1 = now_ns(); while (atomic_load(&FG.job_done) < FG.job_n && now_ns() - t1 < 500000000ull) usleep(500); }   // a size change: the jobs still read the old textures
     id<MTLTexture> old[] = {FG.c[0], FG.c[1], FG.c[2], FG.d[0], FG.d[1], FG.d[2], FG.mv, FG.gen, FG.gen_up, FG.cv0[0], FG.cv0[1], FG.cv0[2], FG.cv1[0], FG.cv1[1], FG.cv1[2]};
     for (unsigned i = 0; i < sizeof old / sizeof *old; i++) if (old[i]) { res_remove(old[i]); defer_obj_release(old[i]); }
     for (int i = 0; i < 3; i++) FG.c[i] = FG.d[i] = FG.cv0[i] = FG.cv1[i] = nil;
@@ -215,9 +219,9 @@ static int fg_setup(NSUInteger iw, NSUInteger ih, NSUInteger ow, NSUInteger oh, 
     MTLTextureUsage rd = MTLTextureUsageShaderRead;
     int bad = 0;
     for (int i = 0; i < 3; i++) { FG.c[i] = fg_tex(MTLPixelFormatRGBA16Float, iw, ih, fi.colorTextureUsage | rd | MTLTextureUsageRenderTarget, @"framegen colour"); FG.d[i] = fg_tex(MTLPixelFormatDepth32Float, iw, ih, fi.depthTextureUsage | rd, @"framegen depth");
-        FG.cv0[i] = fg_tex(cvf, ow, oh, rd, @"framegen canvas before the HUD"); if (g_fg_overlap) FG.cv1[i] = fg_tex(cvf, ow, oh, rd, @"framegen canvas with the HUD");
-        bad |= !FG.c[i] || !FG.d[i] || !FG.cv0[i] || (g_fg_overlap && !FG.cv1[i]); }
-    if (g_fg_overlap) {   // a queue, an event and a scaler of the generator's own: the game's scaler draws the next frame on the game's queue meanwhile
+        FG.cv0[i] = fg_tex(cvf, ow, oh, rd, @"framegen canvas before the HUD"); if (g_fg_ov_cap) FG.cv1[i] = fg_tex(cvf, ow, oh, rd, @"framegen canvas with the HUD");
+        bad |= !FG.c[i] || !FG.d[i] || !FG.cv0[i] || (g_fg_ov_cap && !FG.cv1[i]); }
+    if (g_fg_ov_cap) {   // a queue, an event and a scaler of the generator's own: the game's scaler draws the next frame on the game's queue meanwhile
         if (!FG.q) {   // a feedback queue of its own: a second descriptor given g_feedback_q released it once too often when it went away (SIGTRAP in dispatch_release at the first set-up)
             static dispatch_queue_t fbq; if (!fbq) fbq = dispatch_queue_create("dm.nvn.framegen-feedback", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
             MTL4CommandQueueDescriptor *qd = [MTL4CommandQueueDescriptor new]; qd.feedbackQueue = fbq; qd.label = @"framegen";
@@ -235,7 +239,7 @@ static int fg_setup(NSUInteger iw, NSUInteger ih, NSUInteger ow, NSUInteger oh, 
     if (bad || !FG.mv || !FG.gen || !FG.gen_up) { MLOG("[RED] frame generation: a texture could not be made; frames are shown as the game draws them"); return 0; }
     FG.fi = fi; FG.bad = 0;
     MLOG("frame generation: MetalFX frame interpolator %lux%lu RGBA16Float, generated scene upscaled to %lux%lu (canvas format %lu), made in %.1f ms; about %.0f MB of textures",
-         (unsigned long)iw, (unsigned long)ih, (unsigned long)ow, (unsigned long)oh, (unsigned long)cvf, (now_ns() - t0) / 1e6, (iw * ih * (8 * 4 + 4 * 3 + 4) + ow * oh * (8 + 4 * (g_fg_overlap ? 6 : 3))) / 1048576.0);
+         (unsigned long)iw, (unsigned long)ih, (unsigned long)ow, (unsigned long)oh, (unsigned long)cvf, (now_ns() - t0) / 1e6, (iw * ih * (8 * 4 + 4 * 3 + 4) + ow * oh * (8 + 4 * (g_fg_ov_cap ? 6 : 3))) / 1048576.0);
     return 1;
 }
 static void fg_barrier(void) {   // as up_mfx_encode: MetalFX opens encoders of its own, which take no barrier
@@ -270,6 +274,11 @@ static void fg_frame(up_mfx_scaler *e, id<MTLTexture> color, int srgb, id<MTLTex
     FG.p_ok = 0;
     // The gate is closed (DM_FRAMEGEN_GATE): nothing is copied or generated for this frame, and the history starts again when it opens
     if (atomic_load(&g_fg_closed) && sw_on(g_fg_gate_mode)) { atomic_fetch_add(&g_fg_closed_frames, 1); if (FG.warm) FG.resets++; FG.warm = 0; FG.prev_ok = 0; FG.gen_ready = 0; FG.last_frame = -2; return; }
+    // DM_FRAMEGEN_OVERLAP=ab: the path changes here, between frames, with no job of the old path in flight (they read the ring textures this frame's copies write)
+    if (g_fg_ov_mode >= 2) { int want = sw_on(g_fg_ov_mode); if (want != g_fg_overlap) {
+            if (FG.q) { uint64_t t1 = now_ns(); while (atomic_load(&FG.job_done) < FG.job_n && now_ns() - t1 < 500000000ull) usleep(500); }
+            g_fg_overlap = want; if (FG.warm) FG.resets++; FG.warm = 0; FG.prev_ok = 0; FG.gen_ready = 0; FG.last_frame = -2;
+            static int n; if (n++ < 8) MLOG("frame generation: the generator runs %s from here (DM_FRAMEGEN_OVERLAP, a DM_AB phase); the history starts again", want ? "on its own queue" : "in the frame's command buffer"); } }
     // Overlap: this frame's copies overwrite the ring slot the job of two frames ago read. Not while that job is unfinished (the generator is more than a frame behind):
     // no copy and no generated frame for this one, and the history starts again
     if (g_fg_overlap && FG.job_n - atomic_load(&FG.job_done) >= 2) { FG.gen_behind++; if (FG.warm) FG.resets++; FG.warm = 0; FG.prev_ok = 0; FG.gen_ready = 0; FG.last_frame = -2; return; }
@@ -413,6 +422,7 @@ static uint64_t fg_job(const tex_t *t, const int crop[4], int *slot) {
     FG.p_ok = 0; int show = FG.gen_ready; FG.gen_ready = 0;
     id<MTLTexture> raw = nil, dst = nil; NSUInteger r[4] = {0}; int k = 0;
     if (show) show = fg_win_prep(t, crop, &raw, r, &k, &dst);
+    if (show) atomic_store(&FG.win_ov[k], 1);
     int j = (int)(FG.job_n % FG_WIN);
     if (!FG.jalloc[j]) {
         NSError *e = nil; MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new]; ad.maxTextureBindCount = 4; ad.maxBufferBindCount = 1;
@@ -498,6 +508,8 @@ static uint64_t fg_job(const tex_t *t, const int crop[4], int *slot) {
     *slot = k;
     return FG.win_serial[k];
 }
+// Whether the generated picture with this serial was drawn by a job on the generator's queue (the present thread)
+static int fg_item_ov(uint64_t serial) { for (int k = 0; k < FG_WIN; k++) if (serial && FG.win_serial[k] == serial) return atomic_load(&FG.win_ov[k]); return 0; }
 // The queue the present thread commits the real frame's present to: the generator's, behind the generated frame's picture and present, when one was just shown from it
 static id<MTL4CommandQueue> fg_present_q(CAMetalLayer *layer) {
     if (!g_fg_real_on_q || !FG.q) return nil;
@@ -513,6 +525,7 @@ static uint64_t fg_compose(const tex_t *t, const int crop[4], int *slot) {
     FG.gen_ready = 0;
     id<MTLTexture> raw = nil, dst = nil; NSUInteger r[4]; int k = 0;
     if (!fg_win_prep(t, crop, &raw, r, &k, &dst)) return 0;
+    atomic_store(&FG.win_ov[k], 0);
     if (!FG.walloc[k]) { FG.walloc[k] = [g_dev newCommandAllocator]; FG.wcb[k] = [g_dev newCommandBuffer]; FG.wpar[k] = [g_dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
         if (!FG.walloc[k] || !FG.wcb[k] || !FG.wpar[k]) { MLOG("[RED] frame generation: no command allocator or buffer for the window picture"); FG.walloc[k] = nil; return 0; }
         res_add(FG.wpar[k]); }
@@ -717,7 +730,7 @@ static int present_gen(const tex_t *t, double hold, const int crop[4]) {
     if (!src || atomic_load(&g_gpu_lost)) return 0;
     CAMetalLayer *layer = (__bridge CAMetalLayer *)front_metal_layer();
     if (!layer) return 0;
-    g_fg_real_on_q = 1; id<MTL4CommandQueue> pq = g_fg_overlap ? fg_present_q(layer) : nil; g_fg_real_on_q = 0;   // overlap: behind the job that draws the picture, on its queue
+    g_fg_real_on_q = 1; id<MTL4CommandQueue> pq = fg_item_ov(t->serial) ? fg_present_q(layer) : nil; g_fg_real_on_q = 0;   // overlap: behind the job that draws the picture, on its queue
     if (!pq) { pq = g_q4; if (g_present_layer_resident != layer) { [g_q4 addResidencySet:layer.residencySet]; g_present_layer_resident = layer; } }
     present_pipeline(layer.pixelFormat);
     uint64_t seq = ++g_fg_pseq; int i = (int)(seq & 1);
@@ -758,7 +771,7 @@ static int present_gen(const tex_t *t, double hold, const int crop[4]) {
 static void fg_shots(uint64_t frame, const tex_t *gen, const tex_t *real, const int crop[4]) {
     if (!g_fg_shot_dir || (long)frame < g_fg_shot_a || (long)frame > g_fg_shot_b) return;
     char path[1024]; mtl_finish_gpu();
-    if (g_fg_overlap && FG.q) { uint64_t t1 = now_ns(), n = FG.job_n; while (atomic_load(&FG.job_done) < n && now_ns() - t1 < 2000000000ull) usleep(500); }   // the generator's queue too: the picture is drawn there
+    if (FG.q) { uint64_t t1 = now_ns(), n = FG.job_n; while (atomic_load(&FG.job_done) < n && now_ns() - t1 < 2000000000ull) usleep(500); }   // the generator's queue too: the picture is drawn there
     id<MTLTexture> g = gen ? tex_mtl(gen) : nil, r = tex_mtl(real);
     if (g) { snprintf(path, sizeof path, "%s/F%llu_generated.png", g_fg_shot_dir, (unsigned long long)frame); shot(g, path, 1, crop); }
     if (r) { snprintf(path, sizeof path, "%s/F%llu_real.png", g_fg_shot_dir, (unsigned long long)frame); shot(r, path, 1, crop); }

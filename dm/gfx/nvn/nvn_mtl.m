@@ -18904,7 +18904,7 @@ static void *present_main(void *arg) {
         if (it.gen && fg_pace(it.t_in, it.period, fg_waiting)) { @autoreleasepool { fg_show = present_gen(&fg_t, it.period * 0.5, it.crop); } }
         else if (!it.gen) fg_pace(it.t_in, it.period, fg_waiting);
         g_fg_pres_adj = fg_show ? -(it.period > 0 ? it.period * 0.5 : 1.0 / 60) : 0;
-        g_fg_real_on_q = fg_show && g_fg_overlap;
+        g_fg_real_on_q = fg_show && fg_item_ov(it.gen);
         @autoreleasepool { submitted = present_now(&it.t, fg_show ? it.period * 0.5 : it.period, it.frame, ticket, it.crop, nil, 0); mtl_tex_unpin(it.t.serial); }
         g_fg_real_on_q = 0;
         g_fg_pres_adj = 0;
