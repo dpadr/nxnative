@@ -562,16 +562,19 @@ static uint64_t fg_compose(const tex_t *t, const int crop[4], int *slot) {
 //     GPU-late when the largest of them, as measured, is 97 % of the period or more (the busy time plus the frame's gaps, about 1.6 ms, did not fit); present-late
 //     otherwise: the work was done and a present missed its slot (fg3way, 11-18: the harness's busy probe on every 4th frame made 1,608 such frames of 50 ms at
 //     25 ms of GPU work, the late-pair rule took them for overload at levels 2 to 5, and the size went to the floor). Present-late frames are counted, nothing else
-//   down one level: two GPU-late frames within 30 presents, or the work over 96 % of the period (after 40 frames of it at this level); then 30 presents to settle.
-//     Down two: the GPU power-limited
-//   up one level: 600 presents with no step and 300 with no GPU-late frame, no power limit for 1,800, and the work predicted one level up at 92 % of the period or
+//   down one level: two GPU-late frames within 30 presents, or the work over 96 % of the period (after 40 frames of it at this level); then 30 presents to settle
+//   the power limit steps nothing: it only picks the measured time as the work (until 11-19 it stepped down two and barred steps up for 1,800 presents. fgctl-val:
+//     on the fanless Air the limit comes on at about 77 C after 3 minutes at level 2 and then stays, 60 to 100 % of samples, holding the die at 70 C; the size went
+//     2, 4, 6, 7 with no late frame, the work 31.6, 29.4 and 27.3 ms, and stayed at the floor at 80 % of the period, since the limit never ended)
+//   up one level: 600 presents with no step and 300 with no GPU-late frame, and the work predicted one level up at 94 % of the period or
 //     under: the work last seen at that level if it was seen within 5,400 presents (and not under today's), else the work x 1.07 (a level is about 6 % of the frame:
-//     29.5 ms at level 4 and about 25.5 at 6 at the Kokiri still spot). So it settles between about 86 and 96 %. A step up followed by a step down within 900
+//     29.5 ms at level 4 and about 25.5 at 6 at the Kokiri still spot). So it settles between about 88 and 96 % (92 % until 11-19: the floor's 26.7 ms under the limit
+//     would stop one level up at 86 %). A step up followed by a step down within 900
 //     presents doubles that wait (up to 3,600) and bars that level for 1,800; 1,800 quiet presents halve the wait. Nothing counts while the present's period is
 //     not the target's (the boot and the title run at 60)
 //   temperature steps nothing (until 11-18: down at 75 C and rising, down two at 78 C with a ceiling for steps up, no step up over 72 C; in fg3way the ceiling, 21.7 ms,
 //     lay under the floor's own work and the die sat at 70 to 72 C, so the floor held for 20 minutes at 76 % of the period). What heat does to the frame arrives as
-//     the power limit and as GPU-late frames
+//     a longer measured time under the power limit and as GPU-late frames
 //   a frame over 3 periods (a hitch, a load) and the 60 presents after it: nothing counts and nothing steps
 //   after a step: 30 presents in which late frames do not count (the interpolator is made again for the new size)
 //   at the smallest size: six GPU-late frames within 60 presents let the gate close by its own rule for the next 60; fewer do not
@@ -579,12 +582,12 @@ static uint64_t fg_compose(const tex_t *t, const int crop[4], int *slot) {
 // Returns 1: the late frame is answered here, the gate does not close on it; 2: the gate may close; 0: off
 static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int closed, uint64_t *grace) {
     static int on = -1, lvl, floor_l = 7; extern uint8_t *dm_fps_state;
-    static uint64_t settle, freeze, last_ev, last_pz = 0, last_up, glates[6], last_glate, close_ok_until, pend[8], seen_at[8], bad_until, r_n[16];
+    static uint64_t settle, freeze, last_ev, last_up, glates[6], last_glate, close_ok_until, pend[8], seen_at[8], bad_until, r_n[16];
     static int up_wait = 600, downs, ups, wn, bad_lvl = -1, npend, b_g, b_p, b_n; static double wm, pzs, seen_w[8], r_g[16], b_w, b_raw;
     if (on < 0) { const char *e = getenv("DM_FRAMEGEN_SIZE"); on = e && !strncmp(e, "auto", 4); if (on) { uint32_t dyn = 0; if (dm_fps_state) memcpy(&dyn, dm_fps_state + 0x40, 4);
             if (!dm_fps_state || !dyn) { MLOG("[RED] DM_FRAMEGEN_SIZE=auto needs a main with the level stub and DM_DYNAMIC_RESOLUTION=1; the size is left alone"); on = 0; }
             else { lvl = e[4] == ':' ? atoi(e + 5) : 3; if (lvl < 0) lvl = 0; if (lvl > floor_l) lvl = floor_l; uint32_t pin = (uint32_t)lvl + 1; memcpy(dm_fps_state + 0x44, &pin, 4); gclk_start();
-                MLOG("frame generation size controller (DM_FRAMEGEN_SIZE=auto): the render size follows the frame's room, levels 0 to %d, starting at %d; the gate closes only at level %d; down for GPU-late frames or work over 96 %% of the period, up while the work one level up is predicted at 92 %% or under", floor_l, lvl, floor_l); } } }
+                MLOG("frame generation size controller (DM_FRAMEGEN_SIZE=auto): the render size follows the frame's room, levels 0 to %d, starting at %d; the gate closes only at level %d; down for GPU-late frames or work over 96 %% of the period, up while the work one level up is predicted at 94 %% or under", floor_l, lvl, floor_l); } } }
     if (!on) return 0;
     double k = atomic_load(&g_gclk_k1024) / 1024.0, pz = atomic_load(&g_gclk_pz1024) / 1024.0, td = atomic_load(&g_gclk_td10) / 10.0;
     pzs += (pz - pzs) * 0.03;
@@ -612,8 +615,7 @@ static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int
     if (closed) return lvl >= floor_l ? 2 : 1;
     int step = 0; const char *why = "";
     if (n >= settle) {
-        if (pzs > 0.25) { step = 2; why = "the GPU is power-limited"; last_pz = n; }
-        else if (second) { step = 1; why = "two GPU-late frames within 30 presents"; }
+        if (second) { step = 1; why = "two GPU-late frames within 30 presents"; }
         else if (wn >= 40 && wm > 0.96 * per_ms) { step = 1; why = "the frame's work is over 96 % of the period"; }
     }
     double pred = lvl > 0 && seen_at[lvl - 1] && n - seen_at[lvl - 1] <= 5400 && seen_w[lvl - 1] > wm ? seen_w[lvl - 1] : wm * 1.07;
@@ -623,7 +625,7 @@ static int fg_size(uint64_t n, int late, double dt, double per_ms, double g, int
         if (last_up && n - last_up <= 900) { if (up_wait < 3600) up_wait *= 2; bad_lvl = lvl; bad_until = n + 1800; last_up = 0; }
         lvl = MIN(lvl + step, floor_l); downs++; wm = 0; wn = 0;
     } else if (step) step = 0;
-    else if (lvl > 0 && !(lvl - 1 == bad_lvl && n < bad_until) && n >= settle && n - last_ev >= (uint64_t)up_wait && (!last_glate || n - last_glate >= 300) && (!last_pz || n - last_pz >= 1800) && wn >= 40 && wm > 0.3 * per_ms && pred <= 0.92 * per_ms) {
+    else if (lvl > 0 && !(lvl - 1 == bad_lvl && n < bad_until) && n >= settle && n - last_ev >= (uint64_t)up_wait && (!last_glate || n - last_glate >= 300) && wn >= 40 && wm > 0.3 * per_ms && pred <= 0.94 * per_ms) {
         lvl--; ups++; step = -1; why = "room for a larger size"; last_up = n; wm = 0; wn = 0; }
     if (step) { uint32_t pin = (uint32_t)lvl + 1; memcpy(dm_fps_state + 0x44, &pin, 4); settle = n + 30; *grace = n + 30; last_ev = n; npend = 0; int c = downs + ups;
         if (c <= 60 || !(c & (c - 1))) MLOG("frame generation size: level %d (%s; work %.1f ms of a %.1f ms period, predicted one level up %.1f, clock x %.2f, power-limited share %.2f, die %.1f C; step %d)", lvl, why, w, per_ms, pred, k, pzs, td, c);
