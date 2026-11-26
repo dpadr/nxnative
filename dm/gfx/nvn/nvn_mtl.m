@@ -5966,6 +5966,7 @@ static void ab_report(long ph) {
     MLOG("[ab] phase %ld %s: %d frames, GPU p50 %.2f / p90 %.2f / mean %.2f ms, frame p50 %.2f / p90 %.2f / mean %.2f ms; per frame: attachments load %.0f MB store %.0f MB, passes %.1f",
          ph, o ? on : "base", m, g[m / 2], g[m * 9 / 10], gs / m, fr[m / 2], fr[m * 9 / 10], fs / m,
          (g_ab_bw1[0] - g_ab_bw0[0]) / nf / 1048576.0, (g_ab_bw1[1] - g_ab_bw0[1]) / nf / 1048576.0, (g_ab_pass1 - g_ab_pass0) / nf);
+    { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); MLOG("[ab] phase %ld ends at epoch %.3f", ph, ts.tv_sec + ts.tv_nsec * 1e-9); }   // splits gpustate / thermlog (wall clock) by phase (as on the T-185 branch)
     free(g); free(fr);
 }
 // Once per frame with that frame's GPU time and whole frame time (hle_nvn.c, 8 frames late); the phase is the one frame f ran in
