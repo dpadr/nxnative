@@ -3276,7 +3276,7 @@ void mtl_drain(void) { present_drop_for_suspend(); mtl_present_flush(); snap_dra
 
 // ================= Render replay =================
 #include "../../host/front.h"
-static int g_red_once[173];   // one past the highest key: a new key raises this, and the macro refuses to compile otherwise
+static int g_red_once[174];   // one past the highest key: a new key raises this, and the macro refuses to compile otherwise
 #define RED_ONCE(k, ...) do { _Static_assert((k) < sizeof g_red_once / sizeof *g_red_once, "a RED_ONCE key past g_red_once: raise its size"); if (!g_red_once[k]++) MLOG("[RED] " __VA_ARGS__); } while (0)
 // NVN vertex streams 0–15 → Metal vertex buffer slots: 0–13 go to 16–29 (30 is the constant fallback buffer), 14 and 15 to 14 and 15. Metal has only the 31 slots 0–30; translated shaders use only buffer(0) (the argument buffer),
 // and the host's own vertex functions read no vertex buffers. 13 Sentinels uses stream 15, and the old 16 + stream went out of range (Metal assertion: buffer index (31) must be < 31)
@@ -10640,7 +10640,7 @@ static void pso_key_fill(pso_key *k, NvShader *vs, NvShader *fs, const uint32_t 
     k->logic = lop_key(k, fs, lmap);
     // T-224 step 0 (test host, Paprika 11-25): DM_PSO_WHOLE=1 (or ab with DM_AB) builds every rasterizing pipeline whole (full colour state, no unspecialized base; pso_desc), to measure what
     // specialization costs in game. The key carries it in its spare word, so each arm keeps its own pipelines; prewarm rows (0) stay on bases, and the whole arm compiles at first use
-    { static int m = -1; if (m < 0) m = sw_mode("DM_PSO_WHOLE", 0); k->border_spare = fs && sw_on(m); }
+    { static int m = -1; if (m < 0) m = sw_mode("DM_PSO_WHOLE", 0); k->border_spare = fs && !lmap && sw_on(m); }   // not a merged pass (its specialized fragment: pso_get_ fills lmap / fsfn after this)
     k->border = border_need(vs, vs->stage) || border_need(fs, 1);   // as prog_border, which the draw compares
     const nvn_refl *rf = &vs->rf;
     for (int v = 0; v < rf->nv; v++) { int a = rf->v[v].nvn; if (a < 32 && a < S.nattr) { if (a < 16) k->attr[a] = S.attr[a]; else k->attr_hi[a - 16] = S.attr[a]; int st = S.attr[a].stream; if (st < 16) k->stream[st] = S.stream[st]; } }
@@ -10736,6 +10736,33 @@ static int pso_pend_demand(const pso_key *k, NvShader *vs, NvShader *fs) {
     pso_pend_start(slot, gen, pso_desc(k, vs, fs, nil, 0), !k->border, pp_bg_queue());
     return 1;
 }
+// T-224 step 0 (DM_PSO_WHOLE): a whole pipeline is built in the background on its own serial utility queues (DM_PSO_WHOLE_Q, default 2), never on the submit thread; until it is
+// ready its draws use the base + specialization pipeline (pso_get_). Built into the same slot table, so the draw takes it with pso_pend_try. Times and counts for mtl_pso_line
+static _Atomic uint64_t g_wh_kicked, g_wh_built, g_wh_ns, g_wh_max_ns, g_wh_fail, g_wh_base_draws, g_wh_taken; static _Atomic int g_wh_run, g_wh_run_max;
+static nvn_hmap g_wh_bad = {.klen = sizeof(pso_key)};   // whole builds that failed: their draws keep the base pipeline (submit thread)
+static dispatch_queue_t wh_queue(void) {
+    static dispatch_queue_t q[8]; static int n; static _Atomic unsigned rr; static dispatch_once_t once;
+    dispatch_once(&once, ^{ const char *e = getenv("DM_PSO_WHOLE_Q"); n = e ? atoi(e) : 2; if (n < 1) n = 1; if (n > 8) n = 8;
+        for (int i = 0; i < n; i++) q[i] = dispatch_queue_create("dm.nvn.pso-whole", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+        MLOG("DM_PSO_WHOLE: whole pipelines built in the background on %d serial utility queues; the base pipeline draws until each is ready", n); });
+    return q[atomic_fetch_add(&rr, 1) % (unsigned)n];
+}
+static void pso_whole_kick(const pso_key *k, NvShader *vs, NvShader *fs) {
+    pthread_mutex_lock(&g_pp_mu); uint32_t gen = 0; int slot = pso_pend_slot(k, 0, &gen); pthread_mutex_unlock(&g_pp_mu);
+    if (slot < 0) return;   // the table is full: a later draw asks again
+    MTLRenderPipelineDescriptor *d = pso_desc(k, vs, fs, nil, 0); int off = !k->border; g_wh_kicked++;
+    dispatch_async(wh_queue(), ^{
+        pthread_mutex_lock(&g_pp_mu);
+        int go = g_pp[slot].used && g_pp[slot].gen == gen && !g_pp[slot].run; if (go) g_pp[slot].run = 1;
+        pthread_mutex_unlock(&g_pp_mu);
+        if (!go) return;
+        int r = ++g_wh_run; int m = g_wh_run_max; while (r > m && !atomic_compare_exchange_weak(&g_wh_run_max, &m, r)) {}
+        uint64_t t0 = bp_now(); NSError *e = nil; id<MTLRenderPipelineState> ps = pso_build(d, off, &e); uint64_t dt = bp_now() - t0; g_wh_run--;
+        if (ps) { g_wh_built++; g_wh_ns += dt; uint64_t mx = g_wh_max_ns; while (dt > mx && !atomic_compare_exchange_weak(&g_wh_max_ns, &mx, dt)) {} }
+        else { g_wh_fail++; RED_ONCE(173, "DM_PSO_WHOLE: a whole pipeline failed to build (%s); its draws keep the base pipeline", e.localizedDescription.UTF8String); }
+        pthread_mutex_lock(&g_pp_mu); if (g_pp[slot].gen == gen) { g_pp[slot].ps = ps; g_pp[slot].done = 1; } pthread_cond_broadcast(&g_pp_cv); pthread_mutex_unlock(&g_pp_mu);
+    });
+}
 // Called by the submit thread: a build in the table is taken (waited for while its worker runs it; made here at once while it is still queued, so a draw that waits waits for its
 // own pipeline alone, not for the builds queued before it: Breath of the Wild's cold start waited 0.5-0.9 s for one pipeline behind a burst); nil when it is not in the table
 static id<MTLRenderPipelineState> pso_pend_take(const pso_key *k) {
@@ -10812,6 +10839,10 @@ void mtl_pso_line(char *o, size_t n) {
     o2 += snprintf(o + o2, n > o2 ? n - o2 : 0, "; draws that waited:");
     for (int i = 0; i < 5; i++) if (g_pw_n[i] > pn[i]) o2 += snprintf(o + o2, n > o2 ? n - o2 : 0, " %s %llu / %.1f ms,", g_pw_why[i], (unsigned long long)(g_pw_n[i] - pn[i]), (g_pw_ns[i] - pns[i]) / 1e6);
     memcpy(pn, g_pw_n, sizeof pn); memcpy(pns, g_pw_ns, sizeof pns);
+    { static uint64_t pk, pb, pt, pd, pf, pt2; uint64_t vk = g_wh_kicked, vb = g_wh_built, vt = g_wh_ns, vd = g_wh_base_draws, vf = g_wh_fail, vt2 = g_wh_taken;
+      if (vk > pk || vd > pd) o2 += snprintf(o + o2, n > o2 ? n - o2 : 0, " whole (DM_PSO_WHOLE): kicked %llu, built %llu / %.1f ms (max %.1f ms so far, at most %d at once), failed %llu, taken %llu, draws on the base pipeline meanwhile %llu;",
+          (unsigned long long)(vk - pk), (unsigned long long)(vb - pb), (vt - pt) / 1e6, g_wh_max_ns / 1e6, (int)g_wh_run_max, (unsigned long long)(vf - pf), (unsigned long long)(vt2 - pt2), (unsigned long long)(vd - pd));
+      pk = vk; pb = vb; pt = vt; pd = vd; pf = vf; pt2 = vt2; }
     static uint64_t pca, pcr, pcb, pcl, pcn; uint64_t ca = g_cps_arch, cr = g_cps_run, cb = g_cps_built, cl = g_cps_look_ns, cn = g_cps_build_ns;   // compute pipelines (cps_new)
     if (ca > pca || cr > pcr || cb > pcb)
         snprintf(o + o2, n > o2 ? n - o2 : 0, "; compute pipelines from the archive bundled with the app %llu, from this device's archive %llu, built %llu (%.1f ms looking up, %.1f ms building)",
@@ -11104,6 +11135,15 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_(NvProg *pr, MTLRe
        (unsigned long long)nvn_hm_hash(&k, sizeof k), cached != nil, vs->key, fs ? fs->key : "-", k.dfmt, k.sfmt, k.samples);
     if (cached) return cached;
     if (hm_get_id(&g_pso_fail, &k)) return nil;
+    if (k.border_spare) {   // T-224 step 0: the whole arm takes its whole pipeline once built in the background (pso_whole_kick), the base + specialization pipeline until then
+        id<MTLRenderPipelineState> wp = nil; int st = hm_get_id(&g_wh_bad, &k) ? 3 : pso_pend_try(&k, &wp);
+        if (st == 2 && wp) { g_wh_taken++; hm_put_id(&g_pso, &k, wp); return wp; }
+        if (st == 2) hm_put_id(&g_wh_bad, &k, NSNull.null);
+        else if (st == 0) pso_whole_kick(&k, vs, fs);
+        g_wh_base_draws++; k.border_spare = 0;
+        cached = hm_get_id(&g_pso, &k); if (cached) return cached;
+        if (hm_get_id(&g_pso_fail, &k)) return nil;
+    }
     id<MTLRenderPipelineState> ps = nil; int took = 0;
     NSError *e = nil; uint64_t bt = bp_now(), pred0 = g_pt_pred_ns;
     g_pso_pull = 0; int why = g_pso_lmap ? 1 : ms_fn ? 2 : 0;
