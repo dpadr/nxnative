@@ -9493,9 +9493,7 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
     if (vs && (k->fsfn == TF_MARK || k->fsfn == GEO_MARK || k->fsfn == DISCARD_MARK)) { d.fragmentFunction = nil; d.rasterizationEnabled = NO; }
     d.rasterSampleCount = k->samples ? k->samples : 1;
     d.alphaToCoverageEnabled = k->a2c;
-    // T-224 step 0 (test host, Paprika 11-25): DM_PSO_WHOLE=1 builds every rasterizing pipeline whole (full colour state, no unspecialized base), to measure what specialization costs in game
-    static int pso_whole = -1; if (pso_whole < 0) { const char *w = getenv("DM_PSO_WHOLE"); pso_whole = w && *w == '1'; if (pso_whole) fprintf(stderr, "[dm] [nvn-mtl] DM_PSO_WHOLE=1: every raster pipeline built whole, no base (T-224 test)\n"); }
-    if (fs && (fs->rf.reads_prim_id || pso_whole)) d.label = PSO_WHOLE;
+    if (fs && (fs->rf.reads_prim_id || k->border_spare)) d.label = PSO_WHOLE;   // border_spare: DM_PSO_WHOLE (pso_key_fill)
     for (int i = 0; i < 8; i++) {
         if (!k->cfmt[i]) continue;
         MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i];
@@ -10640,6 +10638,9 @@ static void pso_key_fill(pso_key *k, NvShader *vs, NvShader *fs, const uint32_t 
     k->blend_en = S.color.blend_en; k->chmask = S.chmask.mask; k->a2c = S.ms.a2c; k->atest = atest_key(fs, cfmt, lmap ? g_pso_lmap : NULL);
     for (int i = 0; i < 8; i++) if (k->cfmt[i] || lmap) k->blend[i] = S.blend[i];
     k->logic = lop_key(k, fs, lmap);
+    // T-224 step 0 (test host, Paprika 11-25): DM_PSO_WHOLE=1 (or ab with DM_AB) builds every rasterizing pipeline whole (full colour state, no unspecialized base; pso_desc), to measure what
+    // specialization costs in game. The key carries it in its spare word, so each arm keeps its own pipelines; prewarm rows (0) stay on bases, and the whole arm compiles at first use
+    { static int m = -1; if (m < 0) m = sw_mode("DM_PSO_WHOLE", 0); k->border_spare = fs && sw_on(m); }
     k->border = border_need(vs, vs->stage) || border_need(fs, 1);   // as prog_border, which the draw compares
     const nvn_refl *rf = &vs->rf;
     for (int v = 0; v < rf->nv; v++) { int a = rf->v[v].nvn; if (a < 32 && a < S.nattr) { if (a < 16) k->attr[a] = S.attr[a]; else k->attr_hi[a - 16] = S.attr[a]; int st = S.attr[a].stream; if (st < 16) k->stream[st] = S.stream[st]; } }
