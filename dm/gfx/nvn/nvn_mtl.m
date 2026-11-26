@@ -10677,10 +10677,24 @@ static int hybrid_on(void);
 // robin. At user-initiated QoS on the global queue, a cold start's burst (777 builds on entering Zora's Domain, Breath of the Wild) ran on every core, beside the game's own threads,
 // for the seconds it took. The prediction's builds (pso_pend_kick_next, and the guesses of pso_pend_kick: at most PSO_PEND_ACTIVE at a time) keep the global queue: they are draws
 // of this submission that would wait, and a draw that reaches its build while still queued makes it itself (pso_pend_take)
+// T-224 step 1 / T-228 (b) (Paprika 11-26, test branch): DM_PSO_POOL=device sizes the background compile pools from the device instead of half the performance cores: in all
+// min(maximumConcurrentCompilationTaskCount, performance cores - 1, 8), at least 2, for the base builds; the whole builds (DM_PSO_WHOLE) get their own queue(s) below them (utility,
+// relative priority -15). Logged once with the device's count either way
+static int compile_tasks(void);
+static int pso_pool_device(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_PSO_POOL"); v = e && !strcmp(e, "device"); } return v; }
+static int pso_pool_total(void) {
+    static int t; static dispatch_once_t once;
+    dispatch_once(&once, ^{ int pc = 0; size_t sz = sizeof pc; if (sysctlbyname("hw.perflevel0.physicalcpu", &pc, &sz, NULL, 0) || pc < 2) pc = 2;
+        NSUInteger mc = [(id)g_dev respondsToSelector:@selector(maximumConcurrentCompilationTaskCount)] ? g_dev.maximumConcurrentCompilationTaskCount : 0;
+        t = (int)(mc ? mc : (NSUInteger)pc); if (t > pc - 1) t = pc - 1; if (t > 8) t = 8; if (t < 2) t = 2;
+        MLOG("pipeline compile pools: maximumConcurrentCompilationTaskCount %lu, performance cores %d; base builds on %d utility queues (%s)", (unsigned long)mc, pc, pso_pool_device() ? t : (pc / 2 > 8 ? 8 : pc / 2), pso_pool_device() ? "DM_PSO_POOL=device" : "half the performance cores"); });
+    return t;
+}
 static dispatch_queue_t pp_bg_queue(void) {
     static dispatch_queue_t q[8]; static int n; static _Atomic unsigned rr; static dispatch_once_t once;
     dispatch_once(&once, ^{ int pc = 0; size_t sz = sizeof pc; if (sysctlbyname("hw.perflevel0.physicalcpu", &pc, &sz, NULL, 0) || pc < 2) pc = 2;
         n = pc / 2 > 8 ? 8 : pc / 2;
+        if (pso_pool_total() && pso_pool_device()) n = pso_pool_total();   // T-228 (b) test: the base pool sized from the device (pso_pool_total)
         for (int i = 0; i < n; i++) q[i] = dispatch_queue_create("dm.nvn.pso-bg", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
     return q[atomic_fetch_add(&rr, 1) % (unsigned)n];
 }
@@ -10740,12 +10754,31 @@ static int pso_pend_demand(const pso_key *k, NvShader *vs, NvShader *fs) {
 // T-224 step 0 (DM_PSO_WHOLE): a whole pipeline is built in the background on its own serial utility queues (DM_PSO_WHOLE_Q, default 2), never on the submit thread; until it is
 // ready its draws use the base + specialization pipeline (pso_get_). Built into the same slot table, so the draw takes it with pso_pend_try. Times and counts for mtl_pso_line
 static _Atomic uint64_t g_wh_kicked, g_wh_built, g_wh_ns, g_wh_max_ns, g_wh_fail, g_wh_base_draws, g_wh_taken; static _Atomic int g_wh_run, g_wh_run_max;
-static nvn_hmap g_wh_bad = {.klen = sizeof(pso_key)};   // whole builds that failed: their draws keep the base pipeline (submit thread)
+static nvn_hmap g_wh_bad = {.klen = sizeof(pso_key)};
+static _Atomic uint64_t g_wh_arch_hit, g_wh_arch_cap;   // step 1: whole pipelines taken from the archive / compiled and captured into it
+static int wh_hot_n(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_PSO_WHOLE_HOT"); v = e ? atoi(e) : 64; if (v < 0) v = 0; } return v; }
+static int wh_hot_f(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_PSO_WHOLE_HOT_F"); v = e ? atoi(e) : 120; if (v < 1) v = 1; } return v; }
+static int wh_arch_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_PSO_WHOLE_ARCH"); v = !(e && !strcmp(e, "0")); } return v; }
+// The hot filter (submit thread): draws of a whole key while it has no whole pipeline, counted in windows of wh_hot_f frames; hot at wh_hot_n draws in one window
+typedef struct { uint32_t n; uint64_t f0; } wh_count;
+static nvn_hmap g_wh_hot = {.klen = sizeof(pso_key)};
+static uint64_t g_wh_cold_draws;
+static int wh_hot(const pso_key *k) {
+    if (!wh_hot_n()) return 1;
+    wh_count *c = nvn_hm_get(&g_wh_hot, k); uint64_t f = atomic_load(&g_cur_frame);
+    if (!c) { c = calloc(1, sizeof *c); if (!c) return 1; c->f0 = f; nvn_hm_put(&g_wh_hot, k, c); }
+    if (f - c->f0 >= (uint64_t)wh_hot_f()) { c->f0 = f; c->n = 0; }
+    if (c->n < UINT32_MAX) c->n++;
+    if (c->n >= (uint32_t)wh_hot_n()) return 1;
+    g_wh_cold_draws++; return 0;
+}   // whole builds that failed: their draws keep the base pipeline (submit thread)
 static dispatch_queue_t wh_queue(void) {
     static dispatch_queue_t q[8]; static int n; static _Atomic unsigned rr; static dispatch_once_t once;
-    dispatch_once(&once, ^{ const char *e = getenv("DM_PSO_WHOLE_Q"); n = e ? atoi(e) : 2; if (n < 1) n = 1; if (n > 8) n = 8;
-        for (int i = 0; i < n; i++) q[i] = dispatch_queue_create("dm.nvn.pso-whole", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
-        MLOG("DM_PSO_WHOLE: whole pipelines built in the background on %d serial utility queues; the base pipeline draws until each is ready", n); });
+    dispatch_once(&once, ^{ const char *e = getenv("DM_PSO_WHOLE_Q"); n = e ? atoi(e) : pso_pool_device() ? 1 : 2; if (n < 1) n = 1; if (n > 8) n = 8;
+        int rel = pso_pool_device() ? -15 : 0;   // step 1: below the base builds of the same class (they retire stand-ins; a whole pipeline only speeds up one that draws)
+        for (int i = 0; i < n; i++) q[i] = dispatch_queue_create("dm.nvn.pso-whole", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, rel));
+        MLOG("DM_PSO_WHOLE: whole pipelines built in the background on %d serial utility queues (relative priority %d), hot ones only (%d draws in %d frames; DM_PSO_WHOLE_HOT=0: all), looked up in and captured to the pipeline archive (%s); the base pipeline draws until each is ready",
+             n, rel, wh_hot_n(), wh_hot_f(), wh_arch_on() ? "DM_PSO_WHOLE_ARCH on" : "off"); });
     return q[atomic_fetch_add(&rr, 1) % (unsigned)n];
 }
 static void pso_whole_kick(const pso_key *k, NvShader *vs, NvShader *fs) {
@@ -10758,7 +10791,15 @@ static void pso_whole_kick(const pso_key *k, NvShader *vs, NvShader *fs) {
         pthread_mutex_unlock(&g_pp_mu);
         if (!go) return;
         int r = ++g_wh_run; int m = g_wh_run_max; while (r > m && !atomic_compare_exchange_weak(&g_wh_run_max, &m, r)) {}
-        uint64_t t0 = bp_now(); NSError *e = nil; id<MTLRenderPipelineState> ps = pso_build(d, off, &e); uint64_t dt = bp_now() - t0; g_wh_run--;
+        uint64_t t0 = bp_now(); NSError *e = nil; id<MTLRenderPipelineState> ps = nil;
+        if (wh_arch_on() && g_comp4) {   // step 1: the archive first (a whole pipeline serializes, unlike a specialization), else a compile the archive captures for the next launch
+            MTL4RenderPipelineDescriptor *w = pso_desc4(d, 0, off);
+            if (w) { int vd = 0; for (int i = 0; i < 31 && !vd; i++) vd = d.vertexDescriptor.attributes[i].format != MTLVertexFormatInvalid;
+                ps = arch_lookup(w, vd, NULL); if (ps) g_wh_arch_hit++;
+                else { int cap = 0; ps = arch_capture(w, &e, vd, &cap); if (cap) { g_wh_arch_cap++; arch_note_new(); } } }
+        }
+        if (!ps) ps = pso_build(d, off, &e);
+        uint64_t dt = bp_now() - t0; g_wh_run--; g_pp_done_n++;
         if (ps) { g_wh_built++; g_wh_ns += dt; uint64_t mx = g_wh_max_ns; while (dt > mx && !atomic_compare_exchange_weak(&g_wh_max_ns, &mx, dt)) {} }
         else { g_wh_fail++; RED_ONCE(173, "DM_PSO_WHOLE: a whole pipeline failed to build (%s); its draws keep the base pipeline", e.localizedDescription.UTF8String); }
         pthread_mutex_lock(&g_pp_mu); if (g_pp[slot].gen == gen) { g_pp[slot].ps = ps; g_pp[slot].done = 1; } pthread_cond_broadcast(&g_pp_cv); pthread_mutex_unlock(&g_pp_mu);
@@ -10840,10 +10881,10 @@ void mtl_pso_line(char *o, size_t n) {
     o2 += snprintf(o + o2, n > o2 ? n - o2 : 0, "; draws that waited:");
     for (int i = 0; i < 5; i++) if (g_pw_n[i] > pn[i]) o2 += snprintf(o + o2, n > o2 ? n - o2 : 0, " %s %llu / %.1f ms,", g_pw_why[i], (unsigned long long)(g_pw_n[i] - pn[i]), (g_pw_ns[i] - pns[i]) / 1e6);
     memcpy(pn, g_pw_n, sizeof pn); memcpy(pns, g_pw_ns, sizeof pns);
-    { static uint64_t pk, pb, pt, pd, pf, pt2; uint64_t vk = g_wh_kicked, vb = g_wh_built, vt = g_wh_ns, vd = g_wh_base_draws, vf = g_wh_fail, vt2 = g_wh_taken;
-      if (vk > pk || vd > pd) o2 += snprintf(o + o2, n > o2 ? n - o2 : 0, " whole (DM_PSO_WHOLE): kicked %llu, built %llu / %.1f ms (max %.1f ms so far, at most %d at once), failed %llu, taken %llu, draws on the base pipeline meanwhile %llu;",
-          (unsigned long long)(vk - pk), (unsigned long long)(vb - pb), (vt - pt) / 1e6, g_wh_max_ns / 1e6, (int)g_wh_run_max, (unsigned long long)(vf - pf), (unsigned long long)(vt2 - pt2), (unsigned long long)(vd - pd));
-      pk = vk; pb = vb; pt = vt; pd = vd; pf = vf; pt2 = vt2; }
+    { static uint64_t pk, pb, pt, pd, pf, pt2, pcold, pah, pac; uint64_t vk = g_wh_kicked, vb = g_wh_built, vt = g_wh_ns, vd = g_wh_base_draws, vf = g_wh_fail, vt2 = g_wh_taken;
+      if (vk > pk || vd > pd) o2 += snprintf(o + o2, n > o2 ? n - o2 : 0, " whole (DM_PSO_WHOLE): kicked %llu, built %llu / %.1f ms (max %.1f ms so far, at most %d at once), failed %llu, taken %llu, draws on the base pipeline meanwhile %llu (of them not hot %llu), from the archive %llu, captured %llu;",
+          (unsigned long long)(vk - pk), (unsigned long long)(vb - pb), (vt - pt) / 1e6, g_wh_max_ns / 1e6, (int)g_wh_run_max, (unsigned long long)(vf - pf), (unsigned long long)(vt2 - pt2), (unsigned long long)(vd - pd), (unsigned long long)(g_wh_cold_draws - pcold), (unsigned long long)(g_wh_arch_hit - pah), (unsigned long long)(g_wh_arch_cap - pac));
+      pk = vk; pb = vb; pt = vt; pd = vd; pf = vf; pt2 = vt2; pcold = g_wh_cold_draws; pah = g_wh_arch_hit; pac = g_wh_arch_cap; }
     static uint64_t pca, pcr, pcb, pcl, pcn; uint64_t ca = g_cps_arch, cr = g_cps_run, cb = g_cps_built, cl = g_cps_look_ns, cn = g_cps_build_ns;   // compute pipelines (cps_new)
     if (ca > pca || cr > pcr || cb > pcb)
         snprintf(o + o2, n > o2 ? n - o2 : 0, "; compute pipelines from the archive bundled with the app %llu, from this device's archive %llu, built %llu (%.1f ms looking up, %.1f ms building)",
@@ -11137,7 +11178,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_(NvProg *pr, MTLRe
     if (cached) return cached;
     if (hm_get_id(&g_pso_fail, &k)) return nil;
     if (k.border_spare) {   // T-224 step 0: the whole arm takes its whole pipeline once built in the background (pso_whole_kick), the base + specialization pipeline until then
-        id<MTLRenderPipelineState> wp = nil; int st = hm_get_id(&g_wh_bad, &k) ? 3 : pso_pend_try(&k, &wp);
+        id<MTLRenderPipelineState> wp = nil; int st = hm_get_id(&g_wh_bad, &k) ? 3 : !wh_hot(&k) ? 4 : pso_pend_try(&k, &wp);   // 4: not hot (yet): the base pipeline
         if (st == 2 && wp) { g_wh_taken++; hm_put_id(&g_pso, &k, wp); return wp; }
         if (st == 2) hm_put_id(&g_wh_bad, &k, NSNull.null);
         else if (st == 0) pso_whole_kick(&k, vs, fs);
