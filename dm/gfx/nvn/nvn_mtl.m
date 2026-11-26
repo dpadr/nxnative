@@ -9493,7 +9493,9 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
     if (vs && (k->fsfn == TF_MARK || k->fsfn == GEO_MARK || k->fsfn == DISCARD_MARK)) { d.fragmentFunction = nil; d.rasterizationEnabled = NO; }
     d.rasterSampleCount = k->samples ? k->samples : 1;
     d.alphaToCoverageEnabled = k->a2c;
-    if (fs && fs->rf.reads_prim_id) d.label = PSO_WHOLE;
+    // T-224 step 0 (test host, Paprika 11-25): DM_PSO_WHOLE=1 builds every rasterizing pipeline whole (full colour state, no unspecialized base), to measure what specialization costs in game
+    static int pso_whole = -1; if (pso_whole < 0) { const char *w = getenv("DM_PSO_WHOLE"); pso_whole = w && *w == '1'; if (pso_whole) fprintf(stderr, "[dm] [nvn-mtl] DM_PSO_WHOLE=1: every raster pipeline built whole, no base (T-224 test)\n"); }
+    if (fs && (fs->rf.reads_prim_id || pso_whole)) d.label = PSO_WHOLE;
     for (int i = 0; i < 8; i++) {
         if (!k->cfmt[i]) continue;
         MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i];
