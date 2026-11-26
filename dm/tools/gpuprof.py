@@ -21,7 +21,8 @@ RP = re.compile(r'^ (\d+) (\d+)x(\d+) colors (\d+) depth (\d+) loads (\d+) draws
 CP = re.compile(r'^ after pass (\d+) start ([+-][\d.]+) seg (\d+) copies (\d+) \(uniform updates (\d+)\) dispatches (\d+)')
 FRAME = re.compile(r'\[gpuprof\] frame (\d+): render ([\d.]+) ms, compute / copy ([\d.]+) ms over (\d+) encoders.*?first start to last end ([\d.]+) ms')
 AB = re.compile(r'\[ab\] phase (\d+) (\S+): (\d+) frames, GPU p50 ([\d.]+) / p90 ([\d.]+) / mean ([\d.]+) ms, frame p50 ([\d.]+) / p90 ([\d.]+) / mean ([\d.]+) ms'
-                r'(?:; per frame: attachments load ([\d.]+) MB store ([\d.]+) MB, passes ([\d.]+))?')
+                r'(?:; per frame: attachments load ([\d.]+) MB store ([\d.]+) MB, passes ([\d.]+))?'
+                r'(?:; slot (\d+)/(\d+) \((\w+)\))?')   # the slot: which configuration the phase ran in DM_AB_ORDER's order (hosts from 11-26)
 
 # MTLPixelFormat values the profile prints (fmt <colour 0>/<depth or stencil>; 0 = none)
 MTL_FORMATS = {
@@ -127,16 +128,19 @@ def parse_ab(lines):
         g = m.groups()
         out.append({'phase': int(g[0]), 'config': g[1], 'frames': int(g[2]), 'gpu_p50': float(g[3]), 'gpu_p90': float(g[4]), 'gpu_mean': float(g[5]),
                     'frame_p50': float(g[6]), 'frame_p90': float(g[7]), 'frame_mean': float(g[8]),
-                    'load_mb': float(g[9]) if g[9] else None, 'store_mb': float(g[10]) if g[10] else None, 'passes': float(g[11]) if g[11] else None})
+                    'load_mb': float(g[9]) if g[9] else None, 'store_mb': float(g[10]) if g[10] else None, 'passes': float(g[11]) if g[11] else None,
+                    'slot': int(g[12]) if g[12] else None, 'order': g[14]})
     return out
 
 
 def ab_summary(phases, skip=1):
-    """Median of each value over the phases of each configuration, leaving out the first <skip> phases (loading, first-use pipeline builds)"""
+    """Median of each value over the phases of each configuration, leaving out the first <skip> phases (loading, first-use pipeline builds).
+    An A/A (every phase base) with slots logged is split by slot, the arms an A/B of the same order would have had"""
     by = collections.OrderedDict()
+    aa = all(p['config'] == 'base' for p in phases) and any(p.get('slot') is not None for p in phases)
     for p in phases:
         if p['phase'] < skip: continue
-        by.setdefault(p['config'], []).append(p)
+        by.setdefault('base (slot %d)' % p['slot'] if aa and p.get('slot') is not None else p['config'], []).append(p)
     res = collections.OrderedDict()
     for cfg, ps in by.items():
         r = {'phases': len(ps)}

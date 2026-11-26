@@ -88,6 +88,18 @@ class GpuProf(unittest.TestCase):
         self.assertEqual(list(r), ['BARRIER', 'base'])
         self.assertEqual(r['base']['phases'], 2); self.assertAlmostEqual(r['base']['gpu_p50'], 7.1); self.assertAlmostEqual(r['BARRIER']['gpu_p50'], 7.25)
         self.assertEqual(r['base']['passes'], 150.0)
+        self.assertEqual([p['slot'] for p in phases], [None] * 5)
+
+    def test_ab_slots(self):
+        # hosts from 11-26 log each phase's slot (DM_AB_ORDER): an A/A, every phase base, splits by slot as two arms would; an A/B still groups by its switches
+        aa = [l.replace(', passes 150.0', ', passes 150.0; slot %d/2 (abba)' % s).replace(' BARRIER:', ' base:') for l, s in zip([l for l in LOG if '[ab]' in l], (0, 1, 1, 0, 0))]
+        phases = gpuprof.parse_ab(aa)
+        self.assertEqual([(p['slot'], p['order']) for p in phases], [(0, 'abba'), (1, 'abba'), (1, 'abba'), (0, 'abba'), (0, 'abba')])
+        r = gpuprof.ab_summary(phases, skip=1)
+        self.assertEqual(sorted(r), ['base (slot 0)', 'base (slot 1)'])
+        self.assertEqual((r['base (slot 0)']['phases'], r['base (slot 1)']['phases']), (2, 2))
+        ab = [l.replace(', passes 150.0', ', passes 150.0; slot %d/2 (abba)' % s) for l, s in zip([l for l in LOG if '[ab]' in l], (0, 1, 1, 0, 0))]
+        self.assertEqual(sorted(gpuprof.ab_summary(gpuprof.parse_ab(ab), skip=1)), ['BARRIER', 'base'])
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:

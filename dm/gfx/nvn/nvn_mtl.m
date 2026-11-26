@@ -5920,10 +5920,36 @@ static int rt_range_on(void) { static int v = -1; if (v < 0) { const char *e=get
 // ab = on in every second phase (phase 0 with all of them off), ab:<k>[,<k>...]/<n> = on in the phases whose number modulo n is one of the k (four configurations of two switches: one
 // ab:1,3/4, the other ab:2,3/4). Both configurations then run in the same process, scene and thermal state, which separate runs on a phone cannot give. A switch reads its mode once
 // (sw_mode) and asks sw_on at each use; one that must stay the same over a pass latches it when the pass begins
-static _Atomic long g_ab_phase; static long g_ab_len = -1;
-static long ab_len(void) { if (g_ab_len < 0) { const char *e = getenv("DM_AB"); g_ab_len = e ? atol(e) : 0; if (g_ab_len < 0) g_ab_len = 0; if (g_ab_len) MLOG("DM_AB: switches set to ab alternate every %ld frames (phase 0 with all of them off)", g_ab_len); } return g_ab_len; }
+// The order of the configurations (DM_AB_ORDER). A scripted route replays the same input at the same frame numbers, so its scenes keep the same phase: with the configurations in a
+// fixed rotation (0, 1, 0, 1, ...) every phase number modulo n meets the same stretch of the route, every run. A Castle Town A/A with no switch set to ab measured the odd phases
+// +0.66 ms GPU and +0.76 ms frame time over the even ones, a bias the on arm would carry in every A/B on that route. So by default each cycle of n phases runs the configurations in
+// the reverse order of the cycle before (abba: 0 1 1 0 for ab, 0 1 2 3 3 2 1 0 for ab:k/4): over two cycles each configuration sits once at each phase parity, and a drift linear
+// over the cycle cancels. DM_AB_ORDER=alt keeps the plain rotation (older runs); rand[:seed] runs each cycle in a random order (seeded, logged; phase 0 is no longer always all off)
+static _Atomic long g_ab_phase; static long g_ab_len = -1; static int g_ab_order = -1; static uint64_t g_ab_seed;   // order: 0 alt, 1 abba, 2 rand
+static const char *ab_order_name(void) { return g_ab_order == 0 ? "alt" : g_ab_order == 2 ? "rand" : "abba"; }
+static long ab_len(void) { if (g_ab_len < 0) { const char *e = getenv("DM_AB"); g_ab_len = e ? atol(e) : 0; if (g_ab_len < 0) g_ab_len = 0;
+        const char *o = getenv("DM_AB_ORDER"); g_ab_order = 1;
+        if (o && !strcmp(o, "alt")) g_ab_order = 0;
+        else if (o && !strncmp(o, "rand", 4)) { g_ab_order = 2; g_ab_seed = o[4] == ':' ? strtoull(o + 5, NULL, 0) : (uint64_t)time(NULL); }
+        else if (o && *o && strcmp(o, "abba")) MLOG("[RED] DM_AB_ORDER=%s: not alt, abba or rand[:seed]; abba", o);
+        if (g_ab_len) MLOG("DM_AB: switches set to ab alternate every %ld frames, configurations in %s order%s (DM_AB_ORDER; the [ab] lines name each phase's slot)", g_ab_len, ab_order_name(),
+                           g_ab_order == 2 ? " from a seed" : g_ab_order == 1 ? " (each cycle reversed from the one before; phase 0 with all of them off)" : " (phase 0 with all of them off)");
+        if (g_ab_len && g_ab_order == 2) MLOG("DM_AB_ORDER: seed %#llx (DM_AB_ORDER=rand:%#llx repeats this order)", (unsigned long long)g_ab_seed, (unsigned long long)g_ab_seed); }
+    return g_ab_len; }
+static uint64_t ab_mix(uint64_t x) { x += 0x9e3779b97f4a7c15ull; x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull; x = (x ^ (x >> 27)) * 0x94d049bb133111ebull; return x ^ (x >> 31); }   // splitmix64
+// The configuration (0 .. n-1) phase ph runs, for a switch of n configurations
+static int ab_slot(long ph, int n) {
+    if (n < 2 || ph < 0) return 0;
+    long c = ph / n; int pos = (int)(ph % n);
+    if (g_ab_order == 0) return pos;
+    if (g_ab_order != 2) return (c & 1) ? n - 1 - pos : pos;
+    int perm[16]; for (int i = 0; i < n; i++) perm[i] = i;   // a Fisher-Yates shuffle of the cycle, from the seed and the cycle number
+    uint64_t r = ab_mix(g_ab_seed ^ ab_mix((uint64_t)c * 16 + (uint64_t)n));
+    for (int i = n - 1; i > 0; i--) { r = ab_mix(r); int j = (int)(r % (uint64_t)(i + 1)), t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
+    return perm[pos];
+}
 enum { SW_MAX = 8 }; static const char *g_sw_name[SW_MAX]; static int g_sw_mode[SW_MAX], g_sw_n;
-static inline int sw_on_at(int m, long ph) { if (m < 2) return m; int n = (m - 2) & 15, mask = (m - 2) >> 4; return mask >> (ph % n) & 1; }
+static inline int sw_on_at(int m, long ph) { if (m < 2) return m; int n = (m - 2) & 15, mask = (m - 2) >> 4; return mask >> ab_slot(ph, n) & 1; }
 // The mode of switch <name>: 0 off, 1 on, 2 + n + 16 * mask = on in the phases whose number modulo n is in mask; ab without DM_AB is off
 static int sw_mode(const char *name, int dflt) {
     const char *e = getenv(name); int m = dflt, mask = 2, n = 2;
@@ -5963,9 +5989,10 @@ static void ab_report(long ph) {
     for (int i = 0; i < g_sw_n && o < sizeof on; i++) if (g_sw_mode[i] >= 2 && sw_on_at(g_sw_mode[i], ph)) {
         const char *nm = g_sw_name[i]; if (!strncmp(nm, "DM_NVN_", 7)) nm += 7; else if (!strncmp(nm, "DM_", 3)) nm += 3;
         o += (size_t)snprintf(on + o, sizeof on - o, "%s%s", o ? "," : "", nm); }
-    MLOG("[ab] phase %ld %s: %d frames, GPU p50 %.2f / p90 %.2f / mean %.2f ms, frame p50 %.2f / p90 %.2f / mean %.2f ms; per frame: attachments load %.0f MB store %.0f MB, passes %.1f",
+    int sn = 2; for (int i = 0; i < g_sw_n; i++) if (g_sw_mode[i] >= 2) { sn = (g_sw_mode[i] - 2) & 15; break; }   // the slot: which configuration this phase ran; an A/A (no switch set to ab) is split by it as by 2 arms
+    MLOG("[ab] phase %ld %s: %d frames, GPU p50 %.2f / p90 %.2f / mean %.2f ms, frame p50 %.2f / p90 %.2f / mean %.2f ms; per frame: attachments load %.0f MB store %.0f MB, passes %.1f; slot %d/%d (%s)",
          ph, o ? on : "base", m, g[m / 2], g[m * 9 / 10], gs / m, fr[m / 2], fr[m * 9 / 10], fs / m,
-         (g_ab_bw1[0] - g_ab_bw0[0]) / nf / 1048576.0, (g_ab_bw1[1] - g_ab_bw0[1]) / nf / 1048576.0, (g_ab_pass1 - g_ab_pass0) / nf);
+         (g_ab_bw1[0] - g_ab_bw0[0]) / nf / 1048576.0, (g_ab_bw1[1] - g_ab_bw0[1]) / nf / 1048576.0, (g_ab_pass1 - g_ab_pass0) / nf, ab_slot(ph, sn), sn, ab_order_name());
     { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); MLOG("[ab] phase %ld ends at epoch %.3f", ph, ts.tv_sec + ts.tv_nsec * 1e-9); }   // splits gpustate / thermlog (wall clock) by phase (as on the T-185 branch)
     free(g); free(fr);
 }
