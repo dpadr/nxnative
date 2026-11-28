@@ -17631,7 +17631,14 @@ static void sub_cut(void) {
 // clear and leave the attachment unstored while the reopened pass still loads it. A split is taken only when sub_cut will commit after it (sub_cut_ready): otherwise the pass would be
 // stored and loaded for nothing (DM_NVN_CUT=0, or above DM_NVN_PASS_SPLIT)
 static uint64_t g_pass_splits, g_split_pass; static int g_split_n;   // g_split_n: splits of the pass g_split_pass so far
-static int pass_split_draws(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_PASS_SPLIT"); v = e ? atoi(e) : 256; } return v; }
+// T-239 head-to-head (test only): DM_NVN_PASS_SPLIT_B=<draws> with DM_NVN_PASS_SPLIT_B_ON=ab gives the switch's on phases that threshold and its off phases DM_NVN_PASS_SPLIT,
+// so two thresholds share one in-run A/B (B equal to DM_NVN_PASS_SPLIT is its A/A); without DM_NVN_PASS_SPLIT_B the threshold is DM_NVN_PASS_SPLIT in every phase
+static int pass_split_draws(void) {
+    static int v = -1, b = -1, m = 0;
+    if (v < 0) { const char *e = getenv("DM_NVN_PASS_SPLIT"); v = e ? atoi(e) : 256;
+        const char *eb = getenv("DM_NVN_PASS_SPLIT_B"); if (eb) { b = atoi(eb); m = sw_mode("DM_NVN_PASS_SPLIT_B_ON", 1);
+            MLOG("pass split: threshold %d draws where DM_NVN_PASS_SPLIT_B_ON is on, %d elsewhere (T-239 head-to-head)", b, v); } }
+    return b >= 0 && sw_on(m) ? b : v; }
 static int pass_split_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_PASS_SPLIT_MAX"); v = e ? atoi(e) : 2; } return v; }   // per NVN pass: each split stores and loads its attachments
 static void pass_split_try(void) {
     int n = pass_split_draws();
