@@ -16,7 +16,7 @@ static void fill(pso_key *k, unsigned seed) {
 
 int main(void) {
     for (unsigned seed = 1; seed <= 3; seed++) {
-        pso_key k; fill(&k, seed); k.early_read_only = seed == 2; k.pool_mark_off = seed == 3; pso_key_norm(&k, seed & 1);   // keys are made normalized (pso_key_fill), and a parse normalizes
+        pso_key k; fill(&k, seed); k.early_read_only = seed == 2; k.pool_mark_off = seed == 3; k.sb_fits = seed == 1; pso_key_norm(&k, seed & 1);   // keys are made normalized (pso_key_fill), and a parse normalizes
         NvShader *vs = [NvShader new], *fs = [NvShader new];
         vs->stage = (int)seed; fs->stage = (int)(seed + 1);
         snprintf(vs->key, sizeof vs->key, "vs-%u", seed); snprintf(fs->key, sizeof fs->key, "fs-%u", seed);
