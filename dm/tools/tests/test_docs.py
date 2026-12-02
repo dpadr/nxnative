@@ -100,6 +100,16 @@ class PatchIndex(unittest.TestCase):
         self.assertLessEqual({'programs', 'op_mode', 'fps_target', 'tex_flush_upload'}, keys)
 
 
+class ToolsIndex(unittest.TestCase):
+    def test_tools_tsv_rows_are_whole_and_point_at_files(self):
+        lines = (REPO / 'docs/tools.tsv').read_text().splitlines()
+        self.assertEqual(lines[0].split('\t'), ['name', 'path', 'category', 'scope', 'summary', 'entry_cmd'])
+        for line in lines[1:]:
+            f = line.split('\t')
+            self.assertEqual(len(f), 6, f'docs/tools.tsv: row needs 6 fields: {line[:60]}')
+            self.assertTrue((REPO / f[1]).is_file(), f'docs/tools.tsv: {f[1]} does not exist')
+
+
 class Length(unittest.TestCase):
     def test_entry_points_stay_short(self):
         words = lambda p: len(p.read_text().split())
