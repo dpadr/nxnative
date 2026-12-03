@@ -12,6 +12,27 @@ import dmsh_abi as abi, dmsh_side
 # and its saturation gives 0, as Metal's precise:: functions (IEEE fmin / fmax) do on every GPU. The M4 Pro's fast ones happen to agree, an A20 Pro's do not: Super Mario Galaxy 2's
 # GX lighting takes max(0, NaN) from light directions left at zero, and the half of Mario its fill light faces came out white on the iPhone (GitHub issue 72; vk_shaders.py PRECISE)
 def precise(msl): return re.sub(r'\bfast::(min|max|clamp)\(', r'precise::\1(', msl)
+_UC_NEG = {'>=': '<', '>': '<=', '<': '>=', '<=': '>'}
+def unordered_compare(msl):   # the Switch's unordered compare (FSETP / FSET .GEU, .GTU, .LTU, .LEU), which the translator writes as five statements
+    """bool A = X op Y; bool B = isnan(X); bool C = A || B; bool D = isnan(Y); bool E = C || D;  (op: >= > < <=; == is not one negation)
+    is one IEEE predicate, (X op Y) or unordered == !(X inverse-op Y): E becomes that, exact for every input (NaN on either side makes the inverse compare false). The other four
+    statements stay; the compiler drops them when nothing else reads them."""
+    L = msl.split('\n'); cmp_, isn, or_ = {}, {}, {}
+    for i, l in enumerate(L):
+        m = re.match(r'\s*bool (_\d+) = (.+) (>=|<=|>|<) (.+);$', l)
+        if m and '||' not in l and '&&' not in l: cmp_[m.group(1)] = (m.group(2), m.group(3), m.group(4))
+        m = re.match(r'\s*bool (_\d+) = isnan\((.+)\);$', l)
+        if m: isn[m.group(1)] = m.group(2)
+        m = re.match(r'(\s*)bool (_\d+) = (_\d+) \|\| (_\d+);$', l)
+        if m: or_[m.group(2)] = (m.group(3), m.group(4), i, m.group(1))
+    for e, (c, d, i, ind) in or_.items():
+        if c not in or_ or d not in isn: continue
+        a, b = or_[c][0], or_[c][1]
+        if a not in cmp_ or b not in isn: continue
+        x, op, y = cmp_[a]
+        if not (isn[b] == x and isn[d] == y) and {isn[b], isn[d]} != {x, y}: continue
+        L[i] = f'{ind}bool {e} = !({x} {_UC_NEG[op]} {y});'
+    return '\n'.join(L)
 
 PER_VERTEX_BASE = 64   # the translator's Declarations.PerVertexLocationBase: dm_pv<L>_<v> is at user(locn<64 + 3L + v>), past every attribute's own location
 PER_VERTEX_IN = re.compile(r'\n    float4 dm_pv(\d+)_([012]) \[\[user\(locn(\d+)\)(?:, flat)?\]\];')
