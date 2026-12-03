@@ -207,6 +207,11 @@
 // GPU-side read marks (no budget-deferred, stand-in, or evicted pool entries and outside periodic usage probes). Removing the device atomic restores Apple Silicon TBDR hidden surface removal
 // on opaque pool fragments and hardware early-Z rejection on discarding pool fragments, and removes the per-sample bitmap load across all stages (nvn_mtl.m pool_mark_off, FN_OFF_POOL_MARK)
 #define DMSH_POOL_MARK_FC 218
+// The render-scale table's function constant (bool, every stage; dm/gfx/tools/dmsh_rewrite.py render_scale_one): true says every entry of the support buffer's render-scale
+// table (Ryujinx's _m5, 73 floats at a 16-byte stride) holds 1.0, which nvn_mtl.m's support-buffer fill writes; then each read of it is the constant 1.0 and the scaled
+// texelFetch / gl_FragCoord paths fold away. The host sets it (dm_rscale_one) only beside that fill; undefined, every read loads the table as before. Index 219 is
+// the one free between DMSH_POOL_MARK_FC and DMSH_MWA_FC
+#define DMSH_RSCALE_FC 219
 // The bounded storage buffers' function constant (bool, shaders with a length table, dmsh_rewrite.py sb_fits): true compiles out the length-table tests (DMSH_SBLEN_BANK) and the sparse page
 // lookup, for a pipeline whose shaders have only seen SBUFP / UBOP bindings of known size inside the Metal buffer that holds them (nvn_mtl.m sb_note, FN_OFF_SB). False or undefined: every access is tested.
 // 221, not 219: 219 belongs to the render-scale table's function constant (DMSH_RSCALE_FC)
