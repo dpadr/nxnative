@@ -50,6 +50,8 @@ void mtl_res_snapshot(mtl_res_count *out);
 // One submit: begin -> several operations -> commit (returns the fence value at which this submit completes)
 void mtl_prepare(void);                                // the first submission's prepare step (prewarm, pipeline prebuild): no GPU work, called outside the graphics gate
 void mtl_sub_begin(void);
+int mtl_gate_probe_on(void);   // DM_NVN_GATE_PROBE (T-207): logs the time from the game's signal of a CPU-set gate to the GPU starting the work behind it
+void mtl_gate_mark(uint64_t set, uint64_t passed);   // the submission being encoded is the first behind a CPU-set gate the game signalled at guest ns set, the replay passed at passed
 void mtl_sub_ready(uint64_t guest_ns);   // the guest ns the submission being encoded was ready to run: its submit, or a wait it held for passing (counter timestamps: sub_place)
 void mtl_queue_activate(uint64_t serial);              // submit lock held: restore this queue's persistent GPU state
 void mtl_queue_forget(uint64_t serial);                // finalize: discard its state, including guest object pointers
