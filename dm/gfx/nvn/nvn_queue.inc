@@ -17,6 +17,7 @@ typedef struct nq_node {
     tex_t texture; double period; int crop[4]; unsigned present_flags;   // NQ_PRESENT: HDR and origin when the game queued the frame
     mtl_ubq *ubq;   // NQ_COMMANDS: submit-time uniform snapshots in pooled GPU buffers (mtl_ubq_take)
     uint64_t gate_set; unsigned gate;   // NQ_EVENT, DM_NVN_GATE_PROBE: the wait held on a word no GPU write ever set (a CPU-set gate), and guest ns the game's signal released it
+    unsigned rp; uint64_t rp_t0, rp_n0, rp_b0;   // DM_NVN_REORDER_PROBE (T-281): NQ_COMMANDS: NQ_RP_* tags; a gate's NQ_EVENT: guest ns it began to hold, the commands after it (and their bytes) published then
 } nq_node;
 typedef struct nq_owned { struct nq_owned *next; unsigned kind; uint64_t data[]; } nq_owned;
 // An empty open job stays at the head of its queue until more nodes arrive.
@@ -57,6 +58,7 @@ static void nq_as_snapshot(nq_job *j,p_as_build *p) {
 }
 typedef struct nq_queue {
     struct nq_queue *next; uint64_t serial, physical, present, copy, wait_passed, gate_set, gate_pass; int origin;   // wait_passed: guest ns a wait it held for passed (mtl_sub_ready)
+    uint64_t rp[8];   // DM_NVN_REORDER_PROBE: its last gate's counts (nq_rp_release), handed to mtl_reorder_gate with the first submission behind it
     nq_job *first, *last; nq_receipt *tail;
 } nq_queue;
 static pthread_mutex_t nq_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -100,6 +102,29 @@ static nq_event_write *nq_event_writes;
 enum { NQ_GPU_WORDS = 512 };
 static volatile uint32_t *nq_gpu_words[NQ_GPU_WORDS]; static unsigned nq_gpu_nwords;
 static int nq_gpu_word(volatile uint32_t *word) { for(unsigned i=0;i<nq_gpu_nwords;i++) if(nq_gpu_words[i]==word) return 1; return nq_gpu_nwords>=NQ_GPU_WORDS; }   // full: unknown, not a gate
+// DM_NVN_REORDER_PROBE=1 (T-281, logging only; implies DM_NVN_GATE_PROBE): while a queue is held at a CPU-set gate, the work that could have been sent to the GPU before the release.
+// (b) on the held queue: the NQ_COMMANDS nodes after the gate, published (the producer's staged nodes are not visible), up to the first node that is a wait of its own (event or sync)
+// or a present. That is an UPPER BOUND: a command after a CPU-set gate may read memory the game's CPU writes before its signal (mapped pools; the reason nq_pending_events exists), which
+// the host does not track, so no node is proven independent. Tagged NQ_RP_START if published when the hold began (available for the whole hold), NQ_RP_REL if published by its release.
+// (a) other queues: the replay already runs other queues' ready work while one is held (the scan passes a held head); NQ_RP_OTHER tags each submission it ran from another queue while a
+// gate was held (work that already filled the gap), and at the release the ready NQ_COMMANDS chains at other queues' heads are counted (work that could still have gone first)
+enum { NQ_RP_START = 1, NQ_RP_REL = 2, NQ_RP_OTHER = 4 };
+int mtl_reorder_probe_on(void); void mtl_reorder_gate(const uint64_t *v); void mtl_reorder_tag(unsigned tag);   // nvn_mtl.m
+static unsigned nq_rp_held; static nq_queue *nq_rp_q;   // gates holding now, and the queue of the last that began (under nq_mu)
+// The NQ_COMMANDS chain from n (in job j and the jobs after it; fences pass, any wait or present ends it), tagged; skip: leave out its first submission (on the held queue, the one the
+// gate releases, which T-207's [gate] gap ends at)
+static void nq_rp_scan(nq_node *n,nq_job *j,unsigned tag,int skip,uint64_t *count,uint64_t *bytes) {
+    for(;;) {
+        for(;n;n=n->next) { if(n->kind==NQ_FENCE) continue; if(n->kind!=NQ_COMMANDS) return; if(skip) { skip=0; continue; } n->rp|=tag; ++*count; *bytes+=n->length; }
+        if(!j || !(j=j->next)) return; n=j->first;
+    }
+}
+static void nq_rp_release(nq_queue *q,nq_job *j,nq_node *gate) {   // the gate's wait passes: count what could have gone first (q->rp: hold ns, set ns, b at start n/bytes, b at release n/bytes, a ready n/bytes)
+    uint64_t n1=0,b1=0,an=0,ab=0; if(nq_rp_held) nq_rp_held--;
+    nq_rp_scan(gate->next,j,NQ_RP_REL,1,&n1,&b1);
+    for(nq_queue *o=nq_queues;o;o=o->next) if(o!=q && o->first && o->first->first) nq_rp_scan(o->first->first,o->first,0,0,&an,&ab);
+    q->rp[0]=gate->rp_t0; q->rp[1]=gate->rp_n0; q->rp[2]=gate->rp_b0; q->rp[3]=n1; q->rp[4]=b1; q->rp[5]=an; q->rp[6]=ab; q->rp[7]=1;
+}
 static uint64_t nq_event_pending(volatile uint32_t *word) { for(nq_event_write *w=nq_event_writes;w;w=w->next) if(w->word==word) return w->fence; return 0; }
 static nq_event_write *nq_event_write_of(volatile uint32_t *word) { nq_event_write *w=nq_event_writes; while(w && w->word!=word) w=w->next; return w; }
 static void nq_event_issued(volatile uint32_t *word,uint64_t fence,unsigned mode,uint32_t value) {
@@ -221,7 +246,8 @@ static void *nq_worker(void *unused) {
                     if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) { n->wait_fence=queued->fence; break; }
                     if(predecessor>mtl_completed_fence() || !nq_predicate(atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode,n->value)) {
                         // A queue held more than 5 s by one event wait: what it waits for, since the game's own GPU watchdog acts on the fences behind it (PRAGMATA aborts after 15 s)
-                        uint64_t t=now_ns(); if(!n->wait_since) { n->wait_since=t; n->gate=mtl_gate_probe_on() && !nq_gpu_word(n->event); }
+                        uint64_t t=now_ns(); if(!n->wait_since) { n->wait_since=t; n->gate=mtl_gate_probe_on() && !nq_gpu_word(n->event);
+                            if(n->gate && mtl_reorder_probe_on()) { n->rp_t0=guest_ns(); nq_rp_held++; nq_rp_q=q; nq_rp_scan(n->next,j,NQ_RP_START,1,&n->rp_n0,&n->rp_b0); } }
                         else if(t-n->wait_since>5000000000ull && !n->wait_said) { static _Atomic int said; n->wait_said=1; if(atomic_fetch_add(&said,1)<8)
                             LOG("[RED] queue %llu: an event wait has held it %.1f s: word %p is %#x, waiting for %s %#x; a GPU write of it is %s",(unsigned long long)q->serial,(t-n->wait_since)/1e9,(void *)n->event,
                                 atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode==0?"equal to":"at least",n->value,predecessor>mtl_completed_fence()?"queued, not completed":"not queued"); }
@@ -259,8 +285,9 @@ static void *nq_worker(void *unused) {
             if(n->next_receipt && n->next_receipt->fence>f) f=n->next_receipt->fence;
             if(!gl_fence && f>q->physical) q->physical=f;
         }
-        if((n->kind==NQ_SYNC || n->kind==NQ_EVENT) && n->wait_since) { q->wait_passed=guest_ns(); if(n->gate) { q->gate_pass=q->wait_passed; q->gate_set=n->gate_set ? n->gate_set : q->wait_passed; } }   // the GPU could not start what follows before this either
+        if((n->kind==NQ_SYNC || n->kind==NQ_EVENT) && n->wait_since) { q->wait_passed=guest_ns(); if(n->gate) { q->gate_pass=q->wait_passed; q->gate_set=n->gate_set ? n->gate_set : q->wait_passed; if(mtl_reorder_probe_on()) nq_rp_release(q,j,n); } }   // the GPU could not start what follows before this either
         if(n->kind==NQ_FENCE) nq_publish(n->receipt,q->physical);
+        if(n->kind==NQ_COMMANDS && nq_rp_held && q!=nq_rp_q && mtl_reorder_probe_on()) n->rp|=NQ_RP_OTHER;   // another queue's work ran while a gate held
         pthread_mutex_unlock(&nq_mu);
         if(wait_phys || wait_copy) mtl_present_wait_texture(wait_phys,wait_copy);
         uint64_t fence=0, present=0, copy=0;
@@ -280,7 +307,8 @@ static void *nq_worker(void *unused) {
                 uint64_t handle=(uintptr_t)n->bytes;
                 nvn_cap_submit(1,&handle);
                 mtl_sub_begin(); mtl_sub_ready(j->submitted>q->wait_passed?j->submitted:q->wait_passed); nvn_ft_poll();
-                if(q->gate_pass) { mtl_gate_mark(q->gate_set,q->gate_pass); q->gate_pass=q->gate_set=0; }   // DM_NVN_GATE_PROBE: the first submission behind a CPU-set gate
+                if(q->gate_pass) { mtl_gate_mark(q->gate_set,q->gate_pass); q->gate_pass=q->gate_set=0; if(q->rp[7]) { mtl_reorder_gate(q->rp); q->rp[7]=0; } }   // DM_NVN_GATE_PROBE: the first submission behind a CPU-set gate
+                if(n->rp) mtl_reorder_tag(n->rp);   // DM_NVN_REORDER_PROBE
                 mtl_exec_rest(NULL,0); mtl_ubq_set(n->ubq); mtl_exec(n->bytes); mtl_ubq_set(NULL); fence=mtl_sub_commit();
             } else {
                 nvn_cap_present(&n->texture,n->crop);

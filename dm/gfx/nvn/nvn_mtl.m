@@ -3831,7 +3831,7 @@ static void cbs_fly_report(uint64_t fence); static void cbs_fly_put(uint64_t fen
 static void lc_land(void); static void lc_take_rt(void); static int g_nlc;   // lazy clears (lc_push): land / take the waiting ones, and how many wait
 // A submission's CPU-side writes at its end (events, samples-passed and counter reports): run once, by its feedback handler or, when a game's SyncWait wakes on the
 // GPU's own signal of the fence first, by that waiter (DM_NVN_FAST_WAKE, on by default): the feedback handler comes 0.26 ms after the GPU end on an M2 Max
-typedef struct { _Atomic uint64_t fence; _Atomic int claimed; size_t n; post_op *ops; void *gml; seg_clk *sc; uint32_t seg_last; uint64_t t_commit, t_ready, gate_set, gate_pass, t_beg, gframe; } post_rec;   // gml: retained write logs; t_commit: guest ns when committed; t_ready: when ready to run (0 = not known)
+typedef struct { _Atomic uint64_t fence; _Atomic int claimed; size_t n; post_op *ops; void *gml; seg_clk *sc; uint32_t seg_last; uint64_t t_commit, t_ready, gate_set, gate_pass, t_beg, gframe; unsigned rp_tag, rp_has; uint32_t rp_draws, rp_disp; uint64_t rp_gate[7]; } post_rec;   // gml: retained write logs; t_commit: guest ns when committed; t_ready: when ready to run (0 = not known)
 // One record per submission in flight: mtl_sub_begin lets at most ALLOC_MAX allocators of ALLOC_SHARE submissions each stand uncompleted, so the submission that reuses a slot
 // comes after the one that last held it has completed and run its writes (post_complete runs every record up to a fence before it raises g_done). 128 records, sized for one
 // allocator per submission, wrapped once allocators were shared (PR #2090): Super Mario Party's 70-80 submissions a frame overran them two frames behind the feedback (PR #2469)
@@ -3855,7 +3855,14 @@ static uint64_t g_line_fence, g_line_end;   // the last submission placed, and t
 // nvn_queue.inc), the time from the signal to the GPU starting it (gap), the part of it the GPU sat idle (min of gap and the GPU's idle since the previous submission ended: what
 // translating ahead could hide), its translation (encoding begin to commit) and the replay's wake (signal to the wait passing). One [gate] line every 600 presented frames: gates a frame
 // and per-frame sums (mean / p50 / p90, frames without a gate count as 0), per-gate p50 / p90. Off: one load of a cached flag per submission and per held event wait
-int mtl_gate_probe_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_GATE_PROBE"); v = e && atoi(e) > 0; if (v) MLOG("DM_NVN_GATE_PROBE=1: [gate] lines every 600 frames"); } return v; }
+int mtl_reorder_probe_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_REORDER_PROBE"); v = e && atoi(e) > 0 ? atoi(e) : 0; if (v) MLOG("DM_NVN_REORDER_PROBE=%d: [reorder] lines every 600 frames, beside [gate]%s", v, v > 1 ? "; the first 64 gates one by one" : ""); } return v; }
+int mtl_gate_probe_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_GATE_PROBE"); v = (e && atoi(e) > 0) || mtl_reorder_probe_on(); if (v) MLOG("DM_NVN_GATE_PROBE=1: [gate] lines every 600 frames"); } return v; }
+// DM_NVN_REORDER_PROBE (T-281, logging only; nvn_queue.inc nq_rp_scan says what each tag counts): the replay hands the counts of each CPU-set gate with the first submission behind it
+// (mtl_reorder_gate: hold start, b at hold start n / bytes, b at release n / bytes, other queues ready at release n / bytes) and tags the submissions counted (mtl_reorder_tag); the
+// GPU time of each tagged submission is its own, measured when it ran (segment clocks), so a bound says how much GPU work existed, not when the replay could have encoded it
+static unsigned g_rp_tag, g_rp_has; static uint32_t g_rp_d0, g_rp_x0; static uint64_t g_rp_gate[7];   // replay thread, for the submission being encoded
+void mtl_reorder_gate(const uint64_t *v) { memcpy(g_rp_gate, v, sizeof g_rp_gate); g_rp_has = 1; }
+void mtl_reorder_tag(unsigned tag) { g_rp_tag = tag; g_rp_d0 = (uint32_t)g_stat_draw; g_rp_x0 = g_gp_disp; }   // draws and dispatches the replay translates for it: counted from here to its commit
 static uint64_t g_gate_set, g_gate_pass, g_sub_tbeg;   // replay thread: mtl_gate_mark for the submission being encoded, and when it was called (translation begins: mtl_exec)
 void mtl_gate_mark(uint64_t set, uint64_t passed) { g_gate_set = set; g_gate_pass = passed; g_sub_tbeg = guest_ns(); }
 uint64_t mtl_present_count(void);
@@ -3867,11 +3874,56 @@ static void gp_pct(double *v, size_t n, double *mean, double *p50, double *p90) 
     *mean = n ? t / n : 0; if (!n) { *p50 = *p90 = 0; return; }
     qsort(v, n, sizeof *v, gp_cmp); *p50 = v[n / 2]; *p90 = v[(n * 9) / 10 < n ? (n * 9) / 10 : n - 1];
 }
+// DM_NVN_REORDER_PROBE accounting, under g_post_mu with gate_probe. Records complete in fence order: other queues' submissions run during a hold (NQ_RP_OTHER) come before the gate's
+// first submission and wait in g_rp_pend; the after-gate ones (NQ_RP_START / NQ_RP_REL) come after it and go to the open gate (g_rp_cur), which the next gate's record closes into
+// the window of its own frame. A gate's fill bound is min(the GPU idle behind it (gate_probe's hideable), the GPU time of that work): what reordering alone could fill, at most
+enum { RP_START, RP_REL, RP_OTHER };
+static struct { int open; uint64_t frame; double hide, hold, ms[3]; uint64_t sub[3], draws, disp, v[7]; } g_rp_cur;
+static struct { double ms; uint64_t sub; } g_rp_pend;
+static struct { uint64_t n, said; double ms[3][GP_WIN], fill[2][GP_WIN], g_hold[GP_GATES], g_n0[GP_GATES], g_n1[GP_GATES], g_kb1[GP_GATES], g_draws[GP_GATES], g_disp[GP_GATES], g_aleft[GP_GATES], g_ms1[GP_GATES]; } g_rp_win;
+static double rp_gpu_ms(const post_rec *r, uint64_t s, uint64_t c1) {   // the submission's GPU span: its first command buffer's start to its last one's end (segment clocks), else to feedback's end
+    uint64_t e = 0; if (r->sc && r->sc->ncm) e = atomic_load(&r->sc->t[r->sc->cm[r->sc->ncm - 1]][1]);
+    if (!e) e = c1; return s && e > s ? (e - s) / 1e6 : 0;
+}
+static void rp_add(const post_rec *r, double ms) {
+    if (r->rp_tag & 4) { g_rp_pend.ms += ms; g_rp_pend.sub++; }   // NQ_RP_OTHER
+    if (!g_rp_cur.open) return;
+    if (r->rp_tag & 1) { g_rp_cur.ms[RP_START] += ms; g_rp_cur.sub[RP_START]++; }
+    if (r->rp_tag & 2) { g_rp_cur.ms[RP_REL] += ms; g_rp_cur.sub[RP_REL]++; g_rp_cur.draws += r->rp_draws; g_rp_cur.disp += r->rp_disp; }
+}
+static void rp_close(uint64_t f0) {
+    __typeof__(g_rp_cur) *c = &g_rp_cur; if (!c->open) return; c->open = 0;
+    if (mtl_reorder_probe_on() > 1 && g_rp_win.said < 64) { g_rp_win.said++;
+        MLOG("[reorder] gate at frame %llu: held %.3f ms, GPU idle behind it %.3f ms; after it on its queue (upper bound): %llu submissions published at hold start (%.3f GPU ms), %llu by release (%llu KB, %.3f GPU ms, %llu draws, %llu dispatches); other queues: %llu submissions ran during the hold (%.3f GPU ms), %llu ready at release",
+             (unsigned long long)c->frame, c->hold, c->hide, (unsigned long long)c->v[1], c->ms[RP_START], (unsigned long long)c->v[3], (unsigned long long)(c->v[4] >> 10), c->ms[RP_REL], (unsigned long long)c->draws, (unsigned long long)c->disp,
+             (unsigned long long)c->sub[RP_OTHER], c->ms[RP_OTHER], (unsigned long long)c->v[5]); }
+    if (!f0 || c->frame < f0 || c->frame >= f0 + GP_WIN) return;
+    size_t f = c->frame - f0, n = g_rp_win.n++;
+    for (int k = 0; k < 3; k++) g_rp_win.ms[k][f] += c->ms[k];
+    g_rp_win.fill[0][f] += c->ms[RP_START] < c->hide ? c->ms[RP_START] : c->hide; g_rp_win.fill[1][f] += c->ms[RP_REL] < c->hide ? c->ms[RP_REL] : c->hide;
+    if (n < GP_GATES) { g_rp_win.g_hold[n] = c->hold; g_rp_win.g_n0[n] = c->v[1]; g_rp_win.g_n1[n] = c->v[3]; g_rp_win.g_kb1[n] = c->v[4] / 1024.0; g_rp_win.g_draws[n] = c->draws; g_rp_win.g_disp[n] = c->disp; g_rp_win.g_aleft[n] = c->v[5]; g_rp_win.g_ms1[n] = c->ms[RP_REL]; }
+}
+static void rp_open(const post_rec *r, double hide) {
+    __typeof__(g_rp_cur) *c = &g_rp_cur; memset(c, 0, sizeof *c); c->open = 1; c->frame = r->gframe; c->hide = hide;
+    if (r->rp_has) { memcpy(c->v, r->rp_gate, sizeof c->v); c->hold = r->gate_pass > c->v[0] && c->v[0] ? (r->gate_pass - c->v[0]) / 1e6 : 0; }
+    c->ms[RP_OTHER] = g_rp_pend.ms; c->sub[RP_OTHER] = g_rp_pend.sub; g_rp_pend.ms = 0; g_rp_pend.sub = 0;
+}
+static void rp_print(uint64_t f0) {
+    double m[7][3], g[8][3]; size_t ng = g_rp_win.n < GP_GATES ? g_rp_win.n : GP_GATES;
+    double *pf[5] = {g_rp_win.ms[RP_START], g_rp_win.ms[RP_REL], g_rp_win.fill[0], g_rp_win.fill[1], g_rp_win.ms[RP_OTHER]}; for (int k = 0; k < 5; k++) gp_pct(pf[k], GP_WIN, &m[k][0], &m[k][1], &m[k][2]);
+    double *pg[8] = {g_rp_win.g_hold, g_rp_win.g_n0, g_rp_win.g_n1, g_rp_win.g_kb1, g_rp_win.g_draws, g_rp_win.g_disp, g_rp_win.g_aleft, g_rp_win.g_ms1}; for (int k = 0; k < 8; k++) gp_pct(pg[k], ng, &g[k][0], &g[k][1], &g[k][2]);
+    MLOG("[reorder] frames %llu-%llu: %.2f gates a frame; per frame GPU ms (mean/p50/p90): after-gate upper bound published at hold start %.3f/%.3f/%.3f, by release %.3f/%.3f/%.3f; fill bound min(idle, it) at hold start %.3f/%.3f/%.3f, by release %.3f/%.3f/%.3f; other queues ran during holds %.3f/%.3f/%.3f; per gate (p50/p90): held ms %.3f/%.3f, after-gate submissions at hold start %.0f/%.0f, by release %.0f/%.0f (KB %.0f/%.0f, GPU ms %.3f/%.3f, draws %.0f/%.0f, dispatches %.0f/%.0f), other queues ready at release %.0f/%.0f",
+         (unsigned long long)f0, (unsigned long long)(f0 + GP_WIN - 1), (double)g_rp_win.n / GP_WIN, m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2], m[3][0], m[3][1], m[3][2], m[4][0], m[4][1], m[4][2],
+         g[0][1], g[0][2], g[1][1], g[1][2], g[2][1], g[2][2], g[3][1], g[3][2], g[7][1], g[7][2], g[4][1], g[4][2], g[5][1], g[5][2], g[6][1], g[6][2]);
+}
 static void gate_probe(const post_rec *r, uint64_t c0, uint64_t c1) {
     __typeof__(g_gp_win) *w = &g_gp_win;
     uint64_t s = c0; if (r->sc && r->sc->ncm) s = atomic_load(&r->sc->t[r->sc->cm[0]][0]);   // its first command buffer's GPU start (as sub_place)
     uint64_t prev = w->prev_end; if (c1 > w->prev_end) w->prev_end = c1;
+    int rp = mtl_reorder_probe_on();
+    if (rp && r->rp_tag && !r->gate_pass) rp_add(r, rp_gpu_ms(r, s, c1));
     if (!r->gate_pass || !s) return;
+    if (rp) rp_close(w->f0);
     if (r->gframe >= w->f0 + GP_WIN) {
         if (w->f0) {
             double m[4][3], g[3][3]; size_t ng = w->n < GP_GATES ? w->n : GP_GATES;
@@ -3880,11 +3932,14 @@ static void gate_probe(const post_rec *r, uint64_t c0, uint64_t c1) {
             MLOG("[gate] frames %llu-%llu: %.2f gates a frame; per frame ms (mean/p50/p90): gap %.3f/%.3f/%.3f, hideable %.3f/%.3f/%.3f, translation %.3f/%.3f/%.3f, wake %.3f/%.3f/%.3f; per gate ms (p50/p90): gap %.3f/%.3f, hideable %.3f/%.3f, translation %.3f/%.3f",
                  (unsigned long long)w->f0, (unsigned long long)(w->f0 + GP_WIN - 1), (double)w->n / GP_WIN, m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2], m[3][0], m[3][1], m[3][2],
                  g[0][1], g[0][2], g[1][1], g[1][2], g[2][1], g[2][2]);
+            if (rp) rp_print(w->f0);
         }
+        if (rp) { uint64_t said = g_rp_win.said; memset(&g_rp_win, 0, sizeof g_rp_win); g_rp_win.said = said; }
         uint64_t pe = w->prev_end; memset(w, 0, sizeof *w); w->prev_end = pe; w->f0 = r->gframe - r->gframe % GP_WIN; if (!w->f0) w->f0 = GP_WIN;   // the first (loading) window is skipped
     }
-    if (r->gframe < w->f0) return;
     double gap = s > r->gate_set ? (s - r->gate_set) / 1e6 : 0, idle = prev && s > prev ? (s - prev) / 1e6 : 0, hide = gap < idle ? gap : idle;
+    if (rp) rp_open(r, hide);
+    if (r->gframe < w->f0) return;
     double xl = r->t_commit > r->t_beg && r->t_beg ? (r->t_commit - r->t_beg) / 1e6 : 0, wake = r->gate_pass > r->gate_set ? (r->gate_pass - r->gate_set) / 1e6 : 0;
     size_t f = r->gframe - w->f0; w->gap[f] += gap; w->hide[f] += hide; w->xl[f] += xl; w->wake[f] += wake;
     if (w->n < GP_GATES) { w->g_gap[w->n] = gap; w->g_hide[w->n] = hide; w->g_xl[w->n] = xl; } w->n++;
@@ -4027,7 +4082,8 @@ uint64_t mtl_sub_commit(void) {
     seg_clk *sc = g_sclk; uint32_t seg_last = g_seg; g_sclk = NULL;
     pthread_mutex_lock(&g_post_mu);
     if (!atomic_load(&pr->claimed) && pr->fence) MDIE("post ring: the writes of fence %llu never ran, %d submissions on (more in flight than the allocator pool allows)", (unsigned long long)pr->fence, POST_RING);
-    pr->n = n; pr->ops = ops; pr->gml = CFBridgingRetain(g_gml_writebacks); pr->sc = sc; pr->seg_last = seg_last; pr->t_commit = guest_ns(); pr->t_ready = g_sub_ready; g_sub_ready = 0; pr->gate_set = g_gate_set; pr->gate_pass = g_gate_pass; pr->t_beg = g_sub_tbeg; pr->gframe = g_gate_pass ? mtl_present_count() : 0; g_gate_set = g_gate_pass = 0; atomic_store(&pr->claimed, 0); atomic_store(&pr->fence, fence);
+    pr->n = n; pr->ops = ops; pr->gml = CFBridgingRetain(g_gml_writebacks); pr->sc = sc; pr->seg_last = seg_last; pr->t_commit = guest_ns(); pr->t_ready = g_sub_ready; g_sub_ready = 0; pr->gate_set = g_gate_set; pr->gate_pass = g_gate_pass; pr->t_beg = g_sub_tbeg; pr->gframe = g_gate_pass || g_rp_tag ? mtl_present_count() : 0; g_gate_set = g_gate_pass = 0;
+    pr->rp_tag = g_rp_tag; pr->rp_has = g_rp_has; if (g_rp_tag) { pr->rp_draws = (uint32_t)g_stat_draw - g_rp_d0; pr->rp_disp = g_gp_disp - g_rp_x0; } if (g_rp_has) memcpy(pr->rp_gate, g_rp_gate, sizeof pr->rp_gate); g_rp_tag = g_rp_has = 0; atomic_store(&pr->claimed, 0); atomic_store(&pr->fence, fence);
     pthread_mutex_unlock(&g_post_mu);
     int lost_test = gpu_lost_test();
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> cb) {
