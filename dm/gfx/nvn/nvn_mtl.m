@@ -1930,6 +1930,7 @@ static int rc_gpu_unknown(rc_report *r, uint64_t done) {
     r->gpu_epoch=g_rc_gpu_epoch; return 0;
 }
 static uint8_t rc_source(uint64_t a, unsigned n, uint8_t *out, int *unreliable);
+static inline int ea_piece(void);   // T-207 encode ahead (below)
 static int rc_value(uint64_t addr, uint64_t *v) {   // 0 = unknown at encode time
     rc_report *r=rc_find(addr);
     uint64_t done=atomic_load_explicit(&g_rc_complete,memory_order_acquire);
@@ -3403,16 +3404,139 @@ static uint8_t rc_source(uint64_t a, unsigned n, uint8_t *out, int *unreliable) 
         }
         int kind, page=sbw_slot(p>>12,0);
         if (pend_read(p,1,&out[b],&kind)) known|=(uint8_t)(1u<<b);
-        else if (!pend_hits(p,1) && !g_sbw_over && !sbw_hits(p,p+1) && !(page>=0 && (g_sbwp[page].src & SBW_REPORT) && hw_sub_hits(p,p+1)) && !gw_live(p,p+1) && nvn_host_readable(p,1)) {
+        else if (!pend_hits(p,1) && !g_sbw_over && !sbw_hits(p,p+1) && !(page>=0 && (g_sbwp[page].src & SBW_REPORT) && hw_sub_hits(p,p+1)) && !gw_live(p,p+1) && nvn_host_readable(p,1) && !ea_piece()) {   // T-207: memory is not known while a gate is armed
+           
             out[b]=*(const uint8_t *)p; known|=(uint8_t)(1u<<b);
         }
     }
     return known;
 }
+// ---------- T-207: encode ahead at a CPU-set event wait (DM_NVN_ENCODE_AHEAD=1 | ab, default 0; test branch mainreg/t207-ea-4c43) ----------
+// When an NVN queue's head waits on an event word only the game's CPU sets (nvnEventSignal; no GPU write of it ever issued: a gate, nvn_queue.inc) and the replay has nothing else to
+// run, the replay translates the closed command node behind the wait now, and the GPU is kept from starting it by a queue-level wait on g_ea_ev, placed in queue order before the node's
+// first commit (rec_queue_block: on the encode thread with DM_NVN_ENC_THREAD=1, at once with 0). When the game sets the word (nq_event_publish, or the replay sees it), the release
+// replays the journal and signals g_ea_ev from the CPU: the GPU starts the node without waiting for its translation.
+// One Metal queue: the node takes its fence at its commit as any submission, and anything committed after it (its queue's dependents after the release; another NVN queue's work during
+// the hold) is behind the gate on the GPU, in fence order. The cut9 version held the node's command buffers instead (DM_NVN_EA_HOLD) so that work on the second Metal queue could pass
+// it; with one queue that only moves the same order to the CPU, so the hold is gone. No thread waits for the gate: a wait for GPU work behind it (mtl_wait_at, a fence above
+// g_ea_fence0) and a CPU read of guest memory the node's encoding depends on (handles, CPU index conversion, indirect counts) release it at once instead ("forced", counted, [RED] once
+// each; the GPU then reads guest memory as it is at that moment). That is the circuit breaker for a game that waits on work submitted after the gate before it sets the gate; OoT's cut9
+// runs had no such stop (waits for the gate: none in 1,200 gates).
+// Exactness: shadow copies of guest memory made while armed (ubp_get, ub_padded) are journaled with the copy and redone at the release against memory as it is then, before the GPU may
+// read them (the game writes the frame's uniforms while the gate holds). A shadow made before the arming that the node would reuse is rebuilt (journaled). Guest textures the node
+// resolves are stamped; one written between its resolve and the release is counted ("late", [RED] once) and drawn as resolved (cut9: 0 in 1,200 gates). CPU proofs answer "not known"
+static pthread_mutex_t g_ea_mu = PTHREAD_MUTEX_INITIALIZER;
+static id<MTLSharedEvent> g_ea_ev; static uint64_t g_ea_val, g_ea_target, g_ea_fence0, g_ea_arm_t, g_ea_p_d0, g_ea_p_t0, g_ea_node_fence, g_ea_rel_set, g_ea_rel_frame; static int g_ea_armed, g_ea_piece;
+typedef struct { void *d; const void *s; size_t n; uint64_t lo, hi, done; int kind; } ea_op;   // kind 0: copy s -> d; 1: um_overlay(lo, hi, d, done)
+enum { EA_OPS = 65536 }; static ea_op g_ea_op[EA_OPS]; static int g_ea_nop;
+enum { EAS_GATES, EAS_PIECES, EAS_DRAWS, EAS_NS, EAS_OPS, EAS_HANDLE, EAS_IXC, EAS_MDI, EAS_FULL, EAS_WAIT, EAS_WATCHDOG, EAS_REBUILT, EAS_PROOFS, EAS_LATE, EAS_LATEG, EAS_TEX, EAS_N };
+static uint64_t g_ea_n[EAS_N];
+static const char *const g_ea_stop_name[EAS_N] = {[EAS_HANDLE] = "handle read", [EAS_IXC] = "CPU index conversion", [EAS_MDI] = "indirect count", [EAS_FULL] = "full journal", [EAS_WAIT] = "wait for GPU work behind the gate", [EAS_WATCHDOG] = "5 s watchdog"};
+enum { EA_LAT = 4096 }; static uint32_t g_ea_lat[EA_LAT]; static unsigned g_ea_nlat;   // arm to release, us
+static _Atomic uint64_t g_ea_probe_fence, g_ea_probe_set, g_ea_probe_frame;   // DM_NVN_GATE_PROBE: the node's fence, and its release (guest ns, presented frame) for gate_probe
+enum { EA_TEX = 16384 }; static struct { const void *mem; size_t n; uint64_t stamp; } g_ea_tex[EA_TEX]; static int g_ea_ntex;
+static inline int ea_armed(void) { return __atomic_load_n(&g_ea_armed, __ATOMIC_ACQUIRE); }
+static inline int ea_piece(void) { return __builtin_expect(g_ea_piece, 0) && ea_armed(); }   // the replay is translating the node ahead and the gate is still armed
+static void um_overlay(uint64_t lo, uint64_t hi, uint8_t *d, uint64_t done);
+uint64_t mtl_present_count(void); uint64_t guest_ns(void);
+static int ea_u32cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+static void ea_summary(void) {   // g_ea_mu held, every 300 gates
+    if (g_ea_n[EAS_GATES] % 300) return;
+    double g = (double)g_ea_n[EAS_GATES], p50 = 0, p99 = 0; unsigned n = g_ea_nlat < EA_LAT ? g_ea_nlat : EA_LAT;
+    if (n) { uint32_t *t = malloc(n * sizeof *t); if (t) { memcpy(t, g_ea_lat, n * sizeof *t); qsort(t, n, sizeof *t, ea_u32cmp); p50 = t[n / 2] / 1e3; p99 = t[(n * 99) / 100] / 1e3; free(t); } }
+    char st[300] = ""; size_t o = 0; for (int k = EAS_HANDLE; k <= EAS_WATCHDOG; k++) if (g_ea_n[k] && o < sizeof st) o += (size_t)snprintf(st + o, sizeof st - o, " %s %llu", g_ea_stop_name[k], (unsigned long long)g_ea_n[k]);
+    MLOG("encode ahead: %llu gates, %.2f nodes / %.0f draws / %.3f ms translated ahead a gate, %.1f shadow copies journaled a gate, forced releases:%s; shadows rebuilt %llu, proofs not taken %llu, textures resolved ahead %.1f a gate, late-written %llu in %llu gates; arm to release p50 %.2f / p99 %.2f ms",
+         (unsigned long long)g_ea_n[EAS_GATES], g_ea_n[EAS_PIECES] / g, g_ea_n[EAS_DRAWS] / g, g_ea_n[EAS_NS] / g / 1e6, g_ea_n[EAS_OPS] / g, o ? st : " none",
+         (unsigned long long)g_ea_n[EAS_REBUILT], (unsigned long long)g_ea_n[EAS_PROOFS], g_ea_n[EAS_TEX] / g, (unsigned long long)g_ea_n[EAS_LATE], (unsigned long long)g_ea_n[EAS_LATEG], p50, p99);
+}
+static void ea_replay(void) {   // g_ea_mu held: the journal against memory as it is now (the copy worker's queued copies first)
+    if (!g_ea_nop) return;
+    ubc_wait(ubc_head());
+    for (int i = 0; i < g_ea_nop; i++) { const ea_op *o = &g_ea_op[i]; if (o->kind == 0) memcpy(o->d, o->s, o->n); else um_overlay(o->lo, o->hi, o->d, o->done); }
+    g_ea_nop = 0;
+}
+static void ea_tex_check(void) {   // g_ea_mu held, at the release: the guest textures resolved ahead that the game wrote since
+    if (!g_ea_ntex) return;
+    uint64_t late = 0;
+    for (int i = 0; i < EA_TEX; i++) if (g_ea_tex[i].mem) { late += nvn_dirty_since(g_ea_tex[i].mem, g_ea_tex[i].n, g_ea_tex[i].stamp) == 1; g_ea_tex[i].mem = NULL; }
+    g_ea_ntex = 0;
+    if (late) { g_ea_n[EAS_LATE] += late; g_ea_n[EAS_LATEG]++; static int said; if (!said++) MLOG("[RED] encode ahead: %llu guest texture(s) the node resolved ahead were written by the game before it set its gate: drawn as resolved (counted in the summary)", (unsigned long long)late); }
+}
+// The release: the game set the word (nq_event_publish on its thread, or the replay saw it; kind 0) or a forced one (kind: the EAS_* stop). Any thread
+static void ea_release(int kind) {
+    pthread_mutex_lock(&g_ea_mu);
+    if (g_ea_armed) {
+        ea_tex_check(); ea_replay();
+        g_ea_rel_set = guest_ns(); g_ea_rel_frame = mtl_present_count();
+        if (g_ea_node_fence && mtl_gate_probe_on()) { atomic_store(&g_ea_probe_set, g_ea_rel_set); atomic_store(&g_ea_probe_frame, g_ea_rel_frame); atomic_store(&g_ea_probe_fence, g_ea_node_fence); }
+        g_ea_ev.signaledValue = g_ea_target;
+        __atomic_store_n(&g_ea_armed, 0, __ATOMIC_RELEASE);
+        uint64_t l = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - g_ea_arm_t) / 1000; g_ea_lat[g_ea_nlat++ % EA_LAT] = (uint32_t)MIN(l, UINT32_MAX);
+        if (kind) { g_ea_n[kind]++; static int said[EAS_N]; if (!said[kind]++) MLOG("[RED] encode ahead: a %s while the gate was armed: released it before the game set it (forced; the GPU reads guest memory as it is now)", g_ea_stop_name[kind] ? g_ea_stop_name[kind] : "stop"); }
+        ea_summary();
+    }
+    pthread_mutex_unlock(&g_ea_mu);
+}
+void mtl_ea_release(int watchdog) { ea_release(watchdog ? EAS_WATCHDOG : 0); }
+static inline void ea_stop(int kind) { if (__builtin_expect(ea_armed(), 0)) ea_release(kind); }   // never wait for the game: release now
+int mtl_ea_armed(void) { return ea_armed(); }
+int mtl_ea_on(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_ENCODE_AHEAD", 0); return sw_on(m); }   // 0 (default) | 1 | ab
+// The replay, under nq_mu, at the gate (nothing else can run): arms it
+uint64_t mtl_ea_arm(void) {
+    if (ea_armed()) return 0;
+    pthread_mutex_lock(&g_ea_mu);
+    if (!g_ea_ev) { g_ea_ev = [g_dev newSharedEvent]; g_ea_val = g_ea_ev.signaledValue; MLOG("DM_NVN_ENCODE_AHEAD: the node behind a CPU-set event wait is translated ahead, behind a queue-level wait the game's signal releases (encode thread %s)", rec_on() ? "on" : "off"); }
+    g_ea_target = ++g_ea_val; g_ea_nop = 0; g_ea_fence0 = g_fence; g_ea_node_fence = 0; g_ea_rel_set = 0; g_ea_arm_t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_ea_n[EAS_GATES]++;
+    __atomic_store_n(&g_ea_armed, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_ea_mu);
+    return g_ea_target;
+}
+// The replay, g_sub_mu held: the node translated ahead begins (after mtl_sub_begin) / was committed with fence
+void mtl_ea_piece(int on, uint64_t fence) {
+    uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (on) {
+        g_ea_piece = 1; g_ea_p_d0 = g_stat_draw; g_ea_p_t0 = t;
+        pthread_mutex_lock(&g_ea_mu); int armed = g_ea_armed; id<MTLSharedEvent> ev = g_ea_ev; uint64_t v = g_ea_target; pthread_mutex_unlock(&g_ea_mu);
+        // In queue order before every commit of the node, its upload batches among them; command buffers held before it go to the queue first (RO_Q_BLOCK's rx_flush). Not under g_ea_mu
+        // (g_res_commit_mu is never taken inside it); a release from here on has signalled v already or will: the wait passes then
+        if (armed) rec_queue_block(^{ pthread_mutex_lock(&g_res_commit_mu); [g_q4 waitForEvent:ev value:v]; pthread_mutex_unlock(&g_res_commit_mu); });
+        return;
+    }
+    g_ea_piece = 0; g_ea_n[EAS_PIECES]++; g_ea_n[EAS_DRAWS] += g_stat_draw - g_ea_p_d0; g_ea_n[EAS_NS] += t - g_ea_p_t0;
+    pthread_mutex_lock(&g_ea_mu);
+    if (g_ea_armed) g_ea_node_fence = fence;
+    else if (g_ea_rel_set && fence && mtl_gate_probe_on()) { atomic_store(&g_ea_probe_set, g_ea_rel_set); atomic_store(&g_ea_probe_frame, g_ea_rel_frame); atomic_store(&g_ea_probe_fence, fence); }   // released while it was translated
+    pthread_mutex_unlock(&g_ea_mu);
+    rec_queue_block(^{}); rec_publish();   // the node's command buffers to the queue now (rx_flush), not held for an idle GPU that the gate itself keeps busy: they must be there at the release
+}
+static void ea_jnote(ea_op op) {   // a copy into a shadow the GPU reads, made while armed (the replay)
+    pthread_mutex_lock(&g_ea_mu);
+    int full = 0; if (g_ea_armed) { if (g_ea_nop < EA_OPS) { g_ea_op[g_ea_nop++] = op; g_ea_n[EAS_OPS]++; } else full = 1; }
+    else { ubc_wait(ubc_head()); if (op.kind == 0) memcpy(op.d, op.s, op.n); else um_overlay(op.lo, op.hi, op.d, op.done); }   // released between the copy and this note (another thread): the copy may predate it, made again now
+    pthread_mutex_unlock(&g_ea_mu);
+    if (full) ea_stop(EAS_FULL);
+}
+static inline uint64_t ea_copy(void *d, const void *s, size_t n, int defer) {
+    uint64_t r = 0; if (defer) r = ubc_push(d, s, n); else memcpy(d, s, n);
+    if (__builtin_expect(ea_armed(), 0)) ea_jnote((ea_op){d, s, n, 0, 0, 0, 0});
+    return r;
+}
+static inline void ea_um(uint64_t lo, uint64_t hi, uint8_t *d, uint64_t done) {
+    um_overlay(lo, hi, d, done);
+    if (__builtin_expect(ea_armed(), 0)) ea_jnote((ea_op){d, NULL, 0, lo, hi, done, 1});
+}
+static void ea_tex_note(const void *mem, size_t n) {   // a guest texture the node resolves (the replay)
+    if (!mem || !n) return;
+    pthread_mutex_lock(&g_ea_mu);
+    if (g_ea_armed) { uint32_t h = (uint32_t)(((uintptr_t)mem >> 6) * 2654435761u) & (EA_TEX - 1);
+        for (int k = 0; k < 64; k++, h = (h + 1) & (EA_TEX - 1)) { if (g_ea_tex[h].mem == mem) break;
+            if (!g_ea_tex[h].mem) { if (nvn_dirty_tracked(mem, n)) { g_ea_tex[h].mem = mem; g_ea_tex[h].n = n; g_ea_tex[h].stamp = nvn_dirty_now(); g_ea_ntex++; g_ea_n[EAS_TEX]++; } break; } } }
+    pthread_mutex_unlock(&g_ea_mu);
+}
 // Shadows made from memory, per range. One is kept while no write is queued after it (the draws after an update bind the same block again and again); the next one for the same range starts
 // from it and lays over only the writes queued since (the game rewrites one block hundreds of times a submission). A range read whole from memory once is not read from memory again in the submission
 enum { UBP_CACHE = 16, UBP_MAX_BYTES = 65536 };
-typedef struct { uint64_t lo, hi, gpu; uint8_t *cpu; int npend; uint32_t gen, sbw; uint64_t ready; } ubp_ent;   // sbw: g_sbw_gen when the other writes were last checked; ready: copy ops that fill it (ubc_push)
+typedef struct { uint64_t lo, hi, gpu; uint8_t *cpu; int npend; uint32_t gen, sbw; uint64_t ready, ea; } ubp_ent;   // sbw: g_sbw_gen when the other writes were last checked; ready: copy ops that fill it (ubc_push); ea: the gate it was made under (T-207), 0 none
 static uint64_t g_ubp_ready;   // ready of the shadow ubp_get returned last (a CPU read of it waits for that: ubc_wait)
 static ubp_ent g_ubpc[UBP_CACHE]; static unsigned g_ubpc_i;
 // The bytes [lo, hi) as the GPU will read them at this point of the submission (see above): 1 with the shadow's GPU and CPU addresses, 0 when they cannot be known (the pass ends instead)
@@ -3422,6 +3546,7 @@ static int ubp_get(uint64_t lo, uint64_t hi, uint64_t *gpu, const uint8_t **cpu)
     for (int i = 0; i < UBP_CACHE; i++) if (g_ubpc[i].lo == lo && g_ubpc[i].hi == hi && g_ubpc[i].gen == g_pend_gen) { c = &g_ubpc[i]; break; }
     if (!c || c->sbw != g_sbw_gen) { if (g_sbw_over || sbw_hits(lo, hi)) { g_ubp_why[1]++; return 0; } if (c) c->sbw = g_sbw_gen;
         if (g_gml_on) { pthread_mutex_lock(&g_gsr_mu); uint64_t i = g_gsr_n++ % GSR_N; g_gsr[i].fence = g_fence + 1; g_gsr[i].lo = lo; g_gsr[i].hi = hi; pthread_mutex_unlock(&g_gsr_mu); } }
+    if (c && __builtin_expect(ea_armed(), 0) && c->ea != g_ea_target) { c->lo = c->hi = 0; c = NULL; g_ea_n[EAS_REBUILT]++; }   // T-207: made before the gate armed: rebuilt from memory (journaled), never reused
     if (c && c->npend == g_npend) { g_ubp_reused++; *gpu = c->gpu; *cpu = c->cpu; g_ubp_ready = c->ready; return 1; }
     int since = c ? c->npend : 0;
     if (!c && gw_live_in(g_gwx, GW_BITS, lo, hi)) { g_ubp_why[2]++; return 0; }
@@ -3447,19 +3572,19 @@ static int ubp_get(uint64_t lo, uint64_t hi, uint64_t *gpu, const uint8_t **cpu)
     uint64_t um_done = !c ? atomic_load_explicit(&g_done, memory_order_acquire) : 0;
     int overlay = !c && um_hits(lo, hi, um_done);
     int defer = len >= 512 && ubc_on() && !overlay; uint64_t ready = 0;   // small ones (bindless handles read on the CPU), and those um_overlay writes into, are copied here
-    if (defer) ready = ubc_push(d, c ? c->cpu : (const uint8_t *)(uintptr_t)lo, (size_t)len);   // the previous shadow's own copies are queued before these
-    else { if (c) ubc_wait(c->ready); memcpy(d, c ? c->cpu : (const uint8_t *)(uintptr_t)lo, (size_t)len); }
+    if (defer) ready = ea_copy(d, c ? c->cpu : (const uint8_t *)(uintptr_t)lo, (size_t)len, 1);   // the previous shadow's own copies are queued before these (T-207: ea_copy journals while a gate is armed)
+    else { if (c) ubc_wait(c->ready); ea_copy(d, c ? c->cpu : (const uint8_t *)(uintptr_t)lo, (size_t)len, 0); }
 #ifdef UBP_T_AFTER_COPY
     UBP_T_AFTER_COPY();
 #endif
-    if (overlay) um_overlay(lo, hi, d, um_done);   // a shadow made from the previous one has them already
+    if (overlay) ea_um(lo, hi, d, um_done);   // a shadow made from the previous one has them already
     for (int i = nk - 1; i >= 0; i--) { int e = g_ubp_idx[i]; const upd_ent *u = &g_upd[g_pend_upd[e] - 1];   // oldest first: each byte ends with the newest write
         uint64_t x = g_pend_lo[e] > lo ? g_pend_lo[e] : lo, y = g_pend_hi[e] < hi ? g_pend_hi[e] : hi;
         const uint8_t *src = (const uint8_t *)u->buf.contents + u->off + (x - u->lo);
-        if (defer) ready = ubc_push(d + (x - lo), src, (size_t)(y - x)); else memcpy(d + (x - lo), src, (size_t)(y - x)); }
+        { uint64_t r = ea_copy(d + (x - lo), src, (size_t)(y - x), defer); if (defer) ready = r; } }
     g_ubp_made++;
     if (!c) c = &g_ubpc[g_ubpc_i++ % UBP_CACHE];
-    *c = (ubp_ent){lo, hi, ab.gpuAddress + o, d, g_npend, g_pend_gen, g_sbw_gen, ready};
+    *c = (ubp_ent){lo, hi, ab.gpuAddress + o, d, g_npend, g_pend_gen, g_sbw_gen, ready, ea_armed() ? g_ea_target : 0};
     *gpu = c->gpu; *cpu = d; g_ubp_ready = ready; return 1;
 }
 void mtl_ubp_stats(uint64_t *made, uint64_t *reused, uint64_t *refused) { *made = g_ubp_made; *reused = g_ubp_reused; *refused = g_ubp_refused; }
@@ -3869,6 +3994,8 @@ static void gp_pct(double *v, size_t n, double *mean, double *p50, double *p90) 
 }
 static void gate_probe(const post_rec *r, uint64_t c0, uint64_t c1) {
     __typeof__(g_gp_win) *w = &g_gp_win;
+    post_rec rr; uint64_t eaf = atomic_load(&g_ea_probe_fence);   // T-207: the node encode ahead translated before its gate: the gate is its release (ea_release), the translation the ahead one
+    if (eaf && !r->gate_pass && atomic_load((_Atomic uint64_t *)&r->fence) == eaf) { memcpy(&rr, (const void *)r, sizeof rr); rr.gate_set = rr.gate_pass = atomic_load(&g_ea_probe_set); rr.gframe = atomic_load(&g_ea_probe_frame); r = &rr; }
     uint64_t s = c0; if (r->sc && r->sc->ncm) s = atomic_load(&r->sc->t[r->sc->cm[0]][0]);   // its first command buffer's GPU start (as sub_place)
     uint64_t prev = w->prev_end; if (c1 > w->prev_end) w->prev_end = c1;
     if (!r->gate_pass || !s) return;
@@ -4079,6 +4206,7 @@ static void post_early(uint64_t fence) {
 }
 static int mtl_wait_at(uint64_t fence, uint64_t timeout_ns, int site) {
     if (g_done >= fence) { if (ws_on()) ws_put(site, 0, 0); return 1; }
+    if (__builtin_expect(ea_armed(), 0) && fence > g_ea_fence0 && timeout_ns) ea_stop(EAS_WAIT);   // T-207: GPU work behind an armed gate: released now, never waited on (a poll does not wait)
     if (timeout_ns > 0 && fence <= g_fence) rec_wake_for_fence(fence);
     uint64_t w0 = ws_t0();
     if ((site == WS_SYNC || site == WS_SYNC_NEWEST || site == WS_ACQ) && fast_wake() && g_ev && fence <= g_fence) {   // the game's own wait: wake on the GPU's signal (rec_signal(g_ev, fence) after each submission)
@@ -6790,6 +6918,7 @@ static int tex_storage_readable(const tex_t *t) {
 static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, int retired, id<MTLTexture> __strong *owned);
 // Present and ReadTexels can outlast a replay fence. Take a strong reference inside the resolver, before its local owners go away.
 static id<MTLTexture> tex_mtl_(const tex_t *ct, int *in_storage) {
+    if (__builtin_expect(ea_piece(), 0) && ct) ea_tex_note(ct->mem, (size_t)ct->L.size);   // T-207: checked for late writes at the release
     id<MTLTexture> owned = nil;
     tex_mtl_resolve(ct, in_storage, 0, &owned);
     return owned;
@@ -6797,7 +6926,7 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct, int *in_storage) {
 static int bcp_up_fill(const tex_t *t, id<MTLTexture> mt); static void bcp_up_follow(const tex_t *t, id<MTLTexture> mt); static int bcp_find(const tex_t *t, tex_t *o);   // compressed-alias pairs: a side made, a side uploaded from storage
 static id<MTLTexture> tex_mtl(const tex_t *ct) { AP_B; id<MTLTexture> r = tex_mtl_(ct, NULL); AP_E(4); return r; }
 // An open replay can borrow until its submission fence. A serial or package holds the result, and retirement waits for that fence (nvn_owner.h).
-static void *tex_mtl_replay_ref(const tex_t *ct) { AP_B; void *r = tex_mtl_resolve(ct, NULL, 0, NULL); AP_E(4); return r; }
+static void *tex_mtl_replay_ref(const tex_t *ct) { if (__builtin_expect(ea_piece(), 0) && ct) ea_tex_note(ct->mem, (size_t)ct->L.size); AP_B; void *r = tex_mtl_resolve(ct, NULL, 0, NULL); AP_E(4); return r; }
 #define tex_mtl_replay(ct) ((__bridge id<MTLTexture>)tex_mtl_replay_ref(ct))
 static inline void *tex_mtl_result(id<MTLTexture> texture, id<MTLTexture> __strong *owned) {
     if (owned) *owned = texture;
@@ -11543,7 +11672,7 @@ static uint64_t vbuf_unaligned(uint64_t addr, uint64_t size, uint64_t need, int 
     if (!cpu && !prepare) MDIE("unaligned vertex stream was not prepared before its render encoder");
     id<MTLBuffer> ab; size_t off = arena_alloc((size_t)len, &ab);
     if (len > size) memset((uint8_t *)ab.contents + off + size, 0, (size_t)(len - size));   // the bytes past the bound range read as zeros
-    if (cpu) { if (size) memcpy((uint8_t *)ab.contents + off, (const uint8_t *)src.contents + mo, (size_t)size); }
+    if (cpu) { if (size) ea_copy((uint8_t *)ab.contents + off, (const uint8_t *)src.contents + mo, (size_t)size, 0); }   // T-207: journaled while a gate is armed
     else {
         g_blit_alias = 1;
         id<MTL4ComputeCommandEncoder> e = blit();   // lands deferred updates and orders all preceding GPU writes, including aliases
@@ -11644,6 +11773,7 @@ static inline __attribute__((always_inline)) void vbuf_prepare(const nvn_refl *r
 static void ix_minmax(const void *p, int isz, int32_t count, uint32_t *mn, uint32_t *mx);
 // A failed full-stream lookup can recover a prefix for a direct indexed draw when the CPU can see the same indices the GPU will read.
 static int vbuf_index_last(const p_draw_idx *di, uint64_t *last) {
+    if (__builtin_expect(ea_piece(), 0)) { g_ea_n[EAS_PROOFS]++; return 0; }   // T-207: not known while a gate is armed
     if (!di || di->ind || di->mdi_cnt || di->count <= 0 || !di->ibuf || (unsigned)di->itype > 2) return 0;
     int isz = 1 << di->itype;
     uint64_t addr = di->ibuf, bytes = (uint64_t)di->count * isz, end = addr + bytes;
@@ -17993,6 +18123,7 @@ static uint64_t gmem_map_gpu(void) { return gmem_map().gpuAddress; }
 // reused; gmem_commit_patch then gives every block the complete table. Record the logical pool/run, not each interior pointer or the Metal buffer's page-rounded padding.
 // The CPU sees only pointer values available now (or a complete queued inline update). GPU-generated values still rely on the table; this does not fix task/mesh ordering hangs.
 static void gmem_discover(NvShader *sh, int stage) {
+    if (__builtin_expect(ea_piece(), 0)) ea_stop(EAS_HANDLE);   // T-207: pointers read from guest memory on the CPU
     g_gptr_bindings++;
     for (int q = 0; q < sh->rf.ngptr; q++) {
         const p_bind_buf *u = &S.ssbo[stage][sh->rf.gptr[q].reg]; uint64_t off = sh->rf.gptr[q].off, ptr = 0;
@@ -18173,6 +18304,7 @@ static inline ubq_slot *ubq_find_clean(uint64_t addr, uint64_t need_len) {
 // A location with a GPU-side write queued in this submit (pend_hits) is still read at its current value; the first case is reported red.
 // The same read serves storage buffer addresses kept in uniform memory (SBUFU: 8 bytes)
 static int ubo_read(int stage, int reg, int off, size_t n, void *out) {
+    if (__builtin_expect(ea_piece(), 0)) ea_stop(EAS_HANDLE);   // T-207: a value read on the CPU decides what is encoded: after the game's writes
     memset(out, 0, n);
     if ((unsigned)stage >= NVN_RESOURCE_STAGES || (unsigned)reg >= 16) return 0;
     const p_bind_buf *u = &S.ubo[stage][reg];
@@ -18553,14 +18685,14 @@ static uint64_t ub_padded(NvShader *sh, int st, int reg, const p_bind_buf *u, ui
     if (!mem) mem = (const uint8_t *)(uintptr_t)lo;
     if (g_nubd && ubd_hits(lo, hi) && ubd_covers(lo, hi)) {   // as ubd_shadow_: the updates in order
         for (int i = 0; i < g_nubd; i++) { const ubd_ent *e = &g_ubd[i]; uint64_t a = e->lo > lo ? e->lo : lo, b = e->hi < hi ? e->hi : hi;
-            if (a < b) memcpy(d + (a - lo), (const uint8_t *)e->buf.contents + e->off + (a - e->lo), (size_t)(b - a)); }
-        if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size)); }
-    else if (g_nubd && ubd_hits(lo, hi) && ubp_get(lo, hi, &g, &c)) { ubc_wait(g_ubp_ready); memcpy(d, c, (size_t)u->size);
-        if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size)); }
+            if (a < b) ea_copy(d + (a - lo), (const uint8_t *)e->buf.contents + e->off + (a - e->lo), (size_t)(b - a), 0); }
+        if (live > u->size) ea_copy(d + u->size, mem + u->size, (size_t)(live - u->size), 0); }
+    else if (g_nubd && ubd_hits(lo, hi) && ubp_get(lo, hi, &g, &c)) { ubc_wait(g_ubp_ready); ea_copy(d, c, (size_t)u->size, 0);
+        if (live > u->size) ea_copy(d + u->size, mem + u->size, (size_t)(live - u->size), 0); }
     else {
         ubq_slot *qs = (g_ubq_cur_tab && mtl_ub_snap_mode() >= 2 && live <= UBQ_MAX && !g_sbw_over && !pend_hits(lo, live) && !sbw_hits(lo, lo + live)) ? ubq_find_clean(lo, live) : NULL;
         if (qs) memcpy(d, qs->cpu, (size_t)live);
-        else { memcpy(d, mem, (size_t)u->size); if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size)); }
+        else { ea_copy(d, mem, (size_t)u->size, 0); if (live > u->size) ea_copy(d + u->size, mem + u->size, (size_t)(live - u->size), 0); }
     }
     memset(d + live, 0, need - (size_t)live);
     uint64_t n = ++g_ub_short;
@@ -18618,7 +18750,7 @@ static __attribute__((noinline)) uint64_t ub_snap(uint64_t addr, uint64_t len, u
         g_ubs_reused++; *use = g_ubs[h].buf; return g_ubs[h].gpu;
     }
     __unsafe_unretained id<MTLBuffer> b; arena_at at = arena_take_u((size_t)need, &b);
-    memcpy(at.cpu, (const void *)(uintptr_t)addr, (size_t)copy_len);
+    ea_copy(at.cpu, (const void *)(uintptr_t)addr, (size_t)copy_len, 0);   // T-207: journaled while a gate is armed
     if (copy_len < need) memset(at.cpu + copy_len, 0, (size_t)(need - copy_len));
     if (g_gml_on) { pthread_mutex_lock(&g_gsr_mu); uint64_t i = g_gsr_n++ % GSR_N; g_gsr[i].fence = g_fence + 1; g_gsr[i].lo = addr; g_gsr[i].hi = addr + copy_len; pthread_mutex_unlock(&g_gsr_mu); }
     g_ubs[h].addr = addr; g_ubs[h].len = need; g_ubs[h].copy_len = copy_len; g_ubs[h].sub = g_sub_serial; g_ubs[h].epoch = g_arena_epoch; g_ubs[h].gpu = at.gpu; g_ubs[h].buf = b;
@@ -20397,6 +20529,7 @@ static id<MTLFunction> bf_fn(NvShader *fs, const int *fx, uint8_t fbmask, const 
 // when nothing queued writes it; not read otherwise. Splatoon Raiders sets its ink stamps' coordinate scale by an inline update before each stamp
 // A uniform reference: constant buffer slot << 16 | vec4 index (0..4095, a 64 KB buffer) << 2 | component (nvn_refl.m)
 static int ubo_float(int slot, uint32_t ref, float *out) {
+    if (__builtin_expect(ea_piece(), 0)) { g_ea_n[EAS_PROOFS]++; return 0; }   // T-207: not known while the gate is armed (exact)
     int sl = ref >> 16, vec = ref >> 2 & 4095, cmp = ref & 3, kind;
     if ((unsigned)slot >= NVN_RESOURCE_STAGES || (unsigned)sl >= 16) return 0;
     const p_bind_buf *u = &S.ubo[slot][sl]; uint64_t off = (uint64_t)vec * 16 + (uint64_t)cmp * 4;
@@ -21766,6 +21899,7 @@ static void ixc_take(const p_draw *dw, const p_draw_idx *di) {
     if (g_ixc_n < IXC_MAX && !ixc_find(dw, di)) g_ixc[g_ixc_n++] = (ixc_ent){dw ? dw->ind : di->ind, dw ? 0 : di->ibuf, dw ? dw->prim : di->prim, dw ? -1 : di->itype, 0, 0, 0};
 }
 static void ixc_run(const p_draw *dw, const p_draw_idx *di) {
+    if (__builtin_expect(ea_piece(), 0)) ea_stop(EAS_IXC);   // T-207
     static id<MTLComputePipelineState> ps[2]; static id<MTL4ArgumentTable> at; static int failed;
     if (failed) return;
     if (!at) { NSError *e = nil; id<MTLLibrary> lib = host_lib("ixc", &e);
@@ -22367,6 +22501,7 @@ static int ubd_conflict_cs(NvShader *cs, uint64_t ind) { return (ind && ubd_hits
 // submission) the replay ends the render pass, commits what it has encoded and waits for it, then reads the count on the CPU; later draws of the group use the same value
 static uint64_t g_mdi_waits, g_mdi_epoch = ~0ull, g_mdi_sub, g_mdi_addr, g_mdi_wr = ~0ull; static uint32_t g_mdi_count;
 static void mdi_wait(void) {
+    if (__builtin_expect(ea_piece(), 0)) ea_stop(EAS_MDI);   // T-207: a CPU wait for its own work behind the gate
     int ok = gpu_read_wait(WS_MDI);
     if (!ok) RED_ONCE(97, "indirect-count multi-draw: the GPU did not finish within 10 s; the count is read anyway");
     if (!g_mdi_waits++) MLOG("indirect-count multi-draw: first wait for the GPU-written count at frame %llu pass %llu", (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass);

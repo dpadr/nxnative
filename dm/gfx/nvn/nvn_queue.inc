@@ -17,6 +17,7 @@ typedef struct nq_node {
     tex_t texture; double period; int crop[4]; unsigned present_flags;   // NQ_PRESENT: HDR and origin when the game queued the frame
     mtl_ubq *ubq;   // NQ_COMMANDS: submit-time uniform snapshots in pooled GPU buffers (mtl_ubq_take)
     uint64_t gate_set; unsigned gate;   // NQ_EVENT, DM_NVN_GATE_PROBE: the wait held on a word no GPU write ever set (a CPU-set gate), and guest ns the game's signal released it
+    unsigned ea_armed, ea_served;   // NQ_EVENT, T-207 encode ahead: the node behind it was translated ahead and its gate is armed (released with mtl_ea_release); one node per wait was
 } nq_node;
 typedef struct nq_owned { struct nq_owned *next; unsigned kind; uint64_t data[]; } nq_owned;
 // An empty open job stays at the head of its queue until more nodes arrive.
@@ -100,10 +101,18 @@ static nq_event_write *nq_event_writes;
 enum { NQ_GPU_WORDS = 512 };
 static volatile uint32_t *nq_gpu_words[NQ_GPU_WORDS]; static unsigned nq_gpu_nwords;
 static int nq_gpu_word(volatile uint32_t *word) { for(unsigned i=0;i<nq_gpu_nwords;i++) if(nq_gpu_words[i]==word) return 1; return nq_gpu_nwords>=NQ_GPU_WORDS; }   // full: unknown, not a gate
+// T-207 encode ahead (DM_NVN_ENCODE_AHEAD, nvn_mtl.m): a gate is armed only on a word the game's CPU has set (nvnEventSignal: nq_event_publish with no GPU fence) and no GPU write of it has
+// ever been issued (cut9 v2: v1 armed on other queues' counter waits before their writer was issued; small pieces, and stops waited for a release only the replay could bring). nq_mu held
+int mtl_ea_on(void); uint64_t mtl_ea_arm(void); void mtl_ea_release(int watchdog); int mtl_ea_armed(void); void mtl_ea_piece(int on,uint64_t fence);
+static volatile uint32_t *nq_cpu_words[NQ_GPU_WORDS]; static unsigned nq_cpu_nwords;
+static int nq_cpu_word(volatile uint32_t *word) { for(unsigned i=0;i<nq_cpu_nwords;i++) if(nq_cpu_words[i]==word) return 1; return 0; }
+static int nq_ea_gate(volatile uint32_t *word) { return nq_cpu_word(word) && !nq_gpu_word(word); }
+static int nq_word_track(void) { static int v=-1; if(v<0) { const char *e=getenv("DM_NVN_ENCODE_AHEAD"); v=mtl_gate_probe_on() || (e && strcmp(e,"0")); } return v; }   // either switch: the word lists are kept
+static void nq_ea_release(nq_node *n) { if(n->ea_armed) { n->ea_armed=0; mtl_ea_release(0); } }
 static uint64_t nq_event_pending(volatile uint32_t *word) { for(nq_event_write *w=nq_event_writes;w;w=w->next) if(w->word==word) return w->fence; return 0; }
 static nq_event_write *nq_event_write_of(volatile uint32_t *word) { nq_event_write *w=nq_event_writes; while(w && w->word!=word) w=w->next; return w; }
 static void nq_event_issued(volatile uint32_t *word,uint64_t fence,unsigned mode,uint32_t value) {
-    if(mtl_gate_probe_on() && !nq_gpu_word(word)) nq_gpu_words[nq_gpu_nwords++]=word;
+    if(nq_word_track() && !nq_gpu_word(word)) nq_gpu_words[nq_gpu_nwords++]=word;
     nq_event_write *w=nq_event_write_of(word);
     if(!w) { w=calloc(1,sizeof *w); if(!w) die("event ordering allocation failed"); w->word=word; w->next=nq_event_writes; nq_event_writes=w; }
     w->fence=fence; w->value=value; w->exact=mode==0;
@@ -161,13 +170,14 @@ void nvn_queue_gpu_progress(void) {
 }
 static void nq_event_publish(volatile uint32_t *word,unsigned mode,uint32_t value,uint64_t gpu_fence) {
     pthread_mutex_lock(&nq_mu);
+    if(!gpu_fence && nq_word_track() && !nq_cpu_word(word) && nq_cpu_nwords<NQ_GPU_WORDS) nq_cpu_words[nq_cpu_nwords++]=word;   // T-207: the game's CPU sets this word
     if(mode==1) atomic_fetch_add_explicit((_Atomic uint32_t *)word,value,memory_order_release);
     else atomic_store_explicit((_Atomic uint32_t *)word,value,memory_order_release);
     atomic_thread_fence(memory_order_seq_cst);
     // Latch waits already reached: a subsequent signal must not erase a release.
     for(nq_queue *q=nq_queues;q;q=q->next) if(q->first && q->first->first) {
         nq_node *n=q->first->first;
-        if(n->kind==NQ_EVENT && n->waiting && n->event==word && (gpu_fence ? gpu_fence>=n->event_predecessor : nq_event_pending(word)<=mtl_completed_fence()) && nq_predicate(atomic_load_explicit((_Atomic uint32_t *)word,memory_order_acquire),n->mode,n->value)) { n->event=NULL; n->wait_fence=gpu_fence; if(n->gate && !gpu_fence) n->gate_set=guest_ns(); }
+        if(n->kind==NQ_EVENT && n->waiting && n->event==word && (gpu_fence ? gpu_fence>=n->event_predecessor : nq_event_pending(word)<=mtl_completed_fence()) && nq_predicate(atomic_load_explicit((_Atomic uint32_t *)word,memory_order_acquire),n->mode,n->value)) { n->event=NULL; n->wait_fence=gpu_fence; if(n->gate && !gpu_fence) n->gate_set=guest_ns(); nq_ea_release(n); }
     }
     pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
 }
@@ -201,7 +211,7 @@ static void *nq_worker(void *unused) {
     void *rt=nvn_rt_join("queue replay thread");   // it carries the frame's submissions: it declares the frame's deadline too (hle_nvn.c rt_tick)
     uint64_t frame=UINT64_MAX;
     for(;;) {
-        pthread_mutex_lock(&nq_mu); nq_queue *q=NULL; nq_node *n=NULL; nq_job *j=NULL;
+        pthread_mutex_lock(&nq_mu); nq_queue *q=NULL; nq_node *n=NULL; nq_job *j=NULL; int ahead=0;   // ahead: n is the node behind its queue's head wait, translated before the wait passed (T-207)
         for(;;) {
         scan_again:;
             if(nq_test_held) { pthread_cond_wait(&nq_cv,&nq_mu); continue; }
@@ -218,14 +228,16 @@ static void *nq_worker(void *unused) {
                     // for the writer's completion left the GPU idle while the host encoded the next submission, 2 ms of its 14.5 ms frame, which its dynamic resolution read as work
                     nq_event_write *queued=predecessor>mtl_completed_fence() ? nq_event_write_of(n->event) : NULL;
                     // The writer's fence goes with the wait (q->physical below): a fence right behind it waits for the writer
-                    if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) { n->wait_fence=queued->fence; break; }
+                    if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) { nq_ea_release(n); n->wait_fence=queued->fence; break; }
                     if(predecessor>mtl_completed_fence() || !nq_predicate(atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode,n->value)) {
                         // A queue held more than 5 s by one event wait: what it waits for, since the game's own GPU watchdog acts on the fences behind it (PRAGMATA aborts after 15 s)
                         uint64_t t=now_ns(); if(!n->wait_since) { n->wait_since=t; n->gate=mtl_gate_probe_on() && !nq_gpu_word(n->event); }
                         else if(t-n->wait_since>5000000000ull && !n->wait_said) { static _Atomic int said; n->wait_said=1; if(atomic_fetch_add(&said,1)<8)
                             LOG("[RED] queue %llu: an event wait has held it %.1f s: word %p is %#x, waiting for %s %#x; a GPU write of it is %s",(unsigned long long)q->serial,(t-n->wait_since)/1e9,(void *)n->event,
                                 atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode==0?"equal to":"at least",n->value,predecessor>mtl_completed_fence()?"queued, not completed":"not queued"); }
+                        if(n->ea_armed && t-n->wait_since>5000000000ull) { LOG("[RED] queue %llu: encode ahead: its gate held 5 s with the node behind it on the GPU: released by the watchdog",(unsigned long long)q->serial); n->ea_armed=0; mtl_ea_release(1); }
                         n->waiting=1; mapped_event_wait=1; continue; }
+                    nq_ea_release(n);   // T-207: the word was set by a plain store (no publish)
                 }
                 if(n->kind==NQ_SYNC) {
                     nq_receipt *pending=(n->receipt && !n->receipt->published)?n->receipt:(n->next_receipt && !n->next_receipt->published)?n->next_receipt:NULL;
@@ -240,13 +252,22 @@ static void *nq_worker(void *unused) {
                 }
                 break;
             }
+            // T-207 (DM_NVN_ENCODE_AHEAD): nothing can run, and a queue's head waits on a gate (a word only the game's CPU sets) with a closed command node behind it: translate that
+            // node now, behind a queue-level wait the game's signal releases (nvn_mtl.m). One gate at a time, one node per wait; the wait stays the queue's head
+            if(!q && mtl_ea_on()) for(nq_queue *x=nq_queues;x;x=x->next) {
+                nq_job *xj=x->first; nq_node *w=xj?xj->first:NULL, *m=w?w->next:NULL;
+                if(!w || w->kind!=NQ_EVENT || !w->event || !w->waiting || w->ea_served || !m || m->kind!=NQ_COMMANDS || !m->closed || !nq_ea_gate(w->event)) continue;
+                if(mtl_ea_armed() || !mtl_ea_arm()) break;
+                w->ea_armed=w->ea_served=1; w->next=m->next; if(xj->last==m) xj->last=w; q=x; j=xj; n=m; ahead=1; break;
+            }
             if(q) break;
             // NVN events can also be changed by plain stores through mapped pool memory.
             // A bounded notification poll only while such a word is awaited complements API/callback wakes.
             if(mapped_event_wait) { struct timespec tick={0,1000000}; pthread_cond_timedwait_relative_np(&nq_cv,&nq_mu,&tick); }
             else pthread_cond_wait(&nq_cv,&nq_mu);
         }
-        j->first=n->next; if(!j->first) j->last=NULL;
+        if(!ahead) { j->first=n->next; if(!j->first) j->last=NULL; }
+        if(n->kind==NQ_EVENT) nq_ea_release(n);   // T-207: passed by a path that did not release it
         // Round-robin ready queues: a continually fed independent producer cannot starve another queue.
         if(q->next) { nq_queue **link=&nq_queues; while(*link!=q) link=&(*link)->next; *link=q->next; nq_queue *tail=nq_queues; while(tail->next) tail=tail->next; tail->next=q; q->next=NULL; }
         uint64_t wait_phys=0, wait_copy=0;
@@ -259,7 +280,7 @@ static void *nq_worker(void *unused) {
             if(n->next_receipt && n->next_receipt->fence>f) f=n->next_receipt->fence;
             if(!gl_fence && f>q->physical) q->physical=f;
         }
-        if((n->kind==NQ_SYNC || n->kind==NQ_EVENT) && n->wait_since) { q->wait_passed=guest_ns(); if(n->gate) { q->gate_pass=q->wait_passed; q->gate_set=n->gate_set ? n->gate_set : q->wait_passed; } }   // the GPU could not start what follows before this either
+        if((n->kind==NQ_SYNC || n->kind==NQ_EVENT) && n->wait_since) { q->wait_passed=guest_ns(); if(n->gate && !n->ea_served) { q->gate_pass=q->wait_passed; q->gate_set=n->gate_set ? n->gate_set : q->wait_passed; } }   // the GPU could not start what follows before this either
         if(n->kind==NQ_FENCE) nq_publish(n->receipt,q->physical);
         pthread_mutex_unlock(&nq_mu);
         if(wait_phys || wait_copy) mtl_present_wait_texture(wait_phys,wait_copy);
@@ -280,8 +301,10 @@ static void *nq_worker(void *unused) {
                 uint64_t handle=(uintptr_t)n->bytes;
                 nvn_cap_submit(1,&handle);
                 mtl_sub_begin(); mtl_sub_ready(j->submitted>q->wait_passed?j->submitted:q->wait_passed); nvn_ft_poll();
-                if(q->gate_pass) { mtl_gate_mark(q->gate_set,q->gate_pass); q->gate_pass=q->gate_set=0; }   // DM_NVN_GATE_PROBE: the first submission behind a CPU-set gate
+                if(ahead) { if(mtl_gate_probe_on()) mtl_gate_mark(0,0); mtl_ea_piece(1,0); }   // T-207: its gate is the release (nvn_mtl.m gate_probe); the queue-level wait before its commits
+                else if(q->gate_pass) { mtl_gate_mark(q->gate_set,q->gate_pass); q->gate_pass=q->gate_set=0; }   // DM_NVN_GATE_PROBE: the first submission behind a CPU-set gate
                 mtl_exec_rest(NULL,0); mtl_ubq_set(n->ubq); mtl_exec(n->bytes); mtl_ubq_set(NULL); fence=mtl_sub_commit();
+                if(ahead) mtl_ea_piece(0,fence);
             } else {
                 nvn_cap_present(&n->texture,n->crop);
                 present=mtl_present(&n->texture,n->period,n->crop,n->present_flags,&copy); mtl_tex_unpin(n->texture.serial);
