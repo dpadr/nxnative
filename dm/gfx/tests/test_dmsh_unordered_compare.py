@@ -51,6 +51,18 @@ class UnorderedCompare(unittest.TestCase):
                     '    bool _20 = _10 == _11;\n    bool _21 = isnan(_10);\n    bool _22 = _20 || _21;\n    bool _23 = isnan(_11);\n    bool _24 = _22 || _23;'):   # == has no one-compare inverse
             self.assertEqual(dmsh_rewrite.unordered_compare(src), src)
 
+    def test_switch_off_gives_the_input(self):   # DMSH_UNORD_CMP=0
+        src = five('>=')
+        self.assertNotEqual(dmsh_rewrite.unordered_compare(src), src)
+        old = dmsh_rewrite.UNORD_CMP
+        try:
+            dmsh_rewrite.UNORD_CMP = False
+            self.assertEqual(dmsh_rewrite.unordered_compare(src), src)
+        finally: dmsh_rewrite.UNORD_CMP = old
+
+    def test_switch_enters_the_key(self):
+        self.assertIn("b'\\0unord_cmp\\0' + str(int(dmsh_rewrite.UNORD_CMP)).encode()", (Path(__file__).resolve().parents[1] / 'tools' / 'dmsh_build.py').read_text())
+
 
 if __name__ == '__main__':
     unittest.main()
