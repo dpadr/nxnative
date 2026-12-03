@@ -657,7 +657,8 @@ RULES = []   # MSL rewrite rules attached by shader name (function, applicabilit
 CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(open(m.__file__, 'r').read()) for m in (dmsh_chain, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_prefix, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, abi) + ((ios_metal,) if IOSOUT else ()))
                          + b'\0' + inspect.getsource(dmsh_fetch.screen_varyings).encode()
                          + b'\0abi\0' + repr(sorted(abi.VALUES.items())).encode()
-                         + b'\0quad_shfl\0' + str(int(dmsh_rewrite.QUAD_SHFL)).encode()).hexdigest()
+                         + b'\0quad_shfl\0' + str(int(dmsh_rewrite.QUAD_SHFL)).encode()
+                         + b'\0unord_cmp\0' + str(int(dmsh_rewrite.UNORD_CMP)).encode()).hexdigest()   # DMSH_UNORD_CMP=0: unordered_compare off
 TOOL_FP = tool_fingerprint().encode()
 
 # Both pair tables feed pipelines, so both must feed padding, build order and shader cache keys.
