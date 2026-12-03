@@ -9177,6 +9177,7 @@ static void shmap_read(void) {
     id<MTLLibrary> xlib; int xlib_state;   // the side library <key>_bx, loaded once on first need (bx_lib) for at_fn, lo_fn and typed_fn
     int early_read_only;   // the early depth entry can discard and requires a read-only test
     int sb_live;   // a bounded storage binding was not an SBUFP / UBOP of known size inside the Metal buffer that holds it (sb_note): its pipelines keep the length-table tests from then on
+    uint32_t prefix_in;   // a pixel shader's narrowed input locations, one bit each (the reflection's prefix_in, dmsh_prefix.py consumer): no mesh stage writes them (mtk_refused)
     uint16_t tf_stride[4]; uint32_t cb_ext[16], sb_ro; nvn_refl rf; id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, layer_out, viewport_mask; const char *builtin; uint64_t logged; char key[24]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off;
     NSDictionary *rtMetadata;   // immutable RT runtime/catalog JSON, present only for the universal RT library
     uint32_t geo_vertices, geo_invocations, geo_output, geo_stride, geo_index_stride;
@@ -9764,6 +9765,8 @@ static NvShader *shader_load_z(NSString *pc, int stage, int layer, int zero, uin
     if (stage == 0 && !layer) o->has_pull = [j[@"pull"] isKindOfClass:[NSDictionary class]];
     if (stage == 1) o->has_alpha = [j[@"alpha"] isKindOfClass:[NSDictionary class]];
     if (stage == 1) o->has_bz = [j[@"blend_zero"] boolValue];
+    if (stage == 1 && [j[@"prefix_in"] isKindOfClass:NSDictionary.class])
+        for (NSString *n in (NSDictionary *)j[@"prefix_in"]) { int l = n.intValue; if (l >= 0 && l < 32) o->prefix_in |= 1u << l; }
     if (stage == 1) o->has_logic = [j[@"logic"] isKindOfClass:[NSDictionary class]];
     // A function that declares function constants cannot go into a pipeline until it is specialized, even when every constant is optional (fn_load specializes defaults before touching g_fn4).
     if (j[@"entry_discard"]) {
@@ -15784,6 +15787,7 @@ static void warm_task(WarmTask *t) {
         NSString *vs_ck = shcache_key(t->vkey, sk.vs_stage, zero);
         if (t->kind == 3) {
             NvShader *ts = t->tkey ? warm_shader_z(t->tkey, 3, zero, gen) : nil;
+            if (fs && fs->prefix_in) { g_warm_done++; return; }   // never sent to the compiler service (mtk_refused): the draw that needs it says so and records it
             if (vs && vs->stage == 4 && vs->mesh_kind == 2 && vs->fn &&
                 (!t->fkey.length || (fs && fs->stage == 1 && fs->fn)) &&
                 (t->tkey ? (ts && ts->stage == 3 && ts->mesh_kind == 1 && ts->fn && !vs->mesh_notask) : vs->mesh_notask)) {
