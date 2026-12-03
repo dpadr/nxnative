@@ -502,7 +502,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (!nullf) { fprintf(stderr, "null shader: %s\n", e.description.UTF8String); return 1; }
 
     int NL = argc - 4;
-    NSMutableArray *names = [NSMutableArray array], *pso = [NSMutableArray array], *pso32 = [NSMutableArray array], *args = [NSMutableArray array];
+    NSMutableArray *names = [NSMutableArray array], *pso = [NSMutableArray array], *pso32 = [NSMutableArray array], *args = [NSMutableArray array], *plans = [NSMutableArray array];
     id<MTLFunction> f0 = nil;
     for (int i = 0; i <= NL; i++) {
         id<MTLFunction> ff;
@@ -514,6 +514,8 @@ int main(int argc, char **argv) { @autoreleasepool {
             if (!L) { fprintf(stderr, "%s: %s\n", argv[4 + i], e.description.UTF8String); return 1; }
             ff = [L newFunctionWithName:fn constantValues:fcv() error:nil]; if (!ff) { fprintf(stderr, "%s: no %s\n", argv[4 + i], fn.UTF8String); return 1; }
             NSString *nm = [[arg lastPathComponent] stringByDeletingPathExtension]; [names addObject:mode.length ? [NSString stringWithFormat:@"%@@%@", nm, mode] : nm];
+            NSString *pl = [[arg stringByDeletingPathExtension] stringByAppendingString:@".direct.txt"];   // this library's own direct plan, if any (FSBENCH_DIRECT below)
+            [plans addObject:[[NSFileManager defaultManager] fileExistsAtPath:pl] ? pl : [NSNull null]];
             if (!f0) f0 = ff;
             NSDictionary *st = nil; id<MTLRenderPipelineState> p0 = pipeline(vf, ff, fmts, &st);   // the Metal 3 one: statistics (the Metal 4 forms have none), and the arm unless a mode is given
             id<MTLRenderPipelineState> pm = mode.length ? pipeline4(L, fn, fmts, [mode isEqualToString:@"spec"]) : p0; if (mode.length) stats4(pm, names[i]);
@@ -522,7 +524,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             [pso32 addObject:pipeline(vf, ff, f32, NULL)];
             printf("stats\t%s\t%s\n", [names[i] UTF8String], stat_line(st).UTF8String);
             continue;
-        } else { ff = nullf; [names addObject:@"(null)"]; }
+        } else { ff = nullf; [names addObject:@"(null)"]; [plans addObject:[NSNull null]]; }
         NSDictionary *st = nil;
         [pso addObject:pipeline(vf, ff, fmts, &st)];
         NSMutableArray *f32 = [NSMutableArray array]; for (NSUInteger k = 0; k < fmts.count; k++) [f32 addObject:@(MTLPixelFormatRGBA32Float)];
@@ -535,7 +537,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     [enc setArgumentBuffer:ab offset:0];
     // FSBENCH_DIRECT=<file> (T-224 arm 2, T-217 item 8): lines "<arg id> tex|samp <slot>". Those textures / samplers are also bound to the fragment stage's direct slots
     // (setFragmentTexture / setFragmentSamplerState), for a variant whose MSL takes them as [[texture(n)]] / [[sampler(n)]] parameters instead of through the argument buffer.
-    // Every arm gets the same bindings (an arm that doesn't declare the slots ignores them), so a run compares the shaders alone.
+    // Every arm gets the same bindings (an arm that doesn't declare the slots ignores them), so a run compares the shaders alone, unless a library has its own plan:
+    // <lib>.direct.txt beside <lib>.metallib (same format; empty = no direct slots) replaces FSBENCH_DIRECT for that library only (T-230: arms whose plans differ, timed in one process).
     NSMutableDictionary *dir_t = [NSMutableDictionary dictionary], *dir_s = [NSMutableDictionary dictionary]; NSMutableDictionary *want = [NSMutableDictionary dictionary];
     if (getenv("FSBENCH_DIRECT")) for (NSString *l in [[NSString stringWithContentsOfFile:@(getenv("FSBENCH_DIRECT")) encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByString:@"\n"]) {
         NSArray *p = [l componentsSeparatedByString:@" "]; if (p.count == 3) want[@([p[0] integerValue])] = @[p[1], @([p[2] integerValue])]; }
@@ -570,6 +573,19 @@ int main(int argc, char **argv) { @autoreleasepool {
             memcpy(ab.contents, rw, MIN(ab.length, raw.length)); printf("abdump\tRAWAB: the block written the host's way\n"); }
     }
     [args addObject:ab];
+    NSMutableArray *ldt = [NSMutableArray array], *lds = [NSMutableArray array];   // each library's direct textures / samplers by slot (the null shader: FSBENCH_DIRECT's)
+    for (int i = 0; i <= NL; i++) {
+        if (plans[i] == [NSNull null]) { [ldt addObject:dir_t]; [lds addObject:dir_s]; continue; }
+        NSMutableDictionary *w = [NSMutableDictionary dictionary], *dt = [NSMutableDictionary dictionary], *ds = [NSMutableDictionary dictionary];
+        for (NSString *l in [[NSString stringWithContentsOfFile:plans[i] encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByString:@"\n"]) {
+            NSArray *p = [l componentsSeparatedByString:@" "]; if (p.count == 3) w[@([p[0] integerValue])] = @[p[1], @([p[2] integerValue])]; }
+        for (NSDictionary *a in sc[@"args"]) {
+            NSNumber *id_ = @([a[@"id"] unsignedIntegerValue]); NSString *k = a[@"kind"]; if (!w[id_]) continue;
+            if ([k isEqualToString:@"tex"]) dt[w[id_][1]] = objs[id_]; else if ([k isEqualToString:@"samp"]) ds[w[id_][1]] = objs[id_];
+        }
+        [ldt addObject:dt]; [lds addObject:ds];
+        printf("direct\t%s\t%s\t%lu tex, %lu samp\n", [names[i] UTF8String], [plans[i] UTF8String], (unsigned long)dt.count, (unsigned long)ds.count);
+    }
     id<MTLCommandQueue> q = [D newCommandQueue];
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG11B10Float width:W height:H mipmapped:NO];
     td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; td.storageMode = MTLStorageModePrivate;
@@ -577,7 +593,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     for (NSNumber *f in fmts) { td.pixelFormat = (MTLPixelFormat)f.integerValue; [rts addObject:[D newTextureWithDescriptor:td]]; }
     td.pixelFormat = MTLPixelFormatRGBA32Float; td.storageMode = MTLStorageModeShared;
     for (NSUInteger k = 0; k < fmts.count; k++) [rts32 addObject:[D newTextureWithDescriptor:td]];
-    void (^draw)(id<MTLCommandBuffer>, id<MTLRenderPipelineState>, NSArray *, MTLLoadAction) = ^(id<MTLCommandBuffer> cb, id<MTLRenderPipelineState> p, NSArray *t, MTLLoadAction la) {
+    void (^draw)(id<MTLCommandBuffer>, int, id<MTLRenderPipelineState>, NSArray *, MTLLoadAction) = ^(id<MTLCommandBuffer> cb, int li, id<MTLRenderPipelineState> p, NSArray *t, MTLLoadAction la) {
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         for (NSUInteger k = 0; k < t.count; k++) { rp.colorAttachments[k].texture = t[k]; rp.colorAttachments[k].loadAction = la; rp.colorAttachments[k].storeAction = MTLStoreActionStore; rp.colorAttachments[k].clearColor = MTLClearColorMake(0, 0, 0, 0); }
         id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
@@ -586,8 +602,9 @@ int main(int argc, char **argv) { @autoreleasepool {
         // 11-26 (T-230): the blend state blend_zero's shaders read at buffer 28 (dmsh_rewrite.py BLEND_ZERO, dmsh_abi BLEND_BUFFER): blending off, as these scenes draw (zero 0, round 0: the
         // colour unchanged). Unbound, the read was undefined: dm_rop rounded the colour with a garbage mask, and those references rendered near-constant (Metal validation: missing buffer 28)
         { static const uint32_t bz[2] = {0, 0}; [re setFragmentBytes:bz length:sizeof bz atIndex:28]; }
-        for (NSNumber *n in dir_t) [re setFragmentTexture:dir_t[n] atIndex:n.unsignedIntegerValue];
-        for (NSNumber *n in dir_s) [re setFragmentSamplerState:dir_s[n] atIndex:n.unsignedIntegerValue];
+        NSDictionary *dt = ldt[li], *ds = lds[li];   // library li's direct bindings
+        for (NSNumber *n in dt) [re setFragmentTexture:dt[n] atIndex:n.unsignedIntegerValue];
+        for (NSNumber *n in ds) [re setFragmentSamplerState:ds[n] atIndex:n.unsignedIntegerValue];
         for (id r in g_res) [re useResource:r usage:MTLResourceUsageRead | MTLResourceUsageWrite stages:MTLRenderStageFragment];
         [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [re endEncoding];
@@ -595,7 +612,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     // the outputs, at float32, and the comparison with the first
     float *ref = NULL;
     for (int i = 0; i <= NL; i++) {
-        id<MTLCommandBuffer> cb = [q commandBuffer]; draw(cb, pso32[i], rts32, MTLLoadActionClear); [cb commit]; [cb waitUntilCompleted];
+        id<MTLCommandBuffer> cb = [q commandBuffer]; draw(cb, i, pso32[i], rts32, MTLLoadActionClear); [cb commit]; [cb waitUntilCompleted];
         if (cb.error) { fprintf(stderr, "%s: %s\n", [names[i] UTF8String], cb.error.description.UTF8String); return 1; }
         if (i == NL) break;
         float *o = read_rgba32(rts32[0]);
@@ -623,7 +640,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         cd.outputURL = [NSURL fileURLWithPath:@(getenv("FSBENCH_CAPTURE"))];
         NSError *ce = nil;
         if (![[MTLCaptureManager sharedCaptureManager] startCaptureWithDescriptor:cd error:&ce]) printf("capture\tnot started: %s\n", ce.localizedDescription.UTF8String);
-        else { id<MTLCommandBuffer> cb = [q commandBuffer]; for (int i = 0; i <= NL; i++) draw(cb, pso[i], rts, MTLLoadActionLoad); [cb commit]; [cb waitUntilCompleted];
+        else { id<MTLCommandBuffer> cb = [q commandBuffer]; for (int i = 0; i <= NL; i++) draw(cb, i, pso[i], rts, MTLLoadActionLoad); [cb commit]; [cb waitUntilCompleted];
                [[MTLCaptureManager sharedCaptureManager] stopCapture]; printf("capture\t%s\n", getenv("FSBENCH_CAPTURE")); }
     }
     // timing: round-robin over the libraries and the null shader, one command buffer each, P passes of one draw
@@ -632,12 +649,12 @@ int main(int argc, char **argv) { @autoreleasepool {
         NSError *pe = nil; perf = ((id(*)(id, SEL, long, NSError **))objc_msgSend)(D, @selector(newPerformanceStateAssertion:error:), atol(getenv("FSBENCH_PERFSTATE")), &pe);
         printf("perfstate\t%s\t%s\n", perf ? "asserted" : "not asserted", pe ? pe.localizedDescription.UTF8String : "");
     }
-    for (int w = 0; w < 3; w++) for (int i = 0; i <= NL; i++) { id<MTLCommandBuffer> cb = [q commandBuffer]; for (int p = 0; p < P; p++) draw(cb, pso[i], rts, MTLLoadActionLoad); [cb commit]; [cb waitUntilCompleted]; }
+    for (int w = 0; w < 3; w++) for (int i = 0; i <= NL; i++) { id<MTLCommandBuffer> cb = [q commandBuffer]; for (int p = 0; p < P; p++) draw(cb, i, pso[i], rts, MTLLoadActionLoad); [cb commit]; [cb waitUntilCompleted]; }
     double *t = calloc((NL + 1) * R, sizeof(double));
     for (int r = 0; r < R; r++) for (int i0 = 0; i0 <= NL; i0++) {
         int i = (i0 + r) % (NL + 1);   // rotate the order each round
         id<MTLCommandBuffer> cb = [q commandBuffer];
-        for (int p = 0; p < P; p++) draw(cb, pso[i], rts, MTLLoadActionLoad);
+        for (int p = 0; p < P; p++) draw(cb, i, pso[i], rts, MTLLoadActionLoad);
         [cb commit]; [cb waitUntilCompleted];
         t[i * R + r] = (cb.GPUEndTime - cb.GPUStartTime) * 1e3 / P;
     }
