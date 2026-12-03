@@ -395,10 +395,9 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         }
 
         // Resolve deferred unscaled f32 FMUL.RZ ops in SSA: skip software .RZ emulation (keeping hardware .RN)
-        // for two compiler-boilerplate idioms:
-        //  1. IPA perspective divide: (attr * gl_FragCoord.w) * (1.0 / gl_FragCoord.w) in fragment shaders
-        //     (centre or exact EmitIpa pixel-offset form).
-        //  2. MUFU.SIN/COS 1/(2pi) pre-multiply: FMUL.RZ by ±0x3e22f983 whose result feeds only trig ops.
+        // for the IPA perspective divide: (attr * gl_FragCoord.w) * (1.0 / gl_FragCoord.w) in fragment shaders
+        // (centre or exact EmitIpa pixel-offset form). 1/(2pi) trig pre-multiplies keep .RZ: a sin-hash
+        // (fract(sin(x) * 43758.5)) amplifies the last bit of x, and OoT's foliage needs the exact .RZ bits (#3524).
         // All other live FMUL.RZ sites expand via InstEmitAluHelper's shared directed .RZ rounding path.
         private static void NarrowDirectedFmulRz(BasicBlock[] blocks, ShaderStage stage)
         {
@@ -424,8 +423,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     Operand lhs = op.GetSource(0);
                     Operand rhs = op.GetSource(1);
 
-                    bool skipRz = (stage == ShaderStage.Fragment && IsIpaPerspectiveDivide(lhs, rhs)) ||
-                                  IsTrigRecipTwoPiPreMul(op, lhs, rhs);
+                    bool skipRz = stage == ShaderStage.Fragment && IsIpaPerspectiveDivide(lhs, rhs);
 
                     if (skipRz)
                     {
