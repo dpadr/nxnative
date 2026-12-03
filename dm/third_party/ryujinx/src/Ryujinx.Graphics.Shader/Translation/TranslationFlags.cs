@@ -27,5 +27,8 @@ namespace Ryujinx.Graphics.Shader.Translation
         // such an address reads the GPU's page table as far as the shader indexes, and an unmapped page reads 0; on Metal a read past the bound buffer reached
         // whatever lay after it in the GPU's address space
         MetalStorageBounds = 1 << 7,
+        // nxnative (T-179): skip GotoFlagSpecialization (StructuredIr), the rollback switch for that pass; dmsh_xlate sets it from DMSH_NO_R2=1, which
+        // dmsh_chain.options() puts in the chain version, so libraries built with and without it never share a cache key or a stamp
+        NoGotoFlagSpecialization = 1 << 8,
     }
 }
