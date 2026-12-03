@@ -102,6 +102,16 @@ static nq_event_write *nq_event_writes;
 enum { NQ_GPU_WORDS = 512 };
 static volatile uint32_t *nq_gpu_words[NQ_GPU_WORDS]; static unsigned nq_gpu_nwords;
 static int nq_gpu_word(volatile uint32_t *word) { for(unsigned i=0;i<nq_gpu_nwords;i++) if(nq_gpu_words[i]==word) return 1; return nq_gpu_nwords>=NQ_GPU_WORDS; }   // full: unknown, not a gate
+static uint64_t nq_event_pending(volatile uint32_t *word) { for(nq_event_write *w=nq_event_writes;w;w=w->next) if(w->word==word) return w->fence; return 0; }
+static nq_event_write *nq_event_write_of(volatile uint32_t *word) { nq_event_write *w=nq_event_writes; while(w && w->word!=word) w=w->next; return w; }
+static void nq_event_issued(volatile uint32_t *word,uint64_t fence,unsigned mode,uint32_t value) {
+    if(mtl_gate_probe_on() && !nq_gpu_word(word)) nq_gpu_words[nq_gpu_nwords++]=word;
+    nq_event_write *w=nq_event_write_of(word);
+    if(!w) { w=calloc(1,sizeof *w); if(!w) die("event ordering allocation failed"); w->word=word; w->next=nq_event_writes; nq_event_writes=w; }
+    w->fence=fence; w->value=value; w->exact=mode==0;
+}
+
+enum { NQ_COMMANDS, NQ_EVENT, NQ_SYNC, NQ_FENCE, NQ_PRESENT };
 // DM_NVN_REORDER_PROBE=1 (T-281, logging only; implies DM_NVN_GATE_PROBE): while a queue is held at a CPU-set gate, the work that could have been sent to the GPU before the release.
 // (b) on the held queue: the NQ_COMMANDS nodes after the gate, published (the producer's staged nodes are not visible), up to the first node that is a wait of its own (event or sync)
 // or a present. That is an UPPER BOUND: a command after a CPU-set gate may read memory the game's CPU writes before its signal (mapped pools; the reason nq_pending_events exists), which
@@ -125,16 +135,6 @@ static void nq_rp_release(nq_queue *q,nq_job *j,nq_node *gate) {   // the gate's
     for(nq_queue *o=nq_queues;o;o=o->next) if(o!=q && o->first && o->first->first) nq_rp_scan(o->first->first,o->first,0,0,&an,&ab);
     q->rp[0]=gate->rp_t0; q->rp[1]=gate->rp_n0; q->rp[2]=gate->rp_b0; q->rp[3]=n1; q->rp[4]=b1; q->rp[5]=an; q->rp[6]=ab; q->rp[7]=1;
 }
-static uint64_t nq_event_pending(volatile uint32_t *word) { for(nq_event_write *w=nq_event_writes;w;w=w->next) if(w->word==word) return w->fence; return 0; }
-static nq_event_write *nq_event_write_of(volatile uint32_t *word) { nq_event_write *w=nq_event_writes; while(w && w->word!=word) w=w->next; return w; }
-static void nq_event_issued(volatile uint32_t *word,uint64_t fence,unsigned mode,uint32_t value) {
-    if(mtl_gate_probe_on() && !nq_gpu_word(word)) nq_gpu_words[nq_gpu_nwords++]=word;
-    nq_event_write *w=nq_event_write_of(word);
-    if(!w) { w=calloc(1,sizeof *w); if(!w) die("event ordering allocation failed"); w->word=word; w->next=nq_event_writes; nq_event_writes=w; }
-    w->fence=fence; w->value=value; w->exact=mode==0;
-}
-
-enum { NQ_COMMANDS, NQ_EVENT, NQ_SYNC, NQ_FENCE, NQ_PRESENT };
 static nq_receipt *nq_new(void) { nq_receipt *r=calloc(1,sizeof *r); if(!r) die("queue receipt allocation failed"); r->refs=1; return r; }
 static void nq_put(nq_receipt *r) { if(r && !--r->refs) free(r); }
 static void nq_release_sync_locked(sync_t *s) {
