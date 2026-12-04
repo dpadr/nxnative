@@ -9232,7 +9232,7 @@ enum { PROG_ST_MESH = 1u << 6, PROG_ST_UNKNOWN = 1u << 7 };   // NvProg.stages: 
 @interface NvProg : NSObject { @public NvShader *sh[6]; char gs_miss[17]; NvProg *tess_raster; NvProg *geo_raster, *geo_lean_raster; NvRayProgram *raytracing; int8_t c_sw, c_iw, c_img; uint8_t stages; void *pso_c_ps; uint64_t pso_c_stgen, pso_c_pass; uint8_t pso_c_flags; } @end   // c_sw / c_iw / c_img: prog_swrites, udc_note_draw's image write, image_prepare's written image slots; + 1 once known (the shaders are fixed once made); pso_c_*: per-program last pipeline cache (valid while g_pso_st_sgen, g_pass.serial and packed pso_flags match)   // geo_raster: GS output reader paired with this program's fragment stage; geo_lean_raster: its own vertex and fragment stages (a lean passthrough kernel)
 @implementation NvProg @end
 // Warm-up entry: built in the background, waiting to be taken by the submit thread. vs / fs are strong references (in pso they are only raw pointers, and the background dictionary is released when the task ends)
-@interface WarmItem : NSObject { @public int kind, pull; NSString *key, *vs_key, *fs_key, *ts_key; NvShader *shader, *vs, *fs, *ts; pso_key pso; id<MTLFunction> fsfn; id object; } @end
+@interface WarmItem : NSObject { @public int kind, pull, off; NSString *key, *vs_key, *fs_key, *ts_key; NvShader *shader, *vs, *fs, *ts; pso_key pso; id<MTLFunction> fsfn; id object; } @end
 @implementation WarmItem @end
 static NSMutableDictionary<NSString *, NvShader *> *g_shcache;
 
@@ -14841,6 +14841,14 @@ static int g_sb_flip;   // sb_note turned a shader's tests on during this encode
 static inline int sb_fits_ok(NvShader *vs, NvShader *fs) {
     return ((vs && vs->rf.sblen) || (fs && fs->rf.sblen)) && !(vs && vs->sb_live) && !(fs && fs->sb_live) && sw_on(sb_fits_mode());
 }
+// The FN_OFF_* mask of a compute pipeline (the g_cps key's off, fn4_of_b's constants, so the archive key): without the border corrections unless a bound sampler needs them (border),
+// without pool read marks when pmark (pool_mark_off at a dispatch) and cs reads a pool, and with dm_sb_fits as sb_fits_ok. dispatch_pso and the prewarm (warm_task) both take it from here,
+// so the prewarm builds, and the archive holds, the variant a dispatch looks up: with the prewarm on border only, every sb_fits kernel was built again at its first dispatch (T-269: a 100-170 s
+// compile on the replay thread, past the 90 s frame guard)
+static int pool_mark_skip_mode(void);
+static inline int cps_off(NvShader *cs, int border, int pmark) {
+    return (border ? 0 : FN_OFF_BORDER) | (pmark && cs->rf.pool ? FN_OFF_POOL_MARK : 0) | (sb_fits_ok(NULL, cs) ? FN_OFF_SB : 0);
+}
 // Early tests can count a discarded fragment or update its attachments before the discard.
 // With only a read-only depth comparison and no observed query, its rejection is invisible to the game.
 static inline int pso_early_read_only(NvShader *fs) {
@@ -15796,10 +15804,16 @@ static void warm_task(WarmTask *t) {
         int zero = atomic_load(&g_depth_zero);
         uint32_t gen = atomic_load(&g_depth_dev_gen);
         if (t->kind == 2) {
-            NvShader *cs = warm_shader_z(t->key, 5, zero, gen); NSError *e = nil; id ps = cs ? cps_new_b(cs->fn, 1, &e) : nil;   // the common pipeline (g_cps)
-            if (cs && !ps) MLOG("[RED] background compute pipeline creation failed: %s", e.localizedDescription.UTF8String);
-            if (ps && g_pre_tool) g_warm_cps++;   // the prebuild tool: captured for the archive, nothing kept
-            else if (ps) { WarmItem *item = [WarmItem new]; item->kind = 2; item->key = t->key; item->shader = cs; item->object = ps; warm_enqueue(item); g_warm_cps++; }
+            // The common dispatch's pipelines (g_cps), no bound sampler needing the border corrections: a kernel that reads a pool, with DM_NVN_POOL_MARK_SKIP on, takes
+            // the marks-off variant on most frames and the marks-on one on pool_mark_off's probe frames, so both are built
+            NvShader *cs = warm_shader_z(t->key, 5, zero, gen);
+            int offs[2] = {cs ? cps_off(cs, 0, sw_on(pool_mark_skip_mode())) : 0, cs ? cps_off(cs, 0, 0) : 0}, no = offs[0] == offs[1] ? 1 : 2;
+            for (int i = 0; cs && i < no; i++) {
+                NSError *e = nil; id ps = cps_new_b(cs->fn, offs[i], &e);
+                if (!ps) MLOG("[RED] background compute pipeline creation failed: %s", e.localizedDescription.UTF8String);
+                else if (g_pre_tool) g_warm_cps++;   // the prebuild tool: captured for the archive, nothing kept
+                else { WarmItem *item = [WarmItem new]; item->kind = 2; item->off = offs[i]; item->key = t->key; item->shader = cs; item->object = ps; warm_enqueue(item); g_warm_cps++; }
+            }
             g_warm_done++; return;
         }
         pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];
@@ -23395,7 +23409,7 @@ static void warm_claim(void) {
         } else {
             NvShader *cs = g_shcache[item->key];
             if (!cs) { cs = item->shader; if (!g_shcache) g_shcache = [NSMutableDictionary dictionary]; g_shcache[item->key] = cs; g_warm_claim_shaders++; }
-            cps_key key = {(__bridge const void *)cs, 1};   // warm_task built the common function, without the border corrections
+            cps_key key = {(__bridge const void *)cs, (uintptr_t)item->off};   // warm_task's mask (cps_off), as dispatch_pso looks it up
             if (!hm_get_id(&g_cps, &key)) { hm_put_id(&g_cps, &key, item->object); g_warm_claim_cps++; }
         }
     }
@@ -23606,7 +23620,7 @@ static uint64_t loop_state(NvShader *cs) {
     return cs->loop_gpu;
 }
 static id<MTLComputePipelineState> dispatch_pso(NvShader *cs) {
-    int off = (!border_need(cs, 5) ? FN_OFF_BORDER : 0) | (cs->rf.pool && pool_mark_off() ? FN_OFF_POOL_MARK : 0) | (sb_fits_ok(NULL, cs) ? FN_OFF_SB : 0);
+    int off = cps_off(cs, border_need(cs, 5), cs->rf.pool && pool_mark_off());   // pool_mark_off notes a skip: only for a kernel that reads a pool
     cps_key k = {(__bridge const void *)cs, (uintptr_t)off};
     id<MTLComputePipelineState> ps = hm_get_id(&g_cps, &k);
     if (!ps) {
