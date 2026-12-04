@@ -100,6 +100,7 @@ static nq_event_write *nq_event_writes;
 enum { NQ_GPU_WORDS = 512 };
 static volatile uint32_t *nq_gpu_words[NQ_GPU_WORDS]; static unsigned nq_gpu_nwords;
 static int nq_gpu_word(volatile uint32_t *word) { for(unsigned i=0;i<nq_gpu_nwords;i++) if(nq_gpu_words[i]==word) return 1; return nq_gpu_nwords>=NQ_GPU_WORDS; }   // full: unknown, not a gate
+int mtl_hold_reads_on(void); void mtl_hold_reads_begin(void); void mtl_hold_reads_end(void);   // nvn_mtl.m, DM_NVN_HOLD_READS (T-207, logging only)
 static uint64_t nq_event_pending(volatile uint32_t *word) { for(nq_event_write *w=nq_event_writes;w;w=w->next) if(w->word==word) return w->fence; return 0; }
 static nq_event_write *nq_event_write_of(volatile uint32_t *word) { nq_event_write *w=nq_event_writes; while(w && w->word!=word) w=w->next; return w; }
 static void nq_event_issued(volatile uint32_t *word,uint64_t fence,unsigned mode,uint32_t value) {
@@ -221,7 +222,9 @@ static void *nq_worker(void *unused) {
                     if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) { n->wait_fence=queued->fence; break; }
                     if(predecessor>mtl_completed_fence() || !nq_predicate(atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode,n->value)) {
                         // A queue held more than 5 s by one event wait: what it waits for, since the game's own GPU watchdog acts on the fences behind it (PRAGMATA aborts after 15 s)
-                        uint64_t t=now_ns(); if(!n->wait_since) { n->wait_since=t; n->gate=mtl_gate_probe_on() && !nq_gpu_word(n->event); }
+                        uint64_t t=now_ns(); if(!n->wait_since) { n->wait_since=t; n->gate=mtl_gate_probe_on() && !nq_gpu_word(n->event);
+                            // DM_NVN_HOLD_READS: the hold starts: copy the words the last gates' translations read, outside nq_mu (it takes the pool locks); the scan starts again
+                            if(n->gate && mtl_hold_reads_on()) { n->waiting=1; pthread_mutex_unlock(&nq_mu); mtl_hold_reads_begin(); pthread_mutex_lock(&nq_mu); goto scan_again; } }
                         else if(t-n->wait_since>5000000000ull && !n->wait_said) { static _Atomic int said; n->wait_said=1; if(atomic_fetch_add(&said,1)<8)
                             LOG("[RED] queue %llu: an event wait has held it %.1f s: word %p is %#x, waiting for %s %#x; a GPU write of it is %s",(unsigned long long)q->serial,(t-n->wait_since)/1e9,(void *)n->event,
                                 atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode==0?"equal to":"at least",n->value,predecessor>mtl_completed_fence()?"queued, not completed":"not queued"); }
@@ -282,6 +285,7 @@ static void *nq_worker(void *unused) {
                 mtl_sub_begin(); mtl_sub_ready(j->submitted>q->wait_passed?j->submitted:q->wait_passed); nvn_ft_poll();
                 if(q->gate_pass) { mtl_gate_mark(q->gate_set,q->gate_pass); q->gate_pass=q->gate_set=0; }   // DM_NVN_GATE_PROBE: the first submission behind a CPU-set gate
                 mtl_exec_rest(NULL,0); mtl_ubq_set(n->ubq); mtl_exec(n->bytes); mtl_ubq_set(NULL); fence=mtl_sub_commit();
+                mtl_hold_reads_end();   // DM_NVN_HOLD_READS: the gated node's reads are complete (no-op otherwise)
             } else {
                 nvn_cap_present(&n->texture,n->crop);
                 present=mtl_present(&n->texture,n->period,n->crop,n->present_flags,&copy); mtl_tex_unpin(n->texture.serial);

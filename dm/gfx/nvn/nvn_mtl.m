@@ -3855,9 +3855,95 @@ static uint64_t g_line_fence, g_line_end;   // the last submission placed, and t
 // nvn_queue.inc), the time from the signal to the GPU starting it (gap), the part of it the GPU sat idle (min of gap and the GPU's idle since the previous submission ended: what
 // translating ahead could hide), its translation (encoding begin to commit) and the replay's wake (signal to the wait passing). One [gate] line every 600 presented frames: gates a frame
 // and per-frame sums (mean / p50 / p90, frames without a gate count as 0), per-gate p50 / p90. Off: one load of a cached flag per submission and per held event wait
-int mtl_gate_probe_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_GATE_PROBE"); v = e && atoi(e) > 0; if (v) MLOG("DM_NVN_GATE_PROBE=1: [gate] lines every 600 frames"); } return v; }
+int mtl_hold_reads_on(void);
+int mtl_gate_probe_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_GATE_PROBE"); v = (e && atoi(e) > 0) || mtl_hold_reads_on(); if (v) MLOG("DM_NVN_GATE_PROBE=1: [gate] lines every 600 frames"); } return v; }
 static uint64_t g_gate_set, g_gate_pass, g_sub_tbeg;   // replay thread: mtl_gate_mark for the submission being encoded, and when it was called (translation begins: mtl_exec)
-void mtl_gate_mark(uint64_t set, uint64_t passed) { g_gate_set = set; g_gate_pass = passed; g_sub_tbeg = guest_ns(); }
+static int g_hr_gate;   // DM_NVN_HOLD_READS: the replay translates the first node behind a CPU-set gate
+void mtl_gate_mark(uint64_t set, uint64_t passed) { g_gate_set = set; g_gate_pass = passed; g_sub_tbeg = guest_ns(); g_hr_gate = mtl_hold_reads_on(); }
+// DM_NVN_HOLD_READS (T-207, logging only; implies DM_NVN_GATE_PROBE's gate detection): encode ahead would translate a gated node when its hold starts, so the guest words the translation reads
+// as handles and pointers (ubo_read: bindless TEXU / SAMPU / IMGU / TBUFU words "h32", SBUFU addresses "sbuf", handle tables "texh"; gmem_discover: raw global pointers "gptr") would be the values
+// at hold start, not at the game's signal. How often do they differ? At each hold start the words the last HR_RING gated translations read from guest memory are copied (the addresses a
+// translation reads are known only by translating; uniform rings rotate, hence several); the translation after the signal, which runs exactly as without the switch, looks each first read
+// of a word up in that copy: same, changed, or unseen (not read by those gates). Reads served from the node itself (inline updates, submit-time uniform snapshots) cannot change and are
+// counted apart. One [holdreads] line every 600 presented frames, split by site, with the changed words' parts (h32 / texh: texture ID bits 0-19 vs sampler ID bits 20-31; sbuf / gptr:
+// low vs high 32 bits) and changed byte positions. Nothing is released early and the GPU runs the same work: only the copy at hold start (timed in the line) is added
+enum { HR_SITES = 4, HR_RING = 3, HR_MAXB = 8u << 20 };
+enum { HR_NODE = 1, HR_MEM = 2 };
+static const char *const hr_site_name[HR_SITES] = { "h32", "sbuf", "texh", "gptr" };
+typedef struct { uint64_t addr; uint32_t n, at; uint8_t site, src; } hr_ent;
+typedef struct { hr_ent *e; size_t ne, ce; uint8_t *b; size_t nb, cb; uint32_t *ht; size_t hcap; } hr_log;   // distinct reads (address, size) and their bytes; ht: index + 1, open addressing
+static hr_log g_hr_ring[HR_RING], g_hr_cur, g_hr_snap; static int g_hr_ri, g_hr_have;   // replay thread only
+static struct { uint64_t f0, held, snapped, snap_over, snap_us_max, snap_us_sum, gates, reading, chg_gates, reads[HR_SITES], node[HR_SITES], unseen[HR_SITES], same[HR_SITES], changed[HR_SITES],
+                         words[HR_SITES], wchg[HR_SITES], part[HR_SITES][2], pos[HR_SITES][8]; } g_hr_w;
+static uint64_t g_hr_gchg;   // changed words in the gate being translated
+int mtl_hold_reads_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_HOLD_READS"); v = e && atoi(e) > 0; if (v) MLOG("DM_NVN_HOLD_READS=1: [holdreads] lines every 600 frames (logging only)"); } return v; }
+static void hr_clear(hr_log *l) { l->ne = l->nb = 0; if (l->ht) memset(l->ht, 0, l->hcap * sizeof *l->ht); }
+static size_t hr_hash(uint64_t a, uint32_t n, size_t cap) { uint64_t h = (a ^ ((uint64_t)n << 52)) * 0x9E3779B97F4A7C15ull; return (size_t)(h >> 20) & (cap - 1); }
+static hr_ent *hr_find(const hr_log *l, uint64_t a, uint32_t n) {
+    if (!l->hcap) return NULL;
+    for (size_t i = hr_hash(a, n, l->hcap); l->ht[i]; i = (i + 1) & (l->hcap - 1)) { hr_ent *e = &l->e[l->ht[i] - 1]; if (e->addr == a && e->n == n) return e; }
+    return NULL;
+}
+static hr_ent *hr_add(hr_log *l, uint64_t a, uint32_t n, int site, int src, const void *bytes) {   // NULL: the log is full (HR_MAXB)
+    if (l->nb + n > HR_MAXB) return NULL;
+    if (2 * (l->ne + 1) > l->hcap) {   // grow and rehash
+        size_t cap = l->hcap ? 2 * l->hcap : 4096; free(l->ht); l->ht = calloc(cap, sizeof *l->ht); if (!l->ht) die("DM_NVN_HOLD_READS: hash allocation failed"); l->hcap = cap;
+        for (size_t k = 0; k < l->ne; k++) { size_t i = hr_hash(l->e[k].addr, l->e[k].n, cap); while (l->ht[i]) i = (i + 1) & (cap - 1); l->ht[i] = (uint32_t)k + 1; }
+    }
+    if (l->ne == l->ce) { l->ce = l->ce ? 2 * l->ce : 4096; l->e = realloc_or_die(l->e, l->ce * sizeof *l->e, "DM_NVN_HOLD_READS entries"); }
+    if (l->nb + n > l->cb) { while (l->nb + n > l->cb) l->cb = l->cb ? 2 * l->cb : 65536; l->b = realloc_or_die(l->b, l->cb, "DM_NVN_HOLD_READS bytes"); }
+    hr_ent *e = &l->e[l->ne]; *e = (hr_ent){ a, n, (uint32_t)l->nb, (uint8_t)site, (uint8_t)src }; memcpy(l->b + l->nb, bytes, n); l->nb += n;
+    size_t i = hr_hash(a, n, l->hcap); while (l->ht[i]) i = (i + 1) & (l->hcap - 1); l->ht[i] = (uint32_t)++l->ne;
+    return e;
+}
+int nvn_host_readable(uint64_t a, uint64_t n); int mtl_addr_known(uint64_t addr, uint64_t len); uint64_t mtl_present_count(void);
+void mtl_hold_reads_begin(void) {   // queue replay thread, nq_mu not held: a CPU-set gate's hold starts
+    g_hr_w.held++; hr_clear(&g_hr_snap); g_hr_have = 0;
+    uint64_t t0 = now_ns(); uint8_t tmp[4096];
+    for (int r = 0; r < HR_RING; r++) { const hr_log *l = &g_hr_ring[r];
+        for (size_t k = 0; k < l->ne; k++) { const hr_ent *e = &l->e[k];
+            if (e->src != HR_MEM || hr_find(&g_hr_snap, e->addr, e->n) || !nvn_host_readable(e->addr, e->n) || !mtl_addr_known(e->addr, e->n)) continue;
+            memcpy(tmp, (const void *)(uintptr_t)e->addr, e->n);
+            if (!hr_add(&g_hr_snap, e->addr, e->n, e->site, HR_MEM, tmp)) { g_hr_w.snap_over++; goto done; } } }
+done:;
+    uint64_t us = (now_ns() - t0) / 1000; g_hr_w.snap_us_sum += us; if (us > g_hr_w.snap_us_max) g_hr_w.snap_us_max = us;
+    g_hr_have = 1; g_hr_w.snapped++;
+}
+static void hr_note(int site, int src, uint64_t a, uint32_t n, const void *v) {   // a read of the translation behind the gate
+    if (!g_hr_gate || !n || n > 4096) return;
+    g_hr_w.reads[site]++;
+    if (hr_find(&g_hr_cur, a, n)) return;   // only a word's first read is compared
+    if (!hr_add(&g_hr_cur, a, n, site, src, v)) return;
+    if (src != HR_MEM) { g_hr_w.node[site]++; return; }
+    const hr_ent *s = g_hr_have ? hr_find(&g_hr_snap, a, n) : NULL;
+    if (!s) { g_hr_w.unseen[site]++; return; }
+    const uint8_t *o = g_hr_snap.b + s->at, *c = v; int w8 = site == 1 || site == 3, any = 0;
+    for (uint32_t i = 0; i + 4 <= n; i += 4) { uint32_t x, y; memcpy(&x, o + i, 4); memcpy(&y, c + i, 4); g_hr_w.words[site]++; if (x == y) continue;
+        any = 1; g_hr_w.wchg[site]++; uint32_t d = x ^ y;
+        if (w8) g_hr_w.part[site][(i / 4) & 1]++; else { if (d & 0xfffffu) g_hr_w.part[site][0]++; if (d >> 20) g_hr_w.part[site][1]++; }
+        for (int b = 0; b < 4; b++) if ((d >> (8 * b)) & 0xff) g_hr_w.pos[site][(w8 ? 4 * ((i / 4) & 1) : 0) + b]++; }
+    if (any) { g_hr_w.changed[site]++; g_hr_gchg++; } else g_hr_w.same[site]++;
+}
+void mtl_hold_reads_end(void) {   // queue replay thread: the gated node was translated and committed
+    if (!g_hr_gate) return;
+    g_hr_gate = 0; g_hr_w.gates++; if (g_hr_cur.ne) g_hr_w.reading++; if (g_hr_gchg) g_hr_w.chg_gates++; g_hr_gchg = 0;
+    hr_log t = g_hr_ring[g_hr_ri]; g_hr_ring[g_hr_ri] = g_hr_cur; g_hr_cur = t; hr_clear(&g_hr_cur); g_hr_ri = (g_hr_ri + 1) % HR_RING;   // the copy at the next hold start reads these
+    uint64_t f = mtl_present_count(); if (!g_hr_w.f0) g_hr_w.f0 = f ? f : 1;
+    if (f < g_hr_w.f0 + 600) return;
+    char sb[1600]; int o = 0;
+    for (int k = 0; k < HR_SITES; k++) { uint64_t cmp = g_hr_w.same[k] + g_hr_w.changed[k];
+        o += snprintf(sb + o, sizeof sb - o, "; %s: reads %llu, words %llu (node %llu, unseen %llu, compared %llu, changed %llu = %.2f %%), 4-byte units changed %llu of %llu, parts %llu/%llu, bytes %llu %llu %llu %llu %llu %llu %llu %llu",
+            hr_site_name[k], (unsigned long long)g_hr_w.reads[k], (unsigned long long)(g_hr_w.node[k] + g_hr_w.unseen[k] + cmp), (unsigned long long)g_hr_w.node[k], (unsigned long long)g_hr_w.unseen[k],
+            (unsigned long long)cmp, (unsigned long long)g_hr_w.changed[k], cmp ? 100.0 * g_hr_w.changed[k] / cmp : 0.0, (unsigned long long)g_hr_w.wchg[k], (unsigned long long)g_hr_w.words[k],
+            (unsigned long long)g_hr_w.part[k][0], (unsigned long long)g_hr_w.part[k][1],
+            (unsigned long long)g_hr_w.pos[k][0], (unsigned long long)g_hr_w.pos[k][1], (unsigned long long)g_hr_w.pos[k][2], (unsigned long long)g_hr_w.pos[k][3],
+            (unsigned long long)g_hr_w.pos[k][4], (unsigned long long)g_hr_w.pos[k][5], (unsigned long long)g_hr_w.pos[k][6], (unsigned long long)g_hr_w.pos[k][7]);
+        if (o >= (int)sizeof sb) { o = (int)sizeof sb - 1; break; } }
+    MLOG("[holdreads] frames %llu-%llu: gates held %llu (copied %llu, copy us mean %.0f max %llu, copy full %llu), gates translated %llu, reading handles %llu, with a changed word %llu%s",
+         (unsigned long long)g_hr_w.f0, (unsigned long long)f, (unsigned long long)g_hr_w.held, (unsigned long long)g_hr_w.snapped, g_hr_w.snapped ? (double)g_hr_w.snap_us_sum / g_hr_w.snapped : 0.0,
+         (unsigned long long)g_hr_w.snap_us_max, (unsigned long long)g_hr_w.snap_over, (unsigned long long)g_hr_w.gates, (unsigned long long)g_hr_w.reading, (unsigned long long)g_hr_w.chg_gates, sb);
+    memset(&g_hr_w, 0, sizeof g_hr_w); g_hr_w.f0 = f;
+}
 uint64_t mtl_present_count(void);
 enum { GP_WIN = 600, GP_GATES = 8192 };
 static struct { uint64_t f0, prev_end, n; double gap[GP_WIN], hide[GP_WIN], xl[GP_WIN], wake[GP_WIN], g_gap[GP_GATES], g_hide[GP_GATES], g_xl[GP_GATES]; } g_gp_win;   // under g_post_mu
@@ -17999,12 +18085,13 @@ static void gmem_discover(NvShader *sh, int stage) {
         if (!u->addr || (u->size && (off > u->size || u->size - off < 8))) continue;
         uint64_t at = u->addr + off;
         if (at < u->addr || at > UINT64_MAX - 8) continue;
-        int kind;
+        int kind, src = HR_NODE;
         if (!pend_read(at, 8, &ptr, &kind)) {
             // A declared size does not prove the source is mapped: sparse holes read zero on the GPU and may be PROT_NONE on the CPU.
             if (!nvn_host_readable(at, 8) || !mtl_addr_known(at, 8)) continue;
-            memcpy(&ptr, (const void *)(uintptr_t)at, 8);
+            memcpy(&ptr, (const void *)(uintptr_t)at, 8); src = HR_MEM;
         }
+        if (g_hr_gate) hr_note(3, src, at, 8, &ptr);
         g_gptr_reads++;
         if (!ptr) continue;
         uintptr_t lo = 0, hi = 0;
@@ -18172,8 +18259,8 @@ static inline ubq_slot *ubq_find_clean(uint64_t addr, uint64_t need_len) {
 // Read on the CPU side at replay time (the memory at the same moment a real GPU would read it at execution); slot unbound / out of range / unreadable = 0 (empty slot: dummy texture / dummy sampler).
 // A location with a GPU-side write queued in this submit (pend_hits) is still read at its current value; the first case is reported red.
 // The same read serves storage buffer addresses kept in uniform memory (SBUFU: 8 bytes)
-static int ubo_read(int stage, int reg, int off, size_t n, void *out) {
-    memset(out, 0, n);
+static int ubo_read0(int stage, int reg, int off, size_t n, void *out, int *src) {
+    memset(out, 0, n); *src = HR_NODE;
     if ((unsigned)stage >= NVN_RESOURCE_STAGES || (unsigned)reg >= 16) return 0;
     const p_bind_buf *u = &S.ubo[stage][reg];
     if (!u->addr || (uint64_t)off + n > u->size) return 0;
@@ -18191,8 +18278,13 @@ static int ubo_read(int stage, int reg, int off, size_t n, void *out) {
     // Fortune's Weave: about 4% of the submit thread's samples, and as much again draining the autorelease pool at commit)
     void *mb; uint64_t mo;
     if (!mtl_addr(u->addr + off, n, &mb, &mo)) return 0;
-    memcpy(out, (const void *)(uintptr_t)(u->addr + off), n);
+    memcpy(out, (const void *)(uintptr_t)(u->addr + off), n); *src = HR_MEM;
     return 1;
+}
+static int ubo_read(int stage, int reg, int off, size_t n, void *out) {   // DM_NVN_HOLD_READS notes each read behind a gate by size: 4 bytes a handle word, 8 an SBUFU address, more a handle table
+    int src, ok = ubo_read0(stage, reg, off, n, out, &src);
+    if (g_hr_gate && ok) hr_note(n == 4 ? 0 : n == 8 ? 1 : 2, src, S.ubo[stage][reg].addr + (uint64_t)off, (uint32_t)n, out);
+    return ok;
 }
 static uint32_t ubo_handle(int stage, int reg, int off) { uint32_t h; ubo_read(stage, reg, off, 4, &h); return h; }
 // The handle a TEXU / SAMPU binding reads: a word, or two the shader ORs (handle type 1), which hold the texture and the sampler in either order. Unreal Engine 5.4's lighting shaders on the Switch 2 put the
