@@ -155,11 +155,11 @@ int main(int argc, char **argv) { @autoreleasepool {
         if (tasks.count == 1) {
             pso_skey sk; [tasks[0]->rs[0] getBytes:&sk length:sizeof sk];
             EXPECT("sb_fits: the row has byte 510 clear", 0, sk.k.sb_fits);
-            pso_key warm = warm_key(&sk, vs, fs, nil);
+            pso_key warm = warm_pso_key(&sk, vs, fs, nil);
             EXPECT("sb_fits: the prewarmed key is the draw's key", 0, memcmp(&warm, &live, sizeof warm));
             EXPECT("sb_fits: the prewarm builds the variant without the tests", FN_OFF_SB, pso_off(&warm, fs, 0) & FN_OFF_SB);
             fs->sb_live = 1;
-            pso_key live2 = key_at(vs, fs, 8), warm2 = warm_key(&sk, vs, fs, nil);
+            pso_key live2 = key_at(vs, fs, 8), warm2 = warm_pso_key(&sk, vs, fs, nil);
             EXPECT("sb_fits: after sb_note the draw keys the tests", 0, live2.sb_fits);
             EXPECT("sb_fits: after sb_note the prewarm key is still the draw's", 0, memcmp(&warm2, &live2, sizeof warm2));
             fs->sb_live = 0;
