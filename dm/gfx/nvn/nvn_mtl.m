@@ -15865,7 +15865,7 @@ static void pso_key_fill(pso_key *k, NvShader *vs, NvShader *fs, const uint32_t 
     k->logic = lop_key(k, fs, lmap);
     k->early_read_only = !lmap && dfmt && !k->a2c && !k->atest && !k->logic && pso_early_read_only(fs);
     k->pool_mark_off = ((vs && vs->rf.pool) || (fs && fs->rf.pool)) && pool_mark_off();
-    // From the program pair alone, for every caller: draw_'s fetch, the prediction, slice-merged and tile-read readiness, and the prewarm (warm_key) make the same key. When it was set only
+    // From the program pair alone, for every caller: draw_'s fetch, the prediction, slice-merged and tile-read readiness, and the prewarm (warm_pso_key) make the same key. When it was set only
     // around draw_'s fetch, the prewarm built every sb_fits pair without it, so each draw compiled its pipeline in gameplay (T-269: 1654 a castle run, archive writes, 19 s event waits).
     // draw_ draws again when sb_note turns a shader's tests on (g_sb_flip), and sb_live then keys the variant with the tests
     k->sb_fits = sb_fits_ok(vs, fs);
@@ -16894,7 +16894,7 @@ static NSArray<WarmTask *> *warm_parse(NSArray<NSString *> *paths, long *lines) 
 }
 // The pipeline key a prewarm row stands for, as pso_key_fill makes it for the draw: pso_skey_parse normalized rows written before a field was, and sb_fits is the pair's
 // (sb_fits_ok), not the row's: a manifest written before the field, or on a host with DM_NVN_SB_FITS=0, has 0 there, which no draw asks for (T-269)
-static pso_key warm_key(const pso_skey *sk, NvShader *vs, NvShader *fs, id<MTLFunction> fsfn) {
+static pso_key warm_pso_key(const pso_skey *sk, NvShader *vs, NvShader *fs, id<MTLFunction> fsfn) {
     pso_key k = sk->k; k.vs = (__bridge void *)vs; k.fs = (__bridge void *)fs; k.fsfn = (__bridge void *)fsfn;
     k.sb_fits = sb_fits_ok(vs, fs);
     return k;
@@ -16946,7 +16946,7 @@ static void warm_task(WarmTask *t) {
                 if (sk.fz_desc.kind == 1 && fs) { int fx[32]; for (int i = 0; i < 32; i++) fx[i] = sk.fz_desc.fx[i]; fsfn = bf_fn(fs, fx, sk.fz_desc.fbmask, sk.k.lmap); }
                 if (!fsfn) { g_warm_skip_fz++; g_warm_done++; continue; }
             }
-            pso_key k = warm_key(&sk, vs, fs, fsfn);
+            pso_key k = warm_pso_key(&sk, vs, fs, fsfn);
             int pull = !sk.merged && !sk.fz && pull_conversion(vs, &k);   // the layout's pipeline is its pulling one (pull_pso)
             MTLRenderPipelineDescriptor *desc = pull ? pso_desc_pull(&k, vs, fs) : nil;
             if (!desc) { pull = 0; desc = pso_desc(&k, vs, fs, fsfn, sk.merged); }
