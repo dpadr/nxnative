@@ -15837,7 +15837,6 @@ static inline int pso_off(const pso_key *k, NvShader *fs, int merged) {
 // met any other binding (sb_live, for good), and its pipelines keep the tests; the others are built with dm_sb_fits = true (FN_OFF_SB), which compiles both out (dmsh_rewrite.py sb_fits; T-260 /
 // T-264: 0fb48236 5.69 -> 3.41 ms on an M2). A read past the NVN size and past the Metal buffer as well then reads unchecked memory instead of 0. DM_NVN_SB_FITS=0 keeps every test
 static int sb_fits_mode(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_SB_FITS", 1); return m; }
-static int g_pso_sb_ok;   // set by draw_ around its own pipeline fetch, which draws again when sb_note turns a shader's tests on (g_sb_flip); other fetches keep the tests
 static int g_sb_flip;   // sb_note turned a shader's tests on during this encode_args
 static inline int sb_fits_ok(NvShader *vs, NvShader *fs) {
     return ((vs && vs->rf.sblen) || (fs && fs->rf.sblen)) && !(vs && vs->sb_live) && !(fs && fs->sb_live) && sw_on(sb_fits_mode());
@@ -15866,7 +15865,10 @@ static void pso_key_fill(pso_key *k, NvShader *vs, NvShader *fs, const uint32_t 
     k->logic = lop_key(k, fs, lmap);
     k->early_read_only = !lmap && dfmt && !k->a2c && !k->atest && !k->logic && pso_early_read_only(fs);
     k->pool_mark_off = ((vs && vs->rf.pool) || (fs && fs->rf.pool)) && pool_mark_off();
-    k->sb_fits = g_pso_sb_ok && sb_fits_ok(vs, fs);
+    // From the program pair alone, for every caller: draw_'s fetch, the prediction, slice-merged and tile-read readiness, and the prewarm (warm_key) make the same key. When it was set only
+    // around draw_'s fetch, the prewarm built every sb_fits pair without it, so each draw compiled its pipeline in gameplay (T-269: 1654 a castle run, archive writes, 19 s event waits).
+    // draw_ draws again when sb_note turns a shader's tests on (g_sb_flip), and sb_live then keys the variant with the tests
+    k->sb_fits = sb_fits_ok(vs, fs);
     k->border = border_need(vs, vs->stage) || border_need(fs, 1);   // as prog_border, which the draw compares
     const nvn_refl *rf = &vs->rf;
     for (int v = 0; v < rf->nv; v++) { int a = rf->v[v].nvn; if (a < 32 && a < S.nattr) { if (a < 16) k->attr[a] = S.attr[a]; else k->attr_hi[a - 16] = S.attr[a]; int st = S.attr[a].stream; if (st < 16) k->stream[st] = S.stream[st]; } }
@@ -16890,6 +16892,13 @@ static NSArray<WarmTask *> *warm_parse_cap(NSArray<NSString *> *paths, long max_
 static NSArray<WarmTask *> *warm_parse(NSArray<NSString *> *paths, long *lines) {
     return warm_parse_cap(paths, 0, lines, NULL);
 }
+// The pipeline key a prewarm row stands for, as pso_key_fill makes it for the draw: pso_skey_parse normalized rows written before a field was, and sb_fits is the pair's
+// (sb_fits_ok), not the row's: a manifest written before the field, or on a host with DM_NVN_SB_FITS=0, has 0 there, which no draw asks for (T-269)
+static pso_key warm_key(const pso_skey *sk, NvShader *vs, NvShader *fs, id<MTLFunction> fsfn) {
+    pso_key k = sk->k; k.vs = (__bridge void *)vs; k.fs = (__bridge void *)fs; k.fsfn = (__bridge void *)fsfn;
+    k.sb_fits = sb_fits_ok(vs, fs);
+    return k;
+}
 static void warm_task(WarmTask *t) {
     @autoreleasepool {
         int zero = atomic_load(&g_depth_zero);
@@ -16916,6 +16925,7 @@ static void warm_task(WarmTask *t) {
                 (!t->fkey.length || (fs && fs->stage == 1 && fs->fn)) &&
                 (t->tkey ? (ts && ts->stage == 3 && ts->mesh_kind == 1 && ts->fn && !vs->mesh_notask) : vs->mesh_notask)) {
                 NSError *error = nil;
+                sk.k.sb_fits = sb_fits_ok(vs, fs);   // as mtk_pso's pso_key_fill (mesh, fragment): rows written before it, or on another host, have their own
                 id<MTLRenderPipelineState> ps = mtk_build(&sk.k, ts, vs, fs, &error, NULL);
                 if (ps && g_pre_tool) g_warm_mps++;   // the prebuild tool: captured for the archive, nothing kept
                 else if (ps) {
@@ -16936,7 +16946,7 @@ static void warm_task(WarmTask *t) {
                 if (sk.fz_desc.kind == 1 && fs) { int fx[32]; for (int i = 0; i < 32; i++) fx[i] = sk.fz_desc.fx[i]; fsfn = bf_fn(fs, fx, sk.fz_desc.fbmask, sk.k.lmap); }
                 if (!fsfn) { g_warm_skip_fz++; g_warm_done++; continue; }
             }
-            pso_key k = sk.k; k.vs = (__bridge void *)vs; k.fs = (__bridge void *)fs; k.fsfn = (__bridge void *)fsfn;   // pso_skey_parse normalized rows written before the key was
+            pso_key k = warm_key(&sk, vs, fs, fsfn);
             int pull = !sk.merged && !sk.fz && pull_conversion(vs, &k);   // the layout's pipeline is its pulling one (pull_pso)
             MTLRenderPipelineDescriptor *desc = pull ? pso_desc_pull(&k, vs, fs) : nil;
             if (!desc) { pull = 0; desc = pso_desc(&k, vs, fs, fsfn, sk.merged); }
@@ -21505,7 +21515,7 @@ static void fsp_plan(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
         uint32_t cf[8] = {0}; cf[i] = (uint32_t)t.pixelFormat;
         pso_key k; pso_key_fill(&k, vs, fs, cf, 0, 0, 1, 0);
         if (k.logic || k.atest) return;
-        k.fsfn = FSP_MARK;
+        k.fsfn = FSP_MARK; k.sb_fits = 0;   // planned before the draw binds, drawn without draw_'s fetch again after sb_note: keeps the length-table tests
         if (!i && last_n == n && !memcmp(&k, &last, sizeof k)) { for (int q = 0; q < n; q++) g_fsp_ps[q] = last_ps[q]; break; }   // NOLINT(bugprone-suspicious-memory-comparison): pso_key_fill zeroes the whole key first
         if (!i) last = k;
         g_fsp_ps[i] = sm_amp_get(&k, vs, fs); wait |= !g_fsp_ps[i];
@@ -25033,7 +25043,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     int pm_off = pool_rd && pool_mark_off();
     int pm_split = pool_rd && !pm_off && pm_depth_late(pr, early_read_only) && pm_split_ok(pr);
     if (pm_split) pm_off = 1;
-    int sb_fits = sb_fits_ok(pr->sh[0], pr->sh[1]);   // pso_key.sb_fits of the main fetch below (g_pso_sb_ok)
+    int sb_fits = sb_fits_ok(pr->sh[0], pr->sh[1]);   // pso_key.sb_fits of the main fetch below (pso_key_fill)
     uint8_t pso_flags = (uint8_t)((border != 0) | ((early_read_only != 0) << 1) | ((pm_off != 0) << 2) | ((sb_fits != 0) << 3));
     static uint8_t cur_pso_flags;
     static unsigned cur_vbuf_bias;
@@ -25056,7 +25066,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
                              pr->pso_c_ps && pr->pso_c_stgen == g_pso_st_sgen && pr->pso_c_pass == g_pass.serial && pr->pso_c_flags == pso_flags, 1)) {
             cur_ps = (__bridge id<MTLRenderPipelineState>)pr->pso_c_ps; cur_pull = 0; cur_pr = pr; cur_ps_pass = g_pass.serial; cur_pso_flags = pso_flags; g_pso_dirty = 0;
         } else {
-            g_pso_amp = g_sm_pass; g_pso_sb_ok = 1; cur_ps = pso_get_pm(pr, pm_split ? 1 : -1, vbuf_bias); g_pso_sb_ok = 0; g_pso_amp = 0; cur_pull = g_pso_pull; cur_pr = pr; cur_ps_pass = g_pass.serial; cur_pso_flags = pso_flags; g_pso_dirty = !cur_ps || cur_pull;
+            g_pso_amp = g_sm_pass; cur_ps = pso_get_pm(pr, pm_split ? 1 : -1, vbuf_bias); g_pso_amp = 0; cur_pull = g_pso_pull; cur_pr = pr; cur_ps_pass = g_pass.serial; cur_pso_flags = pso_flags; g_pso_dirty = !cur_ps || cur_pull;
             if (cur_ps && !cur_pull && !vbuf_bias && !S.rast_discard && !g_sm_pass && !g_pso_lmap && !ms_on() && pc_tp() == g_pc_rep_tp) {
                 pr->pso_c_ps = (__bridge void *)cur_ps; pr->pso_c_stgen = g_pso_st_sgen; pr->pso_c_pass = g_pass.serial; pr->pso_c_flags = pso_flags;
             }
@@ -25065,7 +25075,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     if (!cur_ps && g_sm_pass) {   // a draw whose amplified pipeline is not built yet (sm_amp_get queued it): the slice-merged pass ends and the draw opens a pass of its own
         g_sm_nwait++; PD("M %llu slice-merged pass: no amplified pipeline yet for vertex %s fragment %s; split here", g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-");
         rp_end(); en = (id)rp_begin_ex(0); if (!en) return;
-        g_pso_sb_ok = 1; cur_ps = pso_get(pr, nil); g_pso_sb_ok = 0; cur_pull = g_pso_pull; cur_pr = pr; cur_ps_pass = g_pass.serial; cur_pso_flags = pso_flags; g_pso_dirty = !cur_ps || cur_pull; }
+        cur_ps = pso_get(pr, nil); cur_pull = g_pso_pull; cur_pr = pr; cur_ps_pass = g_pass.serial; cur_pso_flags = pso_flags; g_pso_dirty = !cur_ps || cur_pull; }
     uint32_t raster_mask = draw_color_writes(pr);   // Capture the physical mapping before resetting the merged pipeline state.
     uint8_t lm_copy[8]; const uint8_t *draw_lmap = g_pso_lmap ? memcpy(lm_copy, g_pso_lmap, sizeof lm_copy) : NULL;   // the same for the blend words (bz_bind, below)
     if (g_pso_lmap) { g_pso_lmap = NULL; g_pso_fsfn = nil; memset(&g_pso_fz, 0, sizeof g_pso_fz); PSO_DIRTY(); }   // The next draw fetches again according to its own situation
