@@ -73,6 +73,18 @@ def host_constants(platform='ios', osmin=None):
 
 HOST_CONSTANTS = host_constants()
 
+# sb_fits (nvn_mtl.m sb_fits_ok): a pipeline whose vertex or fragment shader (a kernel, for compute) has the bounded storage buffers' length table (a binding of kind sblen in its
+# reflection) is built with dm_sb_fits = true (FN_OFF_SB in pso_off / cs_off, pso_key byte 510): every caller keys it so, the draw, the dispatch and the prewarm (T-269). Such a base or
+# compute pipeline ends in SB ((vertex library, entry, pixel library, entry, SB), (library, entry, SB)), and script specializes dm_sb_fits true in those of its functions that declare it.
+# A shader whose binding the host finds too large for its Metal buffer (sb_live, at a draw) keeps the tests from then on: a runtime fact, so not here. A pulling pair keeps its base
+# without it too: hybrid_get's stand-in is specialized for the border alone. DM_NVN_SB_FITS=0 (off on the host) is not followed: the default is on
+SB = 'sb'
+
+
+def sb_fits(refl):
+    """Whether a shader's reflection has the length table sb_fits_ok asks for (nvn_refl.m: a binding of kind DMSH_KIND_SBLEN sets rf.sblen)"""
+    return isinstance(refl, dict) and any(isinstance(b, dict) and b.get('kind') == abi.KIND_SBLEN for b in refl.get('bindings') or ())
+
 BATCH = 1000   # bases per metal-tt run: Odyssey's largest compiler lifetime footprint at this size was 2.065 GiB on an 8 GB M2
 MAX_FAILED = 8   # pipelines of one group metal-tt may fail on before the run counts as failed (compile_isolating)
 COMPUTE_BATCH = 16   # compute pipelines per metal-tt run, JOBS runs at a time: one metal-tt keeps about 2-3 cores busy: Star Fox's 233 took 268 s in 16 groups against 453 s in one run (M5 Pro, background priority, a loaded Mac)
@@ -223,9 +235,12 @@ def plan(lib_dir, chain, pairs, zero):
         early = fj.get('entry_early')
         if early in ff and all(c in HOST_CONSTANTS for c in ff[early]):
             entries.append(early)
+        sbp = sb_fits(vj) or sb_fits(fj)
         for entry in entries:
             b = (vl, ventry, fl, entry)
-            if b not in seen: seen.add(b); bases.append(b)
+            sbe = sbp and 'dm_sb_fits' in vf[ventry] + ff[entry]   # a pair whose functions do not declare it builds the same pipeline either way
+            for x in ((b + (SB,),) if not pull else (b, b + (SB,))) if sbe else (b,):   # a pulling pair's hybrid stand-in keeps the tests (see SB)
+                if x not in seen: seen.add(x); bases.append(x)
     return bases, rest, left
 
 
@@ -242,7 +257,8 @@ def plan_compute(lib_dir, chain, shaders):
         except (OSError, ValueError): left['library'] += 1; continue
         if entry not in fs: left['entry'] += 1; continue
         if any(c not in HOST_CONSTANTS for c in fs[entry]): left['constants'] += 1; continue   # script specializes HOST_CONSTANTS, as cps_new looks the pipeline up
-        if (pc, entry) not in seen: seen.add((pc, entry)); pipes.append((pc, entry))
+        x = (pc, entry, SB) if sb_fits(j) and 'dm_sb_fits' in fs[entry] else (pc, entry)   # cs_off: sb_fits_ok(NULL, cs)
+        if x not in seen: seen.add(x); pipes.append(x)
     return pipes, left
 
 
@@ -260,7 +276,7 @@ def cut_name(lib, entry): return f'{lib}@{entry}'
 
 def cut_entries(lib_dir, bases, computes=()):
     """The functions script specializes from a library of their own (needs_cut): {(library, entry)}"""
-    want, found = {(lib, e) for vl, ve, fl, fe in bases for lib, e in ((vl, ve), (fl, fe))} | set(computes), set()
+    want, found = {(lib, e) for vl, ve, fl, fe, *_ in bases for lib, e in ((vl, ve), (fl, fe))} | {c[:2] for c in computes}, set()
     declared = {}
     for lib, entry in want:
         if lib not in declared:
@@ -277,7 +293,7 @@ def script(lib_dir, bases, computes=(), constants_map=None):
     library of its own when it is not its library's first function (needs_cut)"""
     cmap = HOST_CONSTANTS if constants_map is None else constants_map
     libs, fns, specs, declared, pipes = {}, {}, {}, {}, []
-    def fd(lib, entry):
+    def fd(lib, entry, sb=()):   # sb: (SB,) for a pipeline sb_fits_ok keys with dm_sb_fits true
         if lib not in declared:
             try: declared[lib] = constants(romfs.Path(lib_dir) / f'{lib}.metallib')
             except (OSError, ValueError): declared[lib] = {}   # plan read every base's libraries; one it could not read is not among them
@@ -287,16 +303,18 @@ def script(lib_dir, bases, computes=(), constants_map=None):
         label = f'{lib}.{entry}'
         if label not in fns: fns[label] = {'label': label, 'library': f'lib:{source}', 'name': entry}
         if not cs: return f'fnd:{label}'
-        if label not in specs:
-            specs[label] = {'label': f'{label}.host', 'function_descriptor': f'fnd:{label}',
-                            'constant_values': [{'id_type': 'FunctionConstantIndex', 'id': {'data': i}, 'value_type': 'ConstantBool', 'value': {'data': v}}
-                                                for i, v in sorted(cmap[c] for c in cs if c in cmap)]}
-        return f'fnd:{label}.host'
-    for vl, ve, fl, fe in bases:
-        pipes.append({'vertex_function_descriptor': fd(vl, ve), 'fragment_function_descriptor': fd(fl, fe),
+        sbf = SB in sb and 'dm_sb_fits' in cs; host = f'{label}.host.sb' if sbf else f'{label}.host'
+        if host not in specs:
+            m = dict(cmap, dm_sb_fits=(abi.SB_FITS_FC, True)) if sbf else cmap
+            specs[host] = {'label': host, 'function_descriptor': f'fnd:{label}',
+                           'constant_values': [{'id_type': 'FunctionConstantIndex', 'id': {'data': i}, 'value_type': 'ConstantBool', 'value': {'data': v}}
+                                               for i, v in sorted(m[c] for c in cs if c in m)]}
+        return f'fnd:{host}'
+    for vl, ve, fl, fe, *sb in bases:
+        pipes.append({'vertex_function_descriptor': fd(vl, ve, sb), 'fragment_function_descriptor': fd(fl, fe, sb),
                       'color_attachments': [dict.fromkeys(COLOUR, 'Unspecialized') for _ in range(8)]})
     descriptors = {'render_pipeline_descriptors': pipes}
-    if computes: descriptors['compute_pipeline_descriptors'] = [{'compute_function_descriptor': fd(lib, entry)} for lib, entry in computes]   # none: the script of bases alone, as before
+    if computes: descriptors['compute_pipeline_descriptors'] = [{'compute_function_descriptor': fd(lib, entry, sb)} for lib, entry, *sb in computes]   # none: the script of bases alone, as before
     functions_ = {'library_function_descriptors': list(fns.values())}
     if specs: functions_['specialized_function_descriptors'] = list(specs.values())   # none: the script as before, so other games' archive keys hold
     return {'libraries': list(libs.values()), 'function_descriptors': functions_, 'pipeline_descriptors': descriptors}
@@ -364,7 +382,7 @@ def library_digest(lib_dir, bases, computes=()):
         with romfs.open(os.path.join(lib_dir, f'{name}.metallib'), 'rb') as f:
             while chunk := f.read(1 << 20): lib.update(chunk)
         return lib.digest()
-    names = sorted({lib for vl, _, fl, _ in bases for lib in (vl, fl)} | {lib for lib, _ in computes})
+    names = sorted({lib for vl, _, fl, *_ in bases for lib in (vl, fl)} | {lib for lib, *_ in computes})
     h = hashlib.sha256()
     with concurrent.futures.ThreadPoolExecutor(8) as pool:   # the libraries read and hashed on a few threads, their digests taken in order: the same key
         for name, d in zip(names, pool.map(digest, names)): h.update(name.encode() + b'\0'); h.update(d)
@@ -520,7 +538,7 @@ def real_libraries(lib_dir, bases, work, computes=()):
     folder = os.path.isdir(lib_dir)
     if folder and not cuts: return lib_dir
     real = Path(work) / 'libraries'; shutil.rmtree(real, ignore_errors=True); real.mkdir(parents=True)
-    for name in sorted({lib for vl, _, fl, _ in bases for lib in (vl, fl)} | {lib for lib, _ in computes}):
+    for name in sorted({lib for vl, _, fl, *_ in bases for lib in (vl, fl)} | {lib for lib, *_ in computes}):
         if folder: (real / f'{name}.metallib').symlink_to(Path(lib_dir).resolve() / f'{name}.metallib'); continue
         with romfs.open(os.path.join(lib_dir, f'{name}.metallib'), 'rb') as f, open(real / f'{name}.metallib', 'wb') as o: shutil.copyfileobj(f, o)
     for lib, entry in sorted(cuts):   # a function specialized from a library of its own (needs_cut)
