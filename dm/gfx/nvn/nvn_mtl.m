@@ -539,16 +539,16 @@ static void cl_frame(uint64_t f) {   // the frame boundary (mtl_set_frame)
     }
 }
 // A Metal 4 commit in the window: labels and the done row's feedback handler (options is created when the caller has none)
-static MTL4CommitOptions *cl_commit(const id<MTL4CommandBuffer> *buffers, NSUInteger count, MTL4CommitOptions *options, int q) {
+static MTL4CommitOptions *cl_commit(const id<MTL4CommandBuffer> *buffers, NSUInteger count, MTL4CommitOptions *given, int q) {
     uint64_t s0 = atomic_fetch_add_explicit(&g_cl_cbser, count, memory_order_relaxed) + 1, f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
     for (NSUInteger i = 0; i < count; i++) buffers[i].label = [NSString stringWithFormat:@"f%llu.c%llu", (unsigned long long)f, (unsigned long long)(s0 + i)];
-    if (!options) options = [MTL4CommitOptions new];
+    MTL4CommitOptions *options = given ?: [MTL4CommitOptions new];
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> fb) { if (g_dm_cl_on || g_cl_tail) cl_put_(CL_DONE, q, 0, s0, (uint64_t)(fb.GPUEndTime * 1e9), (uint64_t)(fb.GPUStartTime * 1e9), NULL); }];
     cl_put_(CL_COMMIT, q, 0, s0, 0, count, NULL);
     return options;
 }
-static inline uint64_t q4_commit_elapsed(const id<MTL4CommandBuffer> *buffers, NSUInteger count, MTL4CommitOptions *options) {
-    if (__builtin_expect(g_dm_cl_on, 0)) options = cl_commit(buffers, count, options, 0);
+static inline uint64_t q4_commit_elapsed(const id<MTL4CommandBuffer> *buffers, NSUInteger count, MTL4CommitOptions *given) {
+    MTL4CommitOptions *options = __builtin_expect(g_dm_cl_on, 0) ? cl_commit(buffers, count, given, 0) : given;
     uint64_t start = commit_now();
     if (options) [g_q4 commit:buffers count:count options:options];
     else [g_q4 commit:buffers count:count];
