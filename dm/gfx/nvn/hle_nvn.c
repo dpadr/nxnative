@@ -1100,7 +1100,7 @@ static NVNsyncWaitResult sync_expired(const sync_t *o, uint64_t timeout, uint64_
             o->fenced == 0 ? "never fenced since its Initialize" : o->fenced == 3 ? "its queue receipt not published" : o->fenced == 4 ? "its acquire wait not satisfied" : "its fence not reached", (unsigned long long)o->fence);
     return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
 }
-extern int g_dm_cl_on; void dm_cmdlog_sync(int end, uint64_t t, uint64_t arg);   // DM_NVN_CMDLOG (nvn_mtl.m)
+extern int g_dm_cl_on; void dm_cmdlog_sync(int end, uint64_t t, uint64_t arg); void dm_cmdlog_submit(int flush, uint64_t arg);   // DM_NVN_CMDLOG (nvn_mtl.m)
 static NVNsyncWaitResult sync_wait(const NVNsync *s, uint64_t timeout);
 // The game's SyncWait on its own thread: in a DM_NVN_CMDLOG window a syncwait_b row at entry (arg = timeout) and a syncwait_e row at return (arg = the result); an already-signalled
 // sync gives only syncwait_b with arg 0
@@ -1204,7 +1204,7 @@ NVN(nvnQueueFinalize, void, NVNqueue *q) {
 NVN(nvnQueueGetError, NVNqueueGetErrorResult, NVNqueue *q, NVNqueueErrorInfo *info) {
     (void)q; if (info) memset(info, 0, sizeof *info); return NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR;
 }
-NVN(nvnQueueFlush, void, NVNqueue *q) { (void)q; }
+NVN(nvnQueueFlush, void, NVNqueue *q) { (void)q; if (__builtin_expect(g_dm_cl_on, 0)) dm_cmdlog_submit(1, 0); }
 NVN(nvnQueueFinish, void, NVNqueue *q) { nvn_queue_finish((queue_t *)q); }
 
 // ---------- Command buffer: record into the game's command memory, perform CPU-visible side effects at submit ----------
@@ -2273,6 +2273,7 @@ static uint64_t nvn_acq_unref_take_ticket(uint64_t handle, uint64_t *next);
 static void nvn_acq_snapshot(uint64_t handle, uint64_t *gpu_fence, uint64_t *ticket, uint64_t *next);
 #include "nvn_queue.inc"
 NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) {
+    if (__builtin_expect(g_dm_cl_on, 0)) dm_cmdlog_submit(0, (uint64_t)(n > 0 ? n : 0));   // the game's call, before the host handles it
     ((queue_t *)q)->submits++;
     nvn_queue_submit((queue_t *)q,n,(const uint64_t *)h);
 }
