@@ -4102,7 +4102,8 @@ static void cb_seal(void) {
     up_flush();
     gmem_commit_patch();
 }
-static void cb_commit(DmCommitFB *o, int end) {   // end: the submission ends with this command buffer (rec_commit)
+static void cb_commit(DmCommitFB *given, int end) {   // end: the submission ends with this command buffer (rec_commit)
+    DmCommitFB *o = given;   // not the parameter itself: ARC parameters cannot be assigned
     cb_seal();
     res_commit();
     cb_end(g_cb, nil);
