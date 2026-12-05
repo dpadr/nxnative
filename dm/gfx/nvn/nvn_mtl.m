@@ -407,7 +407,13 @@ static void ws_report(uint64_t frame, uint64_t frames) {
     MLOG("[waits] up to frame %llu, per frame:%s", (unsigned long long)frame, o ? line : " none");
 }
 static _Atomic uint64_t g_sub_cmt;   // the last submission whose commit the encode thread has made (its fence; with no encode thread, the last committed: mtl_sub_commit)
+static _Atomic uint64_t g_last_cmt_ns, g_gpu_span_ema_ns;   // host time of the last commit on g_q4; average GPU span of a command buffer (written by the feedback handlers)
 static _Atomic int g_seg_inflight;   // main command buffers committed and not reported back yet (DM_NVN_SUB_IDLE_FB and test drain)
+static void cut_idle_span(double g0, double g1) {   // a commit's feedback: fold its GPU span into the average (1/8 weight)
+    if (!(g1 > g0) || g1 - g0 > 0.1) return;
+    uint64_t d = (uint64_t)((g1 - g0) * 1e9), e = atomic_load_explicit(&g_gpu_span_ema_ns, memory_order_relaxed);
+    atomic_store_explicit(&g_gpu_span_ema_ns, e ? e - e / 8 + d / 8 : d, memory_order_relaxed);
+}
 static int cut_busy_limit(void);     // maximum in-flight commits for sub_cut (0 = unbounded, 1 = default GPU-idle, N = bounded depth)
 // A main command buffer's commit feedback, kept as blocks: the feedback of several submissions can then ride on one commit (nvn_rec.h, submissions merged into one command buffer)
 // gpu_tag: the frame its GPU time counts for (frame + 1, 0 = none; gpu_tag_commit)
@@ -4410,6 +4416,7 @@ static void cb_commit(DmCommitFB *o, int end) {   // end: the submission ends wi
     res_commit();
     cb_end(g_cb, nil);
     rec_commit(g_cb, o, end); g_cbgen++;
+    atomic_store_explicit(&g_last_cmt_ns, now_ns(), memory_order_relaxed);   // DM_NVN_CUT_IDLE's predicted idle (cut_gpu_idle)
 }
 uint64_t mtl_sub_commit(void) {
     if (g_tf_enc) tf_pass_end();   // the capture pass and the saves it holds (nvn_feedback.inc), before this submission's writes are counted
@@ -4448,7 +4455,7 @@ uint64_t mtl_sub_commit(void) {
     pthread_mutex_unlock(&g_post_mu);
     int lost_test = gpu_lost_test();
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> cb) {
-        gpu_tag_done(gpu_f, cb.GPUStartTime, cb.GPUEndTime);
+        gpu_tag_done(gpu_f, cb.GPUStartTime, cb.GPUEndTime); cut_idle_span(cb.GPUStartTime, cb.GPUEndTime);
         if (ws_on()) ws_fb(fence, cb.GPUEndTime);
         uint64_t c0 = 0, c1 = 0; if (seg_ts()) { c0 = gpu_s_guest_ns(cb.GPUStartTime); c1 = gpu_s_guest_ns(cb.GPUEndTime); }
         if (cb.error) { atomic_store(&g_last_commit_error, 1); res_top_once(cb.error); static int n, nv; int victim = [cb.error.description containsString:@"InnocentVictim"]; if (victim ? nv++ < 1 : n++ < 8) MLOG("[RED] command buffer error details fence=%llu: %s | GPU %.3f→%.3f", (unsigned long long)fence, cb.error.description.UTF8String, cb.GPUStartTime, cb.GPUEndTime); if (!victim) MLOG("[RED] state of the failed submission fence=%llu: frame %llu; since the last submission: passes +%llu, first texture uploads +%llu, re-uploads +%llu, serial table changes +%llu; deferred-release queue %lu", (unsigned long long)fence, (unsigned long long)cctx.frame, (unsigned long long)cctx.dpass, (unsigned long long)cctx.dup, (unsigned long long)cctx.dreup, (unsigned long long)cctx.dser, cctx.nd); MLOG("[RED] command buffer execution error: %s", cb.error.localizedDescription.UTF8String); }
@@ -27771,17 +27778,53 @@ int mtl_fps_target(void) { static int env = -2; if (env == -2) { const char *e =
 // The cut starts the already encoded work promptly. Record-time staging handles a source recycled by the CPU before encoding even reaches the copy (hle_nvn.c).
 static int cut_draws(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CUT"); v = e ? atoi(e) : 64; MLOG("segmented submission: a segment is submitted between passes every %d draws (DM_NVN_CUT, 0 = off)", v); } return v; }
 static uint64_t g_cut_draw0, g_cuts, g_copy_cuts;
-// The count starts with the submission (mtl_sub_begin). It used to start at the submission's first sub_cut, which only a render target change reaches (OP_SET_RT): the draws a
-// submission makes into the target it inherited, before its first target change, were never counted, and the first segment came that many draws late
-static void sub_cut_begin(void) { g_cut_draw0 = g_stat_draw; }
 // DM_FSTEP_PROBE_RAMP=1 (default) / 0 / ab: a frame-step probe's grace is renewed while its frames keep getting cheaper (nvn_fstep.h FSTEP_RAMP), the time macOS's GPU clock takes to rise for the shorter deadline
 static int probe_ramp_mode(void) { static int m = -1; if (m < 0) m = sw_mode("DM_FSTEP_PROBE_RAMP", 1); return m; }
 int mtl_probe_ramp_on(void) { return sw_on(probe_ramp_mode()); }
+// DM_NVN_CUT_IDLE (default 0, 1, ab): a second reason to end a segment at a pass boundary: the GPU is idle or about to be, and the segment has recorded work for at least
+// DM_NVN_CUT_IDLE_US (default 250 us, more than the ~40 us hand-off a commit costs) over at least one pass. The draw count (DM_NVN_CUT) stands in for GPU work but misses runs of
+// cheap passes that take the host time to record: a frame's opening passes (128x128, a few draws each) reach 64 draws only after about 30 passes, and the GPU waits 1.5-2 ms
+// meanwhile (T-207). Idle: the queue's shared event says nothing is in flight (rx_inflight), or the last commit's host time plus an average of recent command buffers' GPU spans
+// has passed. With the GPU idle, a render pass that has recorded DM_NVN_CUT_IDLE_DRAWS draws (default 96) is split as DM_NVN_PASS_SPLIT does (store, commit, load), so the GPU
+// starts a long-to-record pass early. At most DM_NVN_CUT_IDLE_MAX idle cuts (default 4) a submission. The vetoes are the draw-count cut's, and a split also skips a pass that counts
+// occlusion samples or has a multisampled target. The fence and the post-ops stay on the last segment, as for every cut
+static int cut_idle_mode(void) { static int m = -1; if (m < 0) { m = sw_mode("DM_NVN_CUT_IDLE", 0); if (m) MLOG("segmented submission: idle cuts on (DM_NVN_CUT_IDLE): a segment of at least one pass and %s us is submitted when the GPU is idle", getenv("DM_NVN_CUT_IDLE_US") ?: "250"); } return m; }
+static int cut_idle_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CUT_IDLE_MAX"); v = e ? atoi(e) : 4; if (v < 0) v = 0; } return v; }
+static uint64_t cut_idle_min_ns(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CUT_IDLE_US"); v = (e ? atoll(e) : 250) * 1000; if (v < 0) v = 0; } return (uint64_t)v; }
+static int cut_idle_draws(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CUT_IDLE_DRAWS"); v = e ? atoi(e) : 96; } return v; }
+static uint64_t g_seg_t0, g_cut_pass0;   // host time the current segment started, and g_stat_pass then
+static int g_idle_cuts_sub, g_idle_cut_now, g_idle_mid;   // idle cuts in this submission; the cut being made is an idle cut; pass_split_try's idle split is in progress
+static uint64_t g_idle_cuts, g_idle_mid_cuts, g_idle_pred, g_idle_veto_enc, g_idle_veto_merged, g_idle_veto_cap, g_idle_veto_mid;
+static int cut_gpu_idle(void) {
+    if (rx_inflight() == 0) return 1;
+    uint64_t t = atomic_load_explicit(&g_last_cmt_ns, memory_order_relaxed), e = atomic_load_explicit(&g_gpu_span_ema_ns, memory_order_relaxed);
+    if (t && e && now_ns() >= t + e) { g_idle_pred++; return 1; }
+    return 0;
+}
+static void cut_idle_stats(void) {   // once every 600 submissions with idle cuts on
+    static uint64_t nsub; if (++nsub % 600) return;
+    MLOG("segmented submission: idle cuts %llu (%llu inside a pass; %llu on a predicted idle) in %llu submissions; vetoed with the GPU idle: encoder open %llu, merged pass %llu, cap %llu, split %llu; GPU span average %.3f ms",
+         (unsigned long long)g_idle_cuts, (unsigned long long)g_idle_mid_cuts, (unsigned long long)g_idle_pred, (unsigned long long)nsub, (unsigned long long)g_idle_veto_enc,
+         (unsigned long long)g_idle_veto_merged, (unsigned long long)g_idle_veto_cap, (unsigned long long)g_idle_veto_mid, atomic_load(&g_gpu_span_ema_ns) / 1e6);
+}
+static int cut_idle_want(void) {   // at a pass boundary the draw count did not reach: cut for an idle GPU
+    int m = cut_idle_mode();
+    if (!m || !sw_on(m) || g_stat_pass <= g_cut_pass0 || now_ns() - g_seg_t0 < cut_idle_min_ns()) return 0;
+    if (g_idle_cuts_sub >= cut_idle_max()) { if (cut_gpu_idle()) g_idle_veto_cap++; return 0; }
+    return cut_gpu_idle();
+}
 // Whether a segment may end here, the pass aside: pass_split_try ends a pass only when the commit after it will be made
 static int sub_cut_ready(void) {
-    int n = cut_draws();
-    return g_cb && (g_cut_copy || (n > 0 && g_stat_draw - g_cut_draw0 >= (uint64_t)n)) && !g_rt_merged;
+    int n = cut_draws(); g_idle_cut_now = 0;
+    if (!g_cb) return 0;
+    if (g_idle_mid) g_idle_cut_now = 1;
+    else if (!(g_cut_copy || (n > 0 && g_stat_draw - g_cut_draw0 >= (uint64_t)n))) { if (!cut_idle_want()) return 0; g_idle_cut_now = 1; }
+    if (g_rt_merged) { if (g_idle_cut_now) g_idle_veto_merged++; g_idle_cut_now = 0; return 0; }
+    return 1;
 }
+// The count starts with the submission (mtl_sub_begin). It used to start at the submission's first sub_cut, which only a render target change reaches (OP_SET_RT): the draws a
+// submission makes into the target it inherited, before its first target change, were never counted, and the first segment came that many draws late
+static void sub_cut_begin(void) { g_cut_draw0 = g_stat_draw; g_cut_pass0 = g_stat_pass; g_idle_cuts_sub = 0; g_idle_cut_now = 0; g_idle_mid = 0; if (cut_idle_mode()) { g_seg_t0 = now_ns(); cut_idle_stats(); } }
 static int cut_busy_limit(void) {
     static int lim = -1;
     if (lim < 0) {
@@ -27793,7 +27836,9 @@ static int cut_busy_limit(void) {
     return lim;
 }
 static void sub_cut_(int force) {
-    if (g_enc || (!force && !sub_cut_ready())) return;
+    if (g_enc) { if (!force && cut_idle_mode() && cut_idle_want()) g_idle_veto_enc++; return; }
+    if (!force && !sub_cut_ready()) return;
+    if (force) g_idle_cut_now = 0;
     // The cut is there so that the GPU does not sit idle while the host encodes. With earlier work still running, queueing many command buffers triggers kernel stalls on Metal's one
     // submission queue (docs/reference/frame-rate.md). Live GPU progress is read from g_q4's shared event (rx_inflight) rather than addFeedbackHandler, which lags GPU completion by
     // 0.17–1.2 ms. On the encode thread (rec_on() && rx_merge_on()), the segment is still split here and held on the encode thread (REC_CMT_SEG) until rx_inflight() < lim, so submit-thread
@@ -27801,7 +27846,7 @@ static void sub_cut_(int force) {
     // DM_NVN_CUT_BUSY=N: commit while fewer than N commits are in flight (default 1: only when earlier work on g_q4 has finished)
     int lim = cut_busy_limit();
     int can_hold = !force && lim > 0 && !g_cut_copy && (!seg_ts() || ts_on());
-    if (can_hold && (!rec_on() || !rx_merge_on()) && rx_inflight() >= (uint64_t)lim) {
+    if (can_hold && !g_idle_cut_now && (!rec_on() || !rx_merge_on()) && rx_inflight() >= (uint64_t)lim) {   // an idle cut on a predicted idle commits (DM_NVN_CUT_IDLE)
         if (ts_on()) { ts_boundary(); g_seg++; }
         g_cut_draw0 = g_stat_draw; return; }
     if (g_tf_enc) tf_pass_end();
@@ -27818,7 +27863,7 @@ static void sub_cut_(int force) {
     atomic_fetch_add(&g_seg_inflight, 1);
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> cb) {
         atomic_fetch_sub(&g_seg_inflight, 1);
-        gpu_tag_done(f, cb.GPUStartTime, cb.GPUEndTime);
+        gpu_tag_done(f, cb.GPUStartTime, cb.GPUEndTime); cut_idle_span(cb.GPUStartTime, cb.GPUEndTime);
         if (sc) { if (k < SEG_CLK_N) { atomic_store(&sc->t[k][0], gpu_s_guest_ns(cb.GPUStartTime)); atomic_store(&sc->t[k][1], gpu_s_guest_ns(cb.GPUEndTime)); } seg_clk_put(sc); }
         if (cb.error) { atomic_store(&g_last_commit_error, 1); static int k; if (k++ < 8) MLOG("[RED] segment command buffer execution error: %s", cb.error.description.UTF8String); res_top_once(cb.error); }
         char where[64]; snprintf(where, sizeof where, "fence %llu, segment %u", (unsigned long long)cbs_fence, k); cbs_feedback(cbs, cb.error, where);
@@ -27828,7 +27873,11 @@ static void sub_cut_(int force) {
     if (rec_on()) rec_publish();   // the segment reaches the encode thread now, not when its block of records fills
     g_cb = rec_cb_new();
     [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];   // one allocator encodes several command buffers in sequence; it is reset only once its fence (the last segment) has passed, when a later submission starts
-    g_cut_draw0 = g_stat_draw;
+    g_cut_draw0 = g_stat_draw; g_cut_pass0 = g_stat_pass;
+    if (g_idle_cut_now) { g_idle_cuts_sub++; if (g_idle_mid) g_idle_mid_cuts++;
+        if (!g_idle_cuts++) MLOG("segmented submission: first idle cut at frame %llu pass %llu (%s)", (unsigned long long)f, (unsigned long long)g_stat_pass, g_idle_mid ? "inside a pass" : "pass boundary"); }
+    g_idle_cut_now = 0;
+    if (cut_idle_mode()) g_seg_t0 = now_ns();
     if (!g_cuts++) MLOG("segmented submission: first segment submitted at frame %llu pass %llu", (unsigned long long)f, (unsigned long long)g_stat_pass);
 }
 static void sub_cut(void) { sub_cut_(0); }
@@ -27870,16 +27919,29 @@ static int pass_split_enough_left(int min_draws) {
     }
     return draws >= min_draws;
 }
+static int pass_split_idle(uint64_t d) {   // DM_NVN_CUT_IDLE: split a pass that has recorded DM_NVN_CUT_IDLE_DRAWS draws since the last cut, short of DM_NVN_PASS_SPLIT, while the GPU is idle
+    int m = cut_idle_mode(), k;
+    if (!m || !sw_on(m) || (k = cut_idle_draws()) <= 0 || d < (uint64_t)k || atomic_load_explicit(&g_rx_queued, memory_order_acquire) > 0) return 0;
+    if (g_idle_cuts_sub >= cut_idle_max()) { if (cut_gpu_idle()) g_idle_veto_cap++; return 0; }
+    if (!cut_gpu_idle()) return 0;
+    if (g_vis_counting || g_pass.samples > 1) { g_idle_veto_mid++; return 0; }   // an occlusion query open in the pass; a multisampled target (store and load of every sample)
+    return 1;
+}
 static void pass_split_try(void) {
     int n = pass_split_draws();
-    if (n <= 0 || !g_enc || g_stat_draw - g_cut_draw0 < (uint64_t)n || rx_work_pending() || !sub_cut_ready()) return;
-    if (g_sm_pass || g_split_skip_pass == g_setrt_n) return;
+    if (n <= 0 || !g_enc) return;
+    uint64_t d = g_stat_draw - g_cut_draw0;
+    int want = d >= (uint64_t)n && !rx_work_pending(), idle = want ? 0 : pass_split_idle(d);
+    if (!want && !idle) return;
+    g_idle_mid = idle;
+    if (!sub_cut_ready()) { if (idle) g_idle_veto_mid++; g_idle_mid = 0; return; }
+    if (g_sm_pass || g_split_skip_pass == g_setrt_n) { if (idle) g_idle_veto_mid++; g_idle_mid = 0; return; }
     if (g_split_pass != g_setrt_n) { g_split_pass = g_setrt_n; g_split_n = 0; }
-    if (pass_split_max() > 0 && g_split_n >= pass_split_max()) return;
-    if (!pass_split_enough_left(MAX(n / 4, 16))) { g_split_skip_pass = g_setrt_n; return; }
+    if (pass_split_max() > 0 && g_split_n >= pass_split_max()) { if (idle) g_idle_veto_mid++; g_idle_mid = 0; return; }
+    if (!pass_split_enough_left(MAX((idle ? cut_idle_draws() : n) / 4, 16))) { g_split_skip_pass = g_setrt_n; g_idle_mid = 0; return; }
     g_split_n++;
     rp_end();
-    sub_cut(); g_split_resume = 1;
+    sub_cut(); g_split_resume = 1; g_idle_mid = 0;
     if (!g_pass_splits++) MLOG("pass split: a long render pass was ended and its segment committed while the GPU had nothing to do (DM_NVN_PASS_SPLIT=%d, frame %llu pass %llu)", n, (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass);
 }
 uint64_t mtl_pass_splits(void) { return g_pass_splits; }
