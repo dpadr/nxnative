@@ -1100,7 +1100,17 @@ static NVNsyncWaitResult sync_expired(const sync_t *o, uint64_t timeout, uint64_
             o->fenced == 0 ? "never fenced since its Initialize" : o->fenced == 3 ? "its queue receipt not published" : o->fenced == 4 ? "its acquire wait not satisfied" : "its fence not reached", (unsigned long long)o->fence);
     return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
 }
+extern int g_dm_cl_on; void dm_cmdlog_sync(int end, uint64_t t, uint64_t arg);   // DM_NVN_CMDLOG (nvn_mtl.m)
+static NVNsyncWaitResult sync_wait(const NVNsync *s, uint64_t timeout);
+// The game's SyncWait on its own thread: in a DM_NVN_CMDLOG window a syncwait_b row at entry (arg = timeout) and a syncwait_e row at return (arg = the result); an already-signalled
+// sync gives only syncwait_b with arg 0
 NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
+    if (__builtin_expect(!g_dm_cl_on, 1)) return sync_wait(s, timeout);
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); NVNsyncWaitResult r = sync_wait(s, timeout);
+    if (r == NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED) dm_cmdlog_sync(0, t0, 0); else { dm_cmdlog_sync(0, t0, timeout); dm_cmdlog_sync(1, 0, (uint64_t)r); }
+    return r;
+}
+static NVNsyncWaitResult sync_wait(const NVNsync *s, uint64_t timeout) {
     const sync_t *o = (const sync_t *)s;
     // Never fenced since its Initialize: no GPU work stands behind it, so it is signalled. PRAGMATA initializes its two frame syncs again at a screen change (the Initial Settings
     // menu's Next) and then waits 15 s on the one it has not fenced yet, aborting on TIMEOUT_EXPIRED or FAILED (main+0x4a8cf0) once two frames are in flight: a shipped path,
