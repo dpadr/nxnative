@@ -862,6 +862,7 @@ static void mem_pressure_start(void) {
 static char g_atomic_raw_key;
 // DM_RES_CHECK=1 (diagnostic): if textures / buffers the shader accesses through the argument block are not in the residency set, print the first 40 (textures are attributed to the actual allocation via parent texture / underlying buffer)
 static int g_res_check_on;
+static int g_pool_patch_check;   // DM_POOL_PATCH_CHECK=1 (diagnostic): each texture table patch checks its carried ID lists against the lists made the old way (T-305; pool_walk)
 // It also keeps the submission that last bound each texture or buffer, for defer_drain: an object retired behind an earlier fence than a binding's goes while that binding is on the GPU, which this
 // check cannot see at the binding (it is still in the set then). A texture gone that way faults or, with its resource ID reused, reads another texture, measured on an M4 Pro: a freed texture's resource ID went to the next texture made
 static NSMapTable *g_res_last_use; static uint64_t g_res_late; static int g_res_missing;
@@ -1261,6 +1262,7 @@ static void mtl_init_once(void) {
     const char *latency = getenv("DM_PRESENT_LATENCY");
     if (latency && atoi(latency) > 0) g_present_latency = atoi(latency);
     g_res_check_on = getenv("DM_RES_CHECK") != NULL;
+    g_pool_patch_check = getenv("DM_POOL_PATCH_CHECK") && atoi(getenv("DM_POOL_PATCH_CHECK")) > 0;
     g_dev = MTLCreateSystemDefaultDevice();
     if (!g_dev) MDIE("no Metal device");
     if (!g_dev.hasUnifiedMemory) MDIE("needs a unified-memory device (zero-copy memory pools)");
@@ -16334,7 +16336,12 @@ static uint64_t dummy_samp_rid(void) { static uint64_t rid; if (!rid) rid = dumm
 // 1.4-1.6 a frame of 9 ms, 50-55 fps for five seconds; PR #2389)
 enum { POOL_IDS_MAX = 8192 };   // the IDs a patch takes at most, and a list holds
 typedef struct { int *v, n, cap; } pool_ids;
-typedef struct { __strong id<MTLBuffer> buf; uint64_t gpu, reg, ser, frame, sub, trans_gen, sync_sub; int samp, dtt, dpf, base, left, left_req; pool_ids dead, trans; int over; } pool_snap;   // sync_sub: last submission in which this table was validated; trans_gen: g_treg_trans_gen when owner-held retired views were taken; over: its last walk found the budget full, so what it left out has its stand-in (pool_stand)
+// A texture table's lists are carried from patch to patch (T-305): an ID goes on once, by a bit per table entry (at = ID - base), and comes off only when the list is made again
+// (a whole build, a new submission's patch for trans, a memory pool change's patch for dead) or compacted. Copying them at every patch through the five checks below was 18% of
+// the replay thread in Ocarina of Time's Kokiri Forest. A list may hold an ID that no longer needs taking again (a superset): it costs one more take, where a missing one would
+// leave a released view in a table
+typedef struct { uint64_t *w; int nbits; } pool_bits;
+typedef struct { __strong id<MTLBuffer> buf; uint64_t gpu, reg, ser, frame, sub, trans_gen, sync_sub; int samp, dtt, dpf, base, left, left_req; pool_ids dead, trans; int over; pool_bits dmem, tmem; int tn0; } pool_snap;   // sync_sub: last submission in which this table was validated; trans_gen: g_treg_trans_gen when owner-held retired views were taken; over: its last walk found the budget full, so what it left out has its stand-in (pool_stand)
 static pool_snap g_psnap[POOL_SNAPS]; static unsigned g_psnap_next;
 // Each table's log of the entries written into it since its build: the patches' (pool_walk) and the scan updates' (pool_seen_scan, pool_stand_scan), so a spare the table left at log
 // position lpos is brought up to date by the entries after it (pool_patch_take). A ring of a quarter of the table's entries: past that a whole copy is cheaper than the writes. build: the
@@ -16358,21 +16365,50 @@ static uint64_t g_stat_pool_why[5];   // why a table was built whole: no table o
 static uint64_t g_stat_pool_patched, g_stat_pool_kept, g_stat_pool_nopatch[6], g_stat_pool_pchg, g_stat_pool_schg;
 static void ids_push(pool_ids *l, int id_) {   // past POOL_IDS_MAX the list is dropped (n -1)
     if (l->n < 0) return;
-    if (l->n == POOL_IDS_MAX) { free(l->v); *l = (pool_ids){NULL, -1, 0}; return; }
+    if (__builtin_expect(l->n == POOL_IDS_MAX, 0)) { l->n = -1; return; }   // the buffer stays, for the list made next (one owner frees it)
     if (l->n == l->cap) { l->cap = l->cap ? l->cap * 2 : 16; l->v = realloc_or_die(l->v, (size_t)l->cap * sizeof *l->v, "the pool tables' ID lists"); }
     l->v[l->n++] = id_;
 }
 // A list being made: each ID once (a stamp per ID, one stamp table per kind of list: [0] dead, [1] trans, [2] pkg)
-static struct { uint32_t *stamp; int cap; uint32_t cur; } g_pids[3];
+static struct { uint32_t *stamp; int cap; uint32_t cur; } g_pids[4];   // [3]: the IDs one patch of a texture or sampler table takes
 static void ids_begin(int k) { if (!++g_pids[k].cur) { if (g_pids[k].stamp) memset(g_pids[k].stamp, 0, (size_t)g_pids[k].cap * sizeof *g_pids[k].stamp); g_pids[k].cur = 1; } }
-static void ids_add(int k, pool_ids *l, int id_) {
-    if (l->n < 0 || id_ < 0) return;
-    if (id_ >= g_pids[k].cap) { int c = id_ + 4096; g_pids[k].stamp = realloc_or_die(g_pids[k].stamp, (size_t)c * sizeof *g_pids[k].stamp, "the pool tables' ID lists");
-        memset(g_pids[k].stamp + g_pids[k].cap, 0, (size_t)(c - g_pids[k].cap) * sizeof *g_pids[k].stamp); g_pids[k].cap = c; }
-    if (g_pids[k].stamp[id_] == g_pids[k].cur) return;
-    g_pids[k].stamp[id_] = g_pids[k].cur;
-    ids_push(l, id_);
+static __attribute__((noinline)) void ids_grow(int k, int id_) {
+    int c = id_ + 4096; g_pids[k].stamp = realloc_or_die(g_pids[k].stamp, (size_t)c * sizeof *g_pids[k].stamp, "the pool tables' ID lists");
+    memset(g_pids[k].stamp + g_pids[k].cap, 0, (size_t)(c - g_pids[k].cap) * sizeof *g_pids[k].stamp); g_pids[k].cap = c;
 }
+static inline int ids_first(int k, int id_) {   // whether id_ is new to the list of kind k being made (and stamp it)
+    if (__builtin_expect(id_ >= g_pids[k].cap, 0)) ids_grow(k, id_);
+    if (g_pids[k].stamp[id_] == g_pids[k].cur) return 0;
+    g_pids[k].stamp[id_] = g_pids[k].cur; return 1;
+}
+static inline void ids_add(int k, pool_ids *l, int id_) {
+    if (l->n < 0 || id_ < 0) return;
+    if (ids_first(k, id_)) ids_push(l, id_);
+}
+// A carried list (pool_snap): bits of the IDs on it, by table entry
+static void pbits_clear(pool_bits *b, int nbits) {
+    if (nbits > b->nbits) { int nb = (nbits + 4096 + 63) & ~63; b->w = realloc_or_die(b->w, (size_t)nb / 8, "the pool tables' ID lists"); b->nbits = nb; }
+    if (b->w) memset(b->w, 0, (size_t)b->nbits / 8);
+}
+static inline int pbits_has(const pool_bits *b, int at) { return at >= 0 && at < b->nbits && (b->w[at >> 6] >> (at & 63) & 1); }
+static int treg_trans_live(int id_) { return id_ >= 0 && id_ < g_ntreg && g_treg[id_].ok && !g_treg[id_].gone && g_treg[id_].retired && g_treg[id_].view; }   // a view of a retired registration, still held
+static void pids_add(pool_ids *l, pool_bits *b, int base, int id_) {   // dead: on once
+    int at = id_ - base; if (l->n < 0 || at < 0) return;
+    if (__builtin_expect(at >= b->nbits, 0)) { int ob = b->nbits, nb = (at + 4096 + 63) & ~63; b->w = realloc_or_die(b->w, (size_t)nb / 8, "the pool tables' ID lists"); memset((uint8_t *)b->w + ob / 8, 0, (size_t)(nb - ob) / 8); b->nbits = nb; }
+    uint64_t m = 1ull << (at & 63); if (b->w[at >> 6] & m) return;
+    b->w[at >> 6] |= m; ids_push(l, id_);
+}
+// trans: on once. Past POOL_IDS_MAX, or twice the list last made, the IDs before keep (those an earlier patch or scan put on) that no longer hold a retired view come off first, by
+// the checks the old way ran at every patch; IDs this patch found are kept as it found them (a list made again whole keeps all: keep 0, as before)
+static void pids_trans_add(pool_ids *l, pool_bits *b, int base, int *n0, int keep, int id_) {
+    if (l->n < 0 || id_ - base < 0 || pbits_has(b, id_ - base)) return;
+    if (__builtin_expect(l->n >= POOL_IDS_MAX || l->n > 2 * *n0 + 256, 0)) {
+        int m = 0; for (int k = 0; k < l->n; k++) { int x = l->v[k], at = x - base; if (k >= keep || treg_trans_live(x)) l->v[m++] = x; else if (at >= 0 && at < b->nbits) b->w[at >> 6] &= ~(1ull << (at & 63)); }
+        l->n = m; *n0 = m;
+    }
+    pids_add(l, b, base, id_);
+}
+
 static void ids_keep(int k, pool_ids *l, const pool_ids *old) {   // an earlier list carried over
     if (old->n < 0) { free(l->v); *l = (pool_ids){NULL, -1, 0}; return; }
     for (int i = 0; i < old->n; i++) ids_add(k, l, old->v[i]);
@@ -16716,7 +16752,7 @@ static void pool_seen_scan(void) {
                     if (!er) { pool_type_note(id_, (int)tt, q->dtt); continue; } }
                 pool_snap_set(q, (uint32_t)at, er, &forked);
                 treg_sampled_pkg_add(id_);
-                if (ret_trans) { ids_push(&q->trans, id_); if (!q->trans_gen) q->trans_gen = g_treg_trans_gen; if (sub_trans && !q->sub) q->sub = g_sub_serial; } }
+                if (ret_trans) { pids_trans_add(&q->trans, &q->tmem, q->base, &q->tn0, q->trans.n, id_); if (!q->trans_gen) q->trans_gen = g_treg_trans_gen; if (sub_trans && !q->sub) q->sub = g_sub_serial; } }
         }
     }
 }
@@ -17064,6 +17100,23 @@ static id<MTLBuffer> tex_query_table(int base) {
     return table;
 }
 
+// DM_POOL_PATCH_CHECK=1: after a patch within a submission, the carried trans list must hold every ID the old way's list would (the live IDs of the old list and this
+// patch's), each list must hold an ID once, and its bits must be exactly its IDs (a bit without its ID would keep that ID off for good)
+static void pool_patch_check(const pool_snap *p, const int *old, int nold, const int *t, int nt) {
+    static uint64_t bad[4]; static const char *const what[4] = {"a trans ID the old list holds is missing", "an ID twice on a list", "a list's bits differ from its IDs", "a dead ID twice"};
+    #define PCHK(k, fmt, ...) do { if (!bad[k]++) MLOG("[RED] pool patch check: %s (table %d, base %d, " fmt ")", what[k], (int)(p - g_psnap), p->base, __VA_ARGS__); } while (0)
+    if (p->trans.n < 0) return;
+    for (int k = 0; k < nold; k++) if (!pbits_has(&p->tmem, old[k] - p->base)) PCHK(0, "ID %d of the old list, %d on the list", old[k], p->trans.n);
+    for (int k = 0; k < nt; k++) if (!pbits_has(&p->tmem, t[k] - p->base)) PCHK(0, "ID %d of this patch, %d on the list", t[k], p->trans.n);
+    ids_begin(1); int bits = 0;
+    for (int k = 0; k < p->trans.n; k++) { if (!ids_first(1, p->trans.v[k])) PCHK(1, "trans ID %d", p->trans.v[k]); if (!pbits_has(&p->tmem, p->trans.v[k] - p->base)) PCHK(2, "trans ID %d without its bit", p->trans.v[k]); }
+    for (int w = 0; w < p->tmem.nbits / 64; w++) bits += __builtin_popcountll(p->tmem.w[w]);
+    if (bits != p->trans.n) PCHK(2, "%d trans bits for %d IDs", bits, p->trans.n);
+    if (p->dead.n > 0) { ids_begin(0); bits = 0; for (int k = 0; k < p->dead.n; k++) if (!ids_first(0, p->dead.v[k])) PCHK(3, "ID %d", p->dead.v[k]);
+        for (int w = 0; w < p->dmem.nbits / 64; w++) bits += __builtin_popcountll(p->dmem.w[w]);
+        if (bits != p->dead.n) PCHK(2, "%d dead bits for %d IDs", bits, p->dead.n); }
+    #undef PCHK
+}
 static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretained id<MTLBuffer> *out);
 static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretained id<MTLBuffer> *out) {   // what it resolves is not a use (g_pool_walk)
     g_pool_walk = 1; uint64_t r = pool_walk(samp, dtt, dpf, base, out); g_pool_walk = 0; return r;
@@ -17086,8 +17139,9 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
     if (p && !walk_on && (samp || dtt != MTLTextureTypeTextureBuffer)) do {
         if (rg - p->reg >= REG_LOG || sg - p->ser >= SER_LOG) { g_stat_pool_nopatch[0]++; break; }
         if (*(const uint32_t *)p->buf.contents != (uint32_t)nn) { g_stat_pool_nopatch[2]++; break; }
-        static int *ids; static size_t idcap; size_t nid = 0; int known = 1, pools = 0;
-        #define POOL_ID(x) do { if (nid == idcap) { idcap = idcap ? idcap * 2 : 256; ids = realloc_or_die(ids, idcap * sizeof *ids, "the pool table patch"); } ids[nid++] = (x); } while (0)
+        static int *ids; static size_t idcap; size_t nid = 0; int known = 1, pools = 0; ids_begin(3);
+        // Each ID once: one noted several times (a registration, its storage note, a retired view) resolves to one entry
+        #define POOL_ID(x) do { int x_ = (x); if (x_ >= 0 && !ids_first(3, x_)) break; if (nid == idcap) { idcap = idcap ? idcap * 2 : 256; ids = realloc_or_die(ids, idcap * sizeof *ids, "the pool table patch"); } ids[nid++] = x_; } while (0)
         for (uint64_t g = p->reg + 1; g <= rg && known; g++) {
             int nid_, nsamp; known = reg_read(g, &nid_, &nsamp);
             if (!known) break;
@@ -17113,19 +17167,21 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
         if (nid >= POOL_IDS_MAX) { g_stat_pool_nopatch[0]++; break; }
         uint64_t *e = (uint64_t *)((uint8_t *)p->buf.contents + DMSH_POOL_HEAD), dummy = e[nn], room = samp ? UINT64_MAX : pool_room(), spent = g_walk_spent;
         int gone = 0, left = 0, left_req = 0, alloc_failed = 0; id<MTLBuffer> b = nil; uint64_t *be = NULL, lpos = 0;   // lpos: the log position the old buffer holds, where this patch's entries begin
-        pool_ids nd = {0}, nt = {0}; ids_begin(0); ids_begin(1);
-        if (!pools) ids_keep(0, &nd, &p->dead);    // not taken again: they stay on the list for the next pool change
-        if (!stale) {
-            if (p->trans.n < 0) nt.n = -1;
-            else for (int k = 0; k < p->trans.n; k++) { int id_ = p->trans.v[k]; if (id_ >= 0 && id_ < g_ntreg && g_treg[id_].ok && !g_treg[id_].gone && g_treg[id_].retired && g_treg[id_].view) ids_add(1, &nt, id_); }
+        // The lists are carried (dead without a pool change, trans within a submission) or made again from this patch's results, in their own buffers: the IDs they held are in ids
+        if (pools) { p->dead.n = 0; pbits_clear(&p->dmem, nn); }
+        if (stale) { p->trans.n = 0; pbits_clear(&p->tmem, nn); p->tn0 = 0; }
+        static int *chk_old, *chk_t; static int chk_cap; int chk_nold = 0, chk_nt = 0, chk_on = g_pool_patch_check && !stale && p->trans.n >= 0;
+        if (chk_on) {   // DM_POOL_PATCH_CHECK: the old way's trans list is the live IDs of the old list and this patch's
+            if (chk_cap < POOL_IDS_MAX + (int)nid + 1) { chk_cap = POOL_IDS_MAX + (int)nid + 1; chk_old = realloc_or_die(chk_old, (size_t)chk_cap * sizeof *chk_old, "the pool patch check"); chk_t = realloc_or_die(chk_t, (size_t)chk_cap * sizeof *chk_t, "the pool patch check"); }
+            for (int k = 0; k < p->trans.n; k++) if (treg_trans_live(p->trans.v[k])) chk_old[chk_nold++] = p->trans.v[k];
         }
-        int has_sub_trans = stale ? 0 : (p->sub != 0);
+        int has_sub_trans = stale ? 0 : (p->sub != 0), tkeep = p->trans.n < 0 ? 0 : p->trans.n;
         for (size_t k = 0; k < nid; k++) {
             int i = ids[k] - base; if (i < 0 || i >= nn || (samp && !i)) continue;
             uint64_t used = g_walk_spent - spent, limit = used < room ? room - used : 0;   // what this patch made comes off the room
             int d = 0, t = 0; uint64_t r = pool_entry(samp, dtt, dpf, ids[k], limit, &gone, &left, &left_req, &t, &d, NULL); r = r ? r : dummy;
-            if (d) ids_add(0, &nd, ids[k]);
-            if (t) { ids_add(1, &nt, ids[k]); if (t == 1) has_sub_trans = 1; }
+            if (d) pids_add(&p->dead, &p->dmem, base, ids[k]);
+            if (t) { pids_trans_add(&p->trans, &p->tmem, base, &p->tn0, tkeep, ids[k]); if (t == 1) has_sub_trans = 1; if (chk_on) chk_t[chk_nt++] = ids[k]; }
             if (r == (be ? be[i] : e[i])) continue;
             if (!b) {
                 b = pool_patch_take(p);
@@ -17134,9 +17190,14 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
             }
             be[i] = r; plog_add(p, (uint32_t)i, r);
         }
-        if (alloc_failed) { free(nd.v); free(nt.v); break; }   // leave the snapshot and its lists untouched for the rebuild path below
-        g_stat_pool_pchg += pools; g_stat_pool_schg += stale; free(p->dead.v); free(p->trans.v);
-        p->reg = rg; p->ser = sg; p->sub = has_sub_trans ? g_sub_serial : 0; p->trans_gen = nt.n ? g_treg_trans_gen : 0; p->sync_sub = g_sub_serial; p->dead = nd; p->trans = nt;
+        if (alloc_failed) {   // the snapshot stays for the rebuild path below; a list made again in part is dropped (its next use builds the table whole), a carried one only gained IDs
+            if (pools) p->dead.n = -1;
+            if (stale) p->trans.n = -1;
+            break;
+        }
+        if (chk_on) pool_patch_check(p, chk_old, chk_nold, chk_t, chk_nt);
+        g_stat_pool_pchg += pools; g_stat_pool_schg += stale;
+        p->reg = rg; p->ser = sg; p->sub = has_sub_trans ? g_sub_serial : 0; p->trans_gen = p->trans.n ? g_treg_trans_gen : 0; p->sync_sub = g_sub_serial;
         if (left) { p->left += left; p->left_req += left_req; p->frame = atomic_load(&g_cur_frame); }   // textures past this frame's room: the walk goes on next frame, as for its own
         if (!b) { g_stat_pool_kept++; *out = p->buf; return p->gpu; }
         pool_table_give(p->buf, (int)(p - g_psnap), lpos); p->buf = b; p->gpu = b.gpuAddress;
@@ -17169,19 +17230,20 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
     uint64_t dummy = samp ? dummy_samp_rid() : dtt == MTLTextureTypeTextureBuffer ?
         (dummy_tbuf(dpf) ? g_dummy_tbuf_rid[dpf & 3] : 0) : (dummy_tex(dtt, dpf) ? g_dummy_tex_rid[dtt % DMY_NT][dpf & 3] : 0);
     int real = 0, gone = 0, left = 0, left_req = 0; uint64_t limit = samp ? UINT64_MAX : pool_walk_limit(base, n);
-    pool_ids nd = {0}, nt = {0}; ids_begin(0); ids_begin(1);
+    // The slot's own list buffers and bits, made again (no other table points at them; pool_entry does not reach the tables' lists)
+    pool_ids nd = p->dead, nt = p->trans; pool_bits dm = p->dmem, tm = p->tmem; int tn0 = 0; nd.n = nt.n = 0; pbits_clear(&dm, n); pbits_clear(&tm, n);
     int has_sub_trans = 0;
     if (samp) { e[0] = samp_pool_zero() ? g_samp_zero_rid : dummy; real += e[0] != dummy; }
     for (int i = samp ? 1 : 0; i < n; i++) {
         int d = 0, t = 0; uint64_t r = pool_entry(samp, dtt, dpf, base + i, limit, &gone, &left, &left_req, &t, &d, leads ? leads + i : NULL);
-        if (d) ids_add(0, &nd, base + i);
-        if (t) { ids_add(1, &nt, base + i); if (t == 1) has_sub_trans = 1; }
+        if (d) pids_add(&nd, &dm, base, base + i);
+        if (t) { pids_trans_add(&nt, &tm, base, &tn0, 0, base + i); if (t == 1) has_sub_trans = 1; }
         e[i] = r ? r : dummy; real += r != 0;
     }
     e[n] = dummy;
-    pool_table_give(p->buf, -1, 0); free(p->dead.v); free(p->trans.v); plog_build(p, n);   // the spares of the table's earlier build, or of another table in this slot, are of no live table now
-    // Unowned retired views drop at submission end (sub); owner-held retired views stay valid until ghost eviction or storage takeover (trans_gen)
-    *p = (pool_snap){b, b.gpuAddress, rg, sg, atomic_load(&g_cur_frame), has_sub_trans ? g_sub_serial : 0, nt.n ? g_treg_trans_gen : 0, g_sub_serial, samp, dtt, dpf, base, left, left_req, nd, nt, samp || g_walk_over};
+    pool_table_give(p->buf, -1, 0); plog_build(p, n);   // the spares of the table's earlier build, or of another table in this slot, are of no live table now
+    // Unowned retired views drop at submission end (sub); owner-held retired views stay valid until ghost/takeover note (own_note -> ser_sync) or a serial-epoch reset (trans_gen)
+    *p = (pool_snap){b, b.gpuAddress, rg, sg, atomic_load(&g_cur_frame), has_sub_trans ? g_sub_serial : 0, nt.n ? g_treg_trans_gen : 0, g_sub_serial, samp, dtt, dpf, base, left, left_req, nd, nt, samp || g_walk_over, dm, tm, nt.n};
     g_psnap_gen++;
     static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
     double ms = (double)(mach_absolute_time() - t0) * tb.numer / tb.denom / 1e6; g_stat_pool_ms += ms;
