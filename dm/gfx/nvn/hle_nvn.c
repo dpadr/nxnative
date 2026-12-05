@@ -1101,6 +1101,8 @@ static NVNsyncWaitResult sync_expired(const sync_t *o, uint64_t timeout, uint64_
     return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
 }
 extern int g_dm_cl_on; void dm_cmdlog_sync(int end, uint64_t t, uint64_t arg); void dm_cmdlog_submit(int flush, uint64_t arg);   // DM_NVN_CMDLOG (nvn_mtl.m)
+enum { DCL_NQ_SIG, DCL_NQ_WAIT, DCL_GATE_SIG, DCL_GATE_WAKE, DCL_GATE_EXEC, DCL_NQQ };   // DM_NVN_CMDLOG (T-301) rows from nvn_queue.inc: dm_cmdlog_nq(kind, NVN queue serial, word or handle, value, flag)
+int dm_cmdlog_armed(void); void dm_cmdlog_nq(int kind, uint64_t q, uint64_t word, uint64_t value, uint64_t flag);
 static NVNsyncWaitResult sync_wait(const NVNsync *s, uint64_t timeout);
 // The game's SyncWait on its own thread: in a DM_NVN_CMDLOG window a syncwait_b row at entry (arg = timeout) and a syncwait_e row at return (arg = the result); an already-signalled
 // sync gives only syncwait_b with arg 0

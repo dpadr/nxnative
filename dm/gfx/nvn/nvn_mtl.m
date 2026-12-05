@@ -453,8 +453,10 @@ static void commit_thread_name(char *th, size_t n) {
 // 1 = another queue), cb, enc (the encoder label), fence, arg. Each thread writes its own preallocated rows (no locks, no atomics per row); the frame boundary opens and closes
 // the window and a detached thread merges the rows by time after the window's last completions (150 ms). Off: one flag read per hook. In the window encoder labels are forced on
 // (enc_label_on) and each Metal 4 commit gets labels f<frame>.c<serial> and a feedback handler for its done row. Row meanings are in the file's header
-enum { CL_ENC_B, CL_ENC_E, CL_COMMIT, CL_DONE, CL_WAIT_EV, CL_SIGNAL_EV, CL_FWAIT_B, CL_FWAIT_E, CL_SYNC_B, CL_SYNC_E, CL_PRESENT, CL_RES_COMMIT, CL_GPU_ENC, CL_CB_DONE, CL_SUBMIT, CL_FLUSH, CL_NOPS };
-static const char *const cl_op_name[CL_NOPS] = { "enc_begin", "enc_end", "commit", "done", "wait_ev", "signal_ev", "fence_wait_b", "fence_wait_e", "syncwait_b", "syncwait_e", "present", "res_commit", "gpu_enc", "cb_done", "submit", "flush" };
+enum { CL_ENC_B, CL_ENC_E, CL_COMMIT, CL_DONE, CL_WAIT_EV, CL_SIGNAL_EV, CL_FWAIT_B, CL_FWAIT_E, CL_SYNC_B, CL_SYNC_E, CL_PRESENT, CL_RES_COMMIT, CL_GPU_ENC, CL_CB_DONE, CL_SUBMIT, CL_FLUSH,
+       CL_PASS, CL_BARRIER, CL_NQ_SIG, CL_NQ_WAIT, CL_GATE_SIG, CL_GATE_WAKE, CL_GATE_EXEC, CL_CPU_ENC, CL_COND, CL_NOPS };   // T-301: the one capture's rows
+static const char *const cl_op_name[CL_NOPS] = { "enc_begin", "enc_end", "commit", "done", "wait_ev", "signal_ev", "fence_wait_b", "fence_wait_e", "syncwait_b", "syncwait_e", "present", "res_commit", "gpu_enc", "cb_done", "submit", "flush",
+    "pass", "barrier", "nq_sig", "nq_wait", "gate_sig", "gate_wake", "gate_exec", "cpu_enc", "cond" };
 typedef struct { uint64_t t, cb, fence, arg; uint32_t frame, lbl; uint8_t op, q; uint16_t pad; } cl_row;   // 48 bytes
 enum { CL_PREROWS = 65536, CL_SLOTS = 16, CL_PRE = 8, CL_ARENA = 1 << 18, CL_HASH = 4096 };
 static uint32_t g_cl_rows;   // rows per thread: 1024 a frame of the window (Kokiri's replay thread writes about 365), only the first CL_PREROWS touched ahead
@@ -491,6 +493,64 @@ static void cl_put_(int op, int q, uint64_t t, uint64_t cb, uint64_t fence, uint
 #define CL(op, q, cb, fence, arg, lbl) do { if (__builtin_expect(g_dm_cl_on, 0)) cl_put_(op, q, 0, cb, fence, arg, lbl); } while (0)
 void dm_cmdlog_sync(int end, uint64_t t, uint64_t arg) { cl_put_(end ? CL_SYNC_E : CL_SYNC_B, 0, t, 0, 0, arg, NULL); }   // hle_nvn.c's nvnSyncWait, while g_dm_cl_on
 void dm_cmdlog_submit(int flush, uint64_t arg) { cl_put_(flush ? CL_FLUSH : CL_SUBMIT, 0, 0, 0, 0, arg, NULL); }   // hle_nvn.c's nvnQueueSubmitCommands / nvnQueueFlush, while g_dm_cl_on
+static inline MTL4VisibilityOptions resource_vis(void); static inline MTL4VisibilityOptions blit_vis(void); static uint64_t g_cbgen;
+// T-301 (the one capture, logging only): rows from nvn_queue.inc (dm_cmdlog_nq: cb = NVN queue serial, fence = event value, arg = word address or command handle, enc = flag), the NVN queue
+// of the submission being translated (g_cl_nq, replay thread: each pass row carries it), and the split reason the pass about to open was given by its caller (g_cl_why)
+static uint64_t g_cl_nq; static const char *g_cl_why; static MTL4RenderPassDescriptor *__unsafe_unretained g_cl_pd; static int g_cl_main, g_cl_bar; static const char *g_cl_barwhy;
+#define CLW(why) do { if (__builtin_expect(g_dm_cl_on, 0)) g_cl_why = (why); } while (0)
+int dm_cmdlog_armed(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CMDLOG"); v = e && *e; } return v; }   // the switch is set (gate words are tracked from the start)
+void dm_cmdlog_nq(int kind, uint64_t q, uint64_t word, uint64_t value, uint64_t flag) {
+    static const int op[] = { CL_NQ_SIG, CL_NQ_WAIT, CL_GATE_SIG, CL_GATE_WAKE, CL_GATE_EXEC, -1 };
+    if (kind == 4 || kind == 5) g_cl_nq = q;   // gate_exec / plain: the replay thread begins translating a submission of queue q
+    if (kind < 0 || kind > 5 || op[kind] < 0) return;
+    cl_put_(op[kind], 0, 0, q, value, word, kind == 0 ? (flag ? "gpu" : "cpu") : kind == 1 ? (flag ? "gate" : "gpu") : "gate");
+}
+// cpu_enc: an encoder's Metal encode begins / ends on the thread that makes the Metal calls (dm-encode with the encode thread, else the replay thread). A label object is set on the
+// encoder at its begin and before its end (setLabel: is recorded and replayed in order); Metal copies a label when it is set, and that copy writes the row, on that thread. A label
+// Metal never copied writes no row (the joiner's cpu_enc join rate says so). The end label carries the encoder's own label, so labels in traces stay as before
+@interface DmClMark : NSString { @public NSString *s; uint64_t arg; int end, done; } @end
+@implementation DmClMark
+- (void)cl_fire { if (!__atomic_exchange_n(&done, 1, __ATOMIC_RELAXED) && (g_dm_cl_on || g_cl_tail)) cl_put_(CL_CPU_ENC, 0, 0, 0, (uint64_t)end, arg, end ? "end" : "begin"); }
+- (NSUInteger)length { [self cl_fire]; return s.length; }
+- (unichar)characterAtIndex:(NSUInteger)i { [self cl_fire]; return [s characterAtIndex:i]; }
+- (void)getCharacters:(unichar *)b range:(NSRange)r { [self cl_fire]; [s getCharacters:b range:r]; }
+- (const char *)UTF8String { [self cl_fire]; return s.UTF8String; }
+- (id)copyWithZone:(NSZone *)z { [self cl_fire]; return [s copyWithZone:z]; }
+@end
+static void cl_mark(id e, uint64_t arg, int end, const char *txt) { DmClMark *m = [[DmClMark alloc] init]; m->s = [NSString stringWithUTF8String:txt ? txt : ""]; m->arg = arg; m->end = end; [(id<MTL4CommandEncoder>)e setLabel:m]; }
+static void *g_cl_prev_att[10]; static char g_cl_prev_kind = '-';
+static void cl_pass(id e, char kind, uint64_t eid) {   // pass + barrier rows of an encoder that begins (ce_begin); cb = g_cbgen, fence = NVN queue serial, arg = kind | eid << 8
+    (void)e; char t[640]; int n = 0; uint64_t a = (uint64_t)(uint8_t)kind | eid << 8; MTL4RenderPassDescriptor *d = kind == 'R' ? g_cl_pd : nil;
+#define CLP(...) do { if (n < (int)sizeof t) n += snprintf(t + n, sizeof t - n, __VA_ARGS__); } while (0)
+    CLP("kind=%c;nq=%llu;", kind, (unsigned long long)g_cl_nq);
+    if (d) {
+        void *att[10] = {0}; uint64_t bytes = 0; int same = 1;
+        for (int i = 0; i < 10; i++) {
+            MTLRenderPassAttachmentDescriptor *x = i < 8 ? (MTLRenderPassAttachmentDescriptor *)d.colorAttachments[i] : i == 8 ? (MTLRenderPassAttachmentDescriptor *)d.depthAttachment : (MTLRenderPassAttachmentDescriptor *)d.stencilAttachment;
+            id<MTLTexture> tx = x.texture; att[i] = (__bridge void *)tx; if (att[i] != g_cl_prev_att[i]) same = 0;
+            if (!tx) continue;
+            if (i != 9 || tx != d.depthAttachment.texture) bytes += tx.allocatedSize;
+            CLP("%s%d=f%lu,%lux%lu,L%lu,S%lu%s%s,ms%lu;", i < 8 ? "c" : i == 8 ? "d" : "s", i < 8 ? i : 0, (unsigned long)tx.pixelFormat, (unsigned long)tx.width, (unsigned long)tx.height,
+                (unsigned long)x.loadAction, (unsigned long)x.storeAction, tx.storageMode == MTLStorageModeMemoryless ? ",mless" : "", x.resolveTexture ? ",resolve" : "", (unsigned long)tx.sampleCount);
+        }
+        CLP("bytes=%llu;rw=%lux%lu;why=%s;same=%d;prev=%c;", (unsigned long long)bytes, (unsigned long)d.renderTargetWidth, (unsigned long)d.renderTargetHeight, g_cl_why ? g_cl_why : g_cl_main ? "rt" : "host", same, g_cl_prev_kind);
+        memcpy(g_cl_prev_att, att, sizeof att);
+    } else CLP("prev=%c;", g_cl_prev_kind);
+    g_cl_prev_kind = kind;
+    cl_put_(CL_PASS, 0, 0, g_cbgen, g_cl_nq, a, t);
+    MTL4VisibilityOptions vis = kind == 'B' ? blit_vis() : resource_vis();
+    snprintf(t, sizeof t, "%s;vis=%lu;alias=%d;why=%s", kind == 'B' ? "caller" : g_cl_bar == 1 ? "none" : g_cl_bar == 2 ? "after=queue_all;before=fragment" : "after=queue_all;before=all",
+             (unsigned long)vis, !!(vis & MTL4VisibilityOptionResourceAlias), g_cl_barwhy ? g_cl_barwhy : kind == 'B' ? "blit_open" : "default");
+    cl_put_(CL_BARRIER, 0, 0, g_cbgen, (uint64_t)vis, a, t);
+    g_cl_why = NULL; g_cl_pd = nil; g_cl_main = 0; g_cl_bar = 0; g_cl_barwhy = NULL;
+#undef CLP
+}
+// cond: the run's conditions at window open (lineage, every DM_* variable in effect, ENC_THREAD); GPU MHz, PWR_ZONE and die temp come from gpustate.tsv / thermlog.tsv by time
+static void cl_cond(void) {
+    extern char **environ; char t[4096]; int n = snprintf(t, sizeof t, "lineage=main;");
+    for (char **e = environ; e && *e; e++) if ((!strncmp(*e, "DM_", 3) || !strncmp(*e, "ENC_THREAD", 10)) && strncmp(*e, "DM_CTL", 6) && n < (int)sizeof t) n += snprintf(t + n, sizeof t - n, "%s;", *e);
+    cl_put_(CL_COND, 0, 0, 0, 0, 0, t);
+}
 // Encoder GPU times in the window (gpu_enc / cb_done rows): every encoder of the main command buffer writes a relaxed timestamp when it begins (a render pass: after its vertex stage)
 // and before it ends (after its fragment stage), as DM_NVN_GPUPROF does, into its own ring heap (CE_SLOTS, two slots an encoder, eid = encoder number from 1). cb_commit hangs a feedback
 // block on the command buffer that resolves its encoders' slots once it completes, on the Mach clock as rx_stamp_s does. A stamp marks when a stage passed that point, so the intervals
@@ -574,7 +634,7 @@ static void cl_frame(uint64_t f) {   // the frame boundary (mtl_set_frame)
     }
     if (g_cl_state != 1) return;
     if (!g_dm_cl_on && f + 1 >= g_cl_f0 && !g_cl_slot[0].r) for (int i = 0; i < CL_PRE; i++) cl_alloc(&g_cl_slot[i]);
-    if (!g_dm_cl_on && f >= g_cl_f0) { ce_heap(); g_cl_fon = f; g_cl_tail = 1; g_dm_cl_on = 1; return; }
+    if (!g_dm_cl_on && f >= g_cl_f0) { ce_heap(); g_cl_fon = f; g_cl_tail = 1; g_dm_cl_on = 1; cl_cond(); return; }
     if (g_dm_cl_on && f >= g_cl_fon + g_cl_nf) {
         g_dm_cl_on = 0; g_cl_state = 0;
         pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
@@ -2624,7 +2684,8 @@ static void fbd_pass_begin(MTL4RenderPassDescriptor *d, int main_pass);
 static void tf_pass_end(void); static id<MTL4RenderCommandEncoder> g_tf_enc;   // the open transform feedback capture pass (nvn_feedback.inc): ended before any other encoder begins
 static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescriptor *d) { if (g_tf_enc) tf_pass_end(); g_cm_enc++; cm_enc_mark(2); fbd_pass_begin(d, 1);   // the draw passes (rp_begin_ex); see barrier_game
     id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; cm_enc_mark(0);
-    if (g_last_end_relaxed && !(g_game_barrier & GAME_BARRIER_FULL) && barrier_game()) { g_bar_skip++;   // ordered by the relaxed end barrier; the alias flush, when aliases exist, is a consumer barrier before this pass's fragments (see m4_end)
+    if (__builtin_expect(g_dm_cl_on, 0)) { g_cl_pd = d; g_cl_main = 1; g_cl_bar = 0; g_cl_barwhy = g_game_barrier & GAME_BARRIER_FULL ? "game_full" : g_last_end_relaxed ? "game_bits" : "prev_end_full"; }
+    if (g_last_end_relaxed && !(g_game_barrier & GAME_BARRIER_FULL) && barrier_game()) { g_bar_skip++; if (__builtin_expect(g_dm_cl_on, 0)) { g_cl_bar = resource_vis() & MTL4VisibilityOptionResourceAlias ? 2 : 1; g_cl_barwhy = g_cl_bar == 2 ? "relaxed_end+alias_flush" : "relaxed_end"; }   // ordered by the relaxed end barrier; the alias flush, when aliases exist, is a consumer barrier before this pass's fragments (see m4_end)
         MTL4VisibilityOptions vis = resource_vis(); if (vis & MTL4VisibilityOptionResourceAlias) [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageFragment visibilityOptions:vis]; }
     else { [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()]; g_bar_full++; }
     g_game_barrier = 0;
@@ -2636,7 +2697,7 @@ static inline void enc_r_end_pass(id e) {
     gp_end(e); [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment beforeQueueStages:MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
     [e endEncoding]; g_last_end_relaxed = 1;
 }
-static inline id<MTL4RenderCommandEncoder> enc_r_begin(MTL4RenderPassDescriptor *d) { if (g_tf_enc) tf_pass_end(); g_cm_enc++; cm_enc_mark(2); fbd_pass_begin(d, 0); id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; cm_enc_mark(0); [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()]; [e setArgumentTable:g_vt atStages:MTLRenderStageVertex]; [e setArgumentTable:g_ft atStages:MTLRenderStageFragment]; gp_begin(e, 'R', d); if (__builtin_expect(g_dm_cl_on, 0)) ce_begin(e, 'R'); return e; }
+static inline id<MTL4RenderCommandEncoder> enc_r_begin(MTL4RenderPassDescriptor *d) { if (g_tf_enc) tf_pass_end(); g_cm_enc++; cm_enc_mark(2); fbd_pass_begin(d, 0); if (__builtin_expect(g_dm_cl_on, 0)) { g_cl_pd = d; g_cl_main = 0; g_cl_bar = 0; } id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; cm_enc_mark(0); [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()]; [e setArgumentTable:g_vt atStages:MTLRenderStageVertex]; [e setArgumentTable:g_ft atStages:MTLRenderStageFragment]; gp_begin(e, 'R', d); if (__builtin_expect(g_dm_cl_on, 0)) ce_begin(e, 'R'); return e; }
 static inline void enc_r_end(id e) { m4_end(e); }
 static inline void enc_r_pso(__unsafe_unretained id<MTL4RenderCommandEncoder> e, __unsafe_unretained id<MTLRenderPipelineState> p) { [e setRenderPipelineState:p]; }   // the caller holds both: no retain and release a draw
 static inline void enc_r_dss(id<MTL4RenderCommandEncoder> e, id<MTLDepthStencilState> s) { [e setDepthStencilState:s]; }
@@ -8421,6 +8482,7 @@ static void ce_begin(id e, char kind) {
     uint64_t eid = 0;
     if (g_ce_heap) { if (g_ce_next - atomic_load_explicit(&g_ce_low, memory_order_relaxed) < CE_ENC - 128) eid = g_ce_next++; else atomic_fetch_add_explicit(&g_ce_lost, 1, memory_order_relaxed); }
     cl_put_(CL_ENC_B, 0, 0, g_cbgen, 0, (uint64_t)(uint8_t)kind | eid << 8, NULL);
+    cl_pass(e, kind, eid); cl_mark(e, (uint64_t)(uint8_t)kind | eid << 8, 0, NULL);   // T-301
     if (!eid) return;
     ce_ent *c = &g_ce[eid % CE_ENC]; c->cbgen = g_cbgen; c->kind = kind; c->lbl[0] = 0; c->c0 = g_gp_disp; c->c1 = g_gp_ubd; c->c2 = g_gp_copies; g_ce_cur = eid; g_ce_e = (__bridge const void *)e;
     NSUInteger slot = (NSUInteger)(2 * (eid % CE_ENC));
@@ -8436,6 +8498,7 @@ static void ce_end(id e) {
         else if (c->kind == 'C') { snprintf(buf, sizeof buf, "C:p%02llu:%s:d%uu%uc%u", (unsigned long long)(g_stat_pass - g_ce_fpass), g_ce_last[0] ? g_ce_last : "-", g_gp_disp - c->c0, g_gp_ubd - c->c1, g_gp_copies - c->c2); lbl = buf; }
         else { snprintf(buf, sizeof buf, "B:p%02llu:%s:c%u", (unsigned long long)(g_stat_pass - g_ce_fpass), g_ce_last[0] ? g_ce_last : "-", g_gp_copies - c->c2); lbl = buf; }
         snprintf(c->lbl, sizeof c->lbl, "%s", lbl ? lbl : "");
+        if (g_dm_cl_on) cl_mark(e, (uint64_t)(uint8_t)c->kind | g_ce_cur << 8, 1, c->kind == 'R' && lbl ? lbl : c->lbl);   // T-301 cpu_enc end (keeps the encoder's label)
         NSUInteger slot = (NSUInteger)(2 * (g_ce_cur % CE_ENC) + 1);
         if (c->kind == 'R') [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageFragment intoHeap:g_ce_heap atIndex:slot];
         else [(id<MTL4ComputeCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:g_ce_heap atIndex:slot];
@@ -9146,7 +9209,7 @@ static void rt_dims(NSUInteger *tw, NSUInteger *th) {
 static void rp_flush_at(const char *fn, int line) {   // fn:line is the caller (the pass dump's E line names it)
     int pend = R.clear_d || R.clear_s;
     for (int i = 0; i < 8; i++) pend |= R.clear_c[i];
-    if (pend && !g_enc && g_cb) rp_begin_ex(1);
+    if (pend && !g_enc && g_cb) { CLW("pending_clear"); rp_begin_ex(1); }
     rp_end_at(fn, line);
 }
 static int scissor_full(const tex_t *t, const view_t *v, int has_v) {
@@ -22721,7 +22784,7 @@ static void lc_land(void) {
         R.rt = g->rt; R.has_rt = 1; memcpy(R.clear_c, g->clear_c, sizeof R.clear_c); memcpy(R.cc, g->cc, sizeof R.cc);
         for (int i = 0; i < 8; i++) R.clear_c_bar[i] = g->clear_c[i] ? (g->clear_c_bar[i] ? g->clear_c_bar[i] : g->bar + 1) : 0;
         R.clear_d = g->clear_d; R.clear_s = g->clear_s; R.cd = g->cd; R.cs = g->cs;
-        rp_begin_ex(1); rp_end(); g_lc_landed++; }
+        CLW("lazy_clear"); rp_begin_ex(1); rp_end(); g_lc_landed++; }
     R = save;
 }
 // SetRenderTargets with clears pending and no draw since: the clears wait instead of opening a pass
@@ -23206,7 +23269,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     if ((g_fb_early_seq == g_draw_seq || g_fb_learn_seq == g_draw_seq) && !fb_early_after()) {   // planned a tile read for another pass than the one that opened: its snapshot, then the pass again
         rp_end(); g_fb_noearly = 1; fb_prepare(pr); g_fb_noearly = 0;
         g_rp_layered = pr->sh[0] && pr->sh[0]->layer_out;
-        vbuf_prepare(pr->sh[0] ? &pr->sh[0]->rf : NULL, dw, di); en = (id)rp_begin_ex(0); g_rp_layered = 0;
+        vbuf_prepare(pr->sh[0] ? &pr->sh[0]->rf : NULL, dw, di); CLW("self_sampling"); en = (id)rp_begin_ex(0); g_rp_layered = 0;
         if (!en) return;
     }
     // The pipeline depends only on (program, render pass targets, blend / color / write mask / multisample state, vertex layout): if these did not change, reuse the previous one
@@ -23242,7 +23305,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     }
     if (!cur_ps && g_sm_pass) {   // a draw whose amplified pipeline is not built yet (sm_amp_get queued it): the slice-merged pass ends and the draw opens a pass of its own
         g_sm_nwait++; PD("M %llu slice-merged pass: no amplified pipeline yet for vertex %s fragment %s; split here", g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-");
-        rp_end(); en = (id)rp_begin_ex(0); if (!en) return;
+        rp_end(); CLW("slice_merge"); en = (id)rp_begin_ex(0); if (!en) return;
         cur_ps = pso_get(pr, nil); cur_pull = g_pso_pull; cur_pr = pr; cur_ps_pass = g_pass.serial; cur_pso_flags = pso_flags; g_pso_dirty = !cur_ps || cur_pull; }
     uint32_t raster_mask = draw_color_writes(pr);   // Capture the physical mapping before resetting the merged pipeline state.
     uint8_t lm_copy[8]; const uint8_t *draw_lmap = g_pso_lmap ? memcpy(lm_copy, g_pso_lmap, sizeof lm_copy) : NULL;   // the same for the blend words (bz_bind, below)
@@ -26169,7 +26232,7 @@ static void clear_color_tri(const p_clear_color *c) {
     int slot = c->index, mask = c->mask & 0xf;
     if (!mask || slot < 0 || slot >= 8 || slot >= R.rt.n || !R.rt.color[slot]) return;
     id<MTL4RenderCommandEncoder> en = rp_begin();   // a clear outside a pass opens it as a draw would (pending clears land first)
-    if (en && !g_pass.cfmt[slot] && g_enc_mode) { rp_end(); en = rp_begin(); }   // opened without this attachment (a clear-only pass): reopen with all of them
+    if (en && !g_pass.cfmt[slot] && g_enc_mode) { rp_end(); CLW("clear_reopen"); en = rp_begin(); }   // opened without this attachment (a clear-only pass): reopen with all of them
     if (!en) return;
     int at = slot;
     if (!g_pass.cfmt[at] && rt_dup_slot(&R.rt, slot))   // a slot attached twice is attached only once (rt_dup_slot): clear the first one
@@ -26200,7 +26263,7 @@ static void clear_ds_tri(const p_clear_ds *c) {
         fb_ds_before_write((c->depth_mask && g_pass.hd ? FB_DS_DEPTH : 0) | (want_s && g_pass.hs ? FB_DS_STENCIL : 0));
     }
     id<MTL4RenderCommandEncoder> en = rp_begin();
-    if (en && g_enc_mode && ((c->depth_mask && !g_pass.hd) || (want_s && !g_pass.hs))) { rp_end(); en = rp_begin(); }   // opened without the depth or stencil plane (a clear-only pass): reopen with all attachments
+    if (en && g_enc_mode && ((c->depth_mask && !g_pass.hd) || (want_s && !g_pass.hs))) { rp_end(); CLW("clear_reopen"); en = rp_begin(); }   // opened without the depth or stencil plane (a clear-only pass): reopen with all attachments
     if (!en) return;
     int dw = c->depth_mask && g_pass.hd; unsigned sm = g_pass.hs ? want_s : 0;
     if (!dw && !sm) return;

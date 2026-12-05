@@ -16,6 +16,7 @@ typedef struct nq_node {
     nq_signal *signals; unsigned signal_count;   // NQ_COMMANDS: every event signal it records, in order (nq_event_issued at its commit)
     tex_t texture; double period; int crop[4]; unsigned present_flags;   // NQ_PRESENT: HDR and origin when the game queued the frame
     mtl_ubq *ubq;   // NQ_COMMANDS: submit-time uniform snapshots in pooled GPU buffers (mtl_ubq_take)
+    volatile uint32_t *cl_word; unsigned gate;   // NQ_EVENT, DM_NVN_CMDLOG (T-301): the word a held wait waits on (n->event is cleared at release), and whether no GPU write ever set it (a CPU-set gate)
 } nq_node;
 typedef struct nq_owned { struct nq_owned *next; unsigned kind; uint64_t data[]; } nq_owned;
 // An empty open job stays at the head of its queue until more nodes arrive.
@@ -55,7 +56,8 @@ static void nq_as_snapshot(nq_job *j,p_as_build *p) {
     p->post=nq_copy_cpu(j,p->post,p->post_count,sizeof(nvn_as_post));
 }
 typedef struct nq_queue {
-    struct nq_queue *next; uint64_t serial, physical, present, copy, wait_passed; int origin;   // wait_passed: guest ns a wait it held for passed (mtl_sub_ready)
+    struct nq_queue *next; uint64_t serial, physical, present, copy, wait_passed; int origin, cl_gate;   // cl_gate: DM_NVN_CMDLOG, the next submission is the first behind a CPU-set gate
+      // wait_passed: guest ns a wait it held for passed (mtl_sub_ready)
     nq_job *first, *last; nq_receipt *tail;
 } nq_queue;
 static pthread_mutex_t nq_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -95,9 +97,16 @@ static int nq_test_held;   // nvn_queue_test_hold: replay takes no queued work w
 // on the CPU (reports, render-target readbacks) is that same in-flight case. An ADD's result depends on the writes landing before it, so such a wait still waits for them
 typedef struct nq_event_write { struct nq_event_write *next; volatile uint32_t *word; uint64_t fence; uint32_t value; int exact; } nq_event_write;
 static nq_event_write *nq_event_writes;
+// DM_NVN_CMDLOG (T-301, logging only; GATE_PROBE's hooks, 59aaf060e, as rows): the event words a GPU write ever set (nq_event_issued), tracked from the start whenever the switch is
+// set, so a held wait on any other word is a CPU-set gate. Rows: nq_sig (every event publish), nq_wait (a held event wait passes), gate_sig (the game's CPU signal that releases a gate),
+// gate_wake (the replay passes it), gate_exec (the first submission behind it begins translation; its commit row follows on the same thread). Off: one cached flag read per hook
+enum { NQ_GPU_WORDS = 512 };
+static volatile uint32_t *nq_gpu_words[NQ_GPU_WORDS]; static unsigned nq_gpu_nwords;
+static int nq_gpu_word(volatile uint32_t *word) { for(unsigned i=0;i<nq_gpu_nwords;i++) if(nq_gpu_words[i]==word) return 1; return nq_gpu_nwords>=NQ_GPU_WORDS; }   // full: unknown, not a gate
 static uint64_t nq_event_pending(volatile uint32_t *word) { for(nq_event_write *w=nq_event_writes;w;w=w->next) if(w->word==word) return w->fence; return 0; }
 static nq_event_write *nq_event_write_of(volatile uint32_t *word) { nq_event_write *w=nq_event_writes; while(w && w->word!=word) w=w->next; return w; }
 static void nq_event_issued(volatile uint32_t *word,uint64_t fence,unsigned mode,uint32_t value) {
+    if(dm_cmdlog_armed() && !nq_gpu_word(word)) nq_gpu_words[nq_gpu_nwords++]=word;
     nq_event_write *w=nq_event_write_of(word);
     if(!w) { w=calloc(1,sizeof *w); if(!w) die("event ordering allocation failed"); w->word=word; w->next=nq_event_writes; nq_event_writes=w; }
     w->fence=fence; w->value=value; w->exact=mode==0;
@@ -155,13 +164,14 @@ void nvn_queue_gpu_progress(void) {
 }
 static void nq_event_publish(volatile uint32_t *word,unsigned mode,uint32_t value,uint64_t gpu_fence) {
     pthread_mutex_lock(&nq_mu);
+    if(__builtin_expect(g_dm_cl_on,0)) dm_cmdlog_nq(DCL_NQ_SIG,0,(uintptr_t)word,value,gpu_fence ? 1 : 0);
     if(mode==1) atomic_fetch_add_explicit((_Atomic uint32_t *)word,value,memory_order_release);
     else atomic_store_explicit((_Atomic uint32_t *)word,value,memory_order_release);
     atomic_thread_fence(memory_order_seq_cst);
     // Latch waits already reached: a subsequent signal must not erase a release.
     for(nq_queue *q=nq_queues;q;q=q->next) if(q->first && q->first->first) {
         nq_node *n=q->first->first;
-        if(n->kind==NQ_EVENT && n->waiting && n->event==word && (gpu_fence ? gpu_fence>=n->event_predecessor : nq_event_pending(word)<=mtl_completed_fence()) && nq_predicate(atomic_load_explicit((_Atomic uint32_t *)word,memory_order_acquire),n->mode,n->value)) { n->event=NULL; n->wait_fence=gpu_fence; }
+        if(n->kind==NQ_EVENT && n->waiting && n->event==word && (gpu_fence ? gpu_fence>=n->event_predecessor : nq_event_pending(word)<=mtl_completed_fence()) && nq_predicate(atomic_load_explicit((_Atomic uint32_t *)word,memory_order_acquire),n->mode,n->value)) { n->event=NULL; n->wait_fence=gpu_fence; if(n->gate && !gpu_fence && g_dm_cl_on) dm_cmdlog_nq(DCL_GATE_SIG,q->serial,(uintptr_t)n->cl_word,value,0); }
     }
     pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
 }
@@ -215,7 +225,7 @@ static void *nq_worker(void *unused) {
                     if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) { n->wait_fence=queued->fence; break; }
                     if(predecessor>mtl_completed_fence() || !nq_predicate(atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode,n->value)) {
                         // A queue held more than 5 s by one event wait: what it waits for, since the game's own GPU watchdog acts on the fences behind it (PRAGMATA aborts after 15 s)
-                        uint64_t t=now_ns(); if(!n->wait_since) n->wait_since=t;
+                        uint64_t t=now_ns(); if(!n->wait_since) { n->wait_since=t; if(dm_cmdlog_armed()) { n->cl_word=n->event; n->gate=!nq_gpu_word(n->event); } }
                         else if(t-n->wait_since>5000000000ull && !n->wait_said) { static _Atomic int said; n->wait_said=1; if(atomic_fetch_add(&said,1)<8)
                             LOG("[RED] queue %llu: an event wait has held it %.1f s: word %p is %#x, waiting for %s %#x; a GPU write of it is %s",(unsigned long long)q->serial,(t-n->wait_since)/1e9,(void *)n->event,
                                 atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode==0?"equal to":"at least",n->value,predecessor>mtl_completed_fence()?"queued, not completed":"not queued"); }
@@ -253,7 +263,8 @@ static void *nq_worker(void *unused) {
             if(n->next_receipt && n->next_receipt->fence>f) f=n->next_receipt->fence;
             if(!gl_fence && f>q->physical) q->physical=f;
         }
-        if((n->kind==NQ_SYNC || n->kind==NQ_EVENT) && n->wait_since) q->wait_passed=guest_ns();   // the GPU could not start what follows before this either
+        if((n->kind==NQ_SYNC || n->kind==NQ_EVENT) && n->wait_since) q->wait_passed=guest_ns();
+        if(__builtin_expect(g_dm_cl_on,0) && n->kind==NQ_EVENT && n->wait_since) { dm_cmdlog_nq(DCL_NQ_WAIT,q->serial,(uintptr_t)n->cl_word,n->value,n->gate); if(n->gate) { dm_cmdlog_nq(DCL_GATE_WAKE,q->serial,(uintptr_t)n->cl_word,n->value,1); q->cl_gate=1; } }   // the GPU could not start what follows before this either
         if(n->kind==NQ_FENCE) nq_publish(n->receipt,q->physical);
         pthread_mutex_unlock(&nq_mu);
         if(wait_phys || wait_copy) mtl_present_wait_texture(wait_phys,wait_copy);
@@ -274,6 +285,7 @@ static void *nq_worker(void *unused) {
                 uint64_t handle=(uintptr_t)n->bytes;
                 nvn_cap_submit(1,&handle);
                 mtl_sub_begin(); mtl_sub_ready(j->submitted>q->wait_passed?j->submitted:q->wait_passed); nvn_ft_poll();
+                if(__builtin_expect(g_dm_cl_on,0)) { dm_cmdlog_nq(q->cl_gate ? DCL_GATE_EXEC : DCL_NQQ,q->serial,(uintptr_t)n->bytes,0,0); } q->cl_gate=0;
                 mtl_exec_rest(NULL,0); mtl_ubq_set(n->ubq); mtl_exec(n->bytes); mtl_ubq_set(NULL); fence=mtl_sub_commit();
             } else {
                 nvn_cap_present(&n->texture,n->crop);
