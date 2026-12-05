@@ -862,6 +862,7 @@ static void mem_pressure_start(void) {
 static char g_atomic_raw_key;
 // DM_RES_CHECK=1 (diagnostic): if textures / buffers the shader accesses through the argument block are not in the residency set, print the first 40 (textures are attributed to the actual allocation via parent texture / underlying buffer)
 static int g_res_check_on;
+static int g_pool_pass_patch;   // DM_POOL_PASS_PATCH=1: a table validated in this encoder stands over the game's plain registrations until the next encoder (T-305; pool_walk)
 static int g_pool_patch_check;   // DM_POOL_PATCH_CHECK=1 (diagnostic): each texture table patch checks its carried ID lists against the lists made the old way (T-305; pool_walk)
 // It also keeps the submission that last bound each texture or buffer, for defer_drain: an object retired behind an earlier fence than a binding's goes while that binding is on the GPU, which this
 // check cannot see at the binding (it is still in the set then). A texture gone that way faults or, with its resource ID reused, reads another texture, measured on an M4 Pro: a freed texture's resource ID went to the next texture made
@@ -1262,6 +1263,7 @@ static void mtl_init_once(void) {
     const char *latency = getenv("DM_PRESENT_LATENCY");
     if (latency && atoi(latency) > 0) g_present_latency = atoi(latency);
     g_res_check_on = getenv("DM_RES_CHECK") != NULL;
+    g_pool_pass_patch = getenv("DM_POOL_PASS_PATCH") && atoi(getenv("DM_POOL_PASS_PATCH")) > 0;
     g_pool_patch_check = getenv("DM_POOL_PATCH_CHECK") && atoi(getenv("DM_POOL_PATCH_CHECK")) > 0;
     g_dev = MTLCreateSystemDefaultDevice();
     if (!g_dev) MDIE("no Metal device");
@@ -1450,12 +1452,18 @@ static _Atomic uint64_t g_reg_gen = 1;   // Change generation of memory pool / t
 enum { REG_LOG = 4096, REG_POOL = 2 };
 typedef struct { _Atomic uint64_t gen, what; } reg_note;   // what: the ID in the low 32 bits, above them 0 a texture ID, 1 a sampler ID, REG_POOL a memory pool added or removed (no ID)
 static reg_note g_reg_log[REG_LOG];
-static void reg_bump(int id_, int samp) {
+// g_reg_hard_gen: the last note that is not a plain registration by the game (a memory pool, an ID gone or back, views dropped or evicted on the replay thread, a type change):
+// a table may stand within a pass over plain registrations alone (DM_POOL_PASS_PATCH, pool_walk). Set before the note is published, so a reader that has read the note sees it
+static _Atomic uint64_t g_reg_hard_gen;
+static void reg_bump_(int id_, int samp, int hard) {
     uint64_t g = atomic_fetch_add(&g_reg_gen, 1) + 1; reg_note *n = &g_reg_log[g % REG_LOG];
+    if (hard) { uint64_t h = atomic_load_explicit(&g_reg_hard_gen, memory_order_relaxed); while (h < g && !atomic_compare_exchange_weak(&g_reg_hard_gen, &h, g)) {} }
     atomic_store_explicit(&n->gen, 0, memory_order_relaxed); atomic_thread_fence(memory_order_release);
     atomic_store_explicit(&n->what, (uint64_t)(uint32_t)id_ | (uint64_t)samp << 32, memory_order_relaxed);
     atomic_store_explicit(&n->gen, g, memory_order_release);
 }
+static void reg_bump(int id_, int samp) { reg_bump_(id_, samp, 1); }
+static void reg_bump_reg(int id_, int samp) { reg_bump_(id_, samp, 0); }   // the game registered the ID (nvnTexturePoolRegister*, nvnSamplerPoolRegister*)
 static int reg_read(uint64_t g, int *id_, int *samp) {   // → 0 when note g is not in the ring (not written yet, or overwritten)
     reg_note *n = &g_reg_log[g % REG_LOG];
     if (atomic_load_explicit(&n->gen, memory_order_acquire) != g) return 0;
@@ -10624,7 +10632,7 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
         // Ocarina of Time allocates 15-18 GB against a 909 MB budget on a 24 GB Mac, and when its streaming replaced the 17 textures of the castle town wall's material set (3-7 MB each,
         // each step registered twice, 4-5 frames apart), each registration's first read found the dummy, and the wall, the rocks and the trees drew black for one frame, twice (PR #2022).
         // A render target no pass has written stays the dummy all the same (pool_unwritten_target). A texture streamed into an ID no shader has read yet holds its stand-in until its first read (pool_stand, issue #1969)
-        reg_bump(id_, 0); if (!t) pool_seen_clear(id_); else if (rr->ok && tex_reg_target(rr) != tex_reg_target_of(t, v)) pool_seen_retype(id_);
+        reg_bump_reg(id_, 0); if (!t) pool_seen_clear(id_); else if (rr->ok && tex_reg_target(rr) != tex_reg_target_of(t, v)) pool_seen_retype(id_);
         treg_unlink(id_); treg_drop_views(rr); treg_drop_stand(rr);
         rr->tt1 = 0; rr->reg_frame = atomic_load(&g_cur_frame);
         if (rr->ok) { bcp_idx(id_, &rr->t, 0); ua_reg_idx(id_, &rr->t, 0); }
@@ -10695,7 +10703,7 @@ void mtl_reg_samp(int sid, const samp_par *sp) {
         int bn, bw; float k[4]; const uint8_t wrap[3] = {sp->ws, sp->wt, sp->wr};
         if (nvn_border(sp->border, wrap, sp->reduction, &bn, &bw, k)) atomic_store(&g_border_any, 1);
     }
-    reg_bump(id_, 1);
+    reg_bump_reg(id_, 1);
     os_unfair_lock_unlock(&g_rmu);
     if (nold) {
         // Metal 4 argument buffers hold only the 64-bit gpuResourceID and do not retain MTLSamplerState. Keep retired samplers alive until any open or committed submission finishes on the GPU (same ordering as pool_gone_release).
@@ -16341,7 +16349,7 @@ typedef struct { int *v, n, cap; } pool_ids;
 // the replay thread in Ocarina of Time's Kokiri Forest. A list may hold an ID that no longer needs taking again (a superset): it costs one more take, where a missing one would
 // leave a released view in a table
 typedef struct { uint64_t *w; int nbits; } pool_bits;
-typedef struct { __strong id<MTLBuffer> buf; uint64_t gpu, reg, ser, frame, sub, trans_gen, sync_sub; int samp, dtt, dpf, base, left, left_req; pool_ids dead, trans; int over; pool_bits dmem, tmem; int tn0; } pool_snap;   // sync_sub: last submission in which this table was validated; trans_gen: g_treg_trans_gen when owner-held retired views were taken; over: its last walk found the budget full, so what it left out has its stand-in (pool_stand)
+typedef struct { __strong id<MTLBuffer> buf; uint64_t gpu, reg, ser, frame, sub, trans_gen, sync_sub; int samp, dtt, dpf, base, left, left_req; pool_ids dead, trans; int over; pool_bits dmem, tmem; int tn0; uint64_t enc; } pool_snap;   // enc: g_cm_enc when last patched or built (DM_POOL_PASS_PATCH)   // sync_sub: last submission in which this table was validated; trans_gen: g_treg_trans_gen when owner-held retired views were taken; over: its last walk found the budget full, so what it left out has its stand-in (pool_stand)
 static pool_snap g_psnap[POOL_SNAPS]; static unsigned g_psnap_next;
 // Each table's log of the entries written into it since its build: the patches' (pool_walk) and the scan updates' (pool_seen_scan, pool_stand_scan), so a spare the table left at log
 // position lpos is brought up to date by the entries after it (pool_patch_take). A ring of a quarter of the table's entries: past that a whole copy is cheaper than the writes. build: the
@@ -16362,7 +16370,7 @@ static uint64_t g_stat_pool_why[5];   // why a table was built whole: no table o
 // Tables patched or kept on noted changes alone; why not: [0] too many changes or a sparse texture, [1] a memory pool change over more than POOL_IDS_MAX IDs without storage,
 // [2] resized, [3] a change without a note, [4] a new submission over more than POOL_IDS_MAX retired IDs, [5] patch buffer allocation failed. pchg / schg: of those patched or kept,
 // the ones over memory pool changes and over a new submission
-static uint64_t g_stat_pool_patched, g_stat_pool_kept, g_stat_pool_nopatch[6], g_stat_pool_pchg, g_stat_pool_schg;
+static uint64_t g_stat_pool_patched, g_stat_pool_kept, g_stat_pool_nopatch[6], g_stat_pool_pchg, g_stat_pool_schg, g_stat_pool_passstand;
 static void ids_push(pool_ids *l, int id_) {   // past POOL_IDS_MAX the list is dropped (n -1)
     if (l->n < 0) return;
     if (__builtin_expect(l->n == POOL_IDS_MAX, 0)) { l->n = -1; return; }   // the buffer stays, for the list made next (one owner frees it)
@@ -17136,6 +17144,14 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
     // one is copied and patched, as draws already encoded read the old one. A sparse mapping comes as notes of the textures it changes (treg_sparse_notes). Ocarina of Time,
     // a seven-minute walk through Kokiri Forest: building the tables whole took about 53 s (61,000 builds)
     int nn = (samp ? g_nsreg : g_ntreg) - base; if (nn < 1) nn = 1;
+    // DM_POOL_PASS_PATCH: a table patched or built in this encoder stands until the next one while what changed since is only the game's own registrations. A registration is a CPU
+    // write: every one the commands of this submission need was made before it was submitted; one made while it replays is for a later submission (on the console a race with the GPU),
+    // and the views a registration replaces are released behind this submission's fence (defer_obj_release). So it takes effect at the next pass, as a storage note, a memory pool, an ID
+    // gone or a new submission still do at once (the table's own render-target note must reach the next draw)
+    if (g_pool_pass_patch && p && !walk_on && !stale && p->enc == g_cm_enc && p->sync_sub == g_sub_serial && p->ser == sg && rg - p->reg < REG_LOG / 2 && (samp || dtt != MTLTextureTypeTextureBuffer)) {
+        int plain = 1; for (uint64_t g = p->reg + 1; g <= rg && plain; g++) { int nid_, nsamp; plain = reg_read(g, &nid_, &nsamp) && nsamp != REG_POOL; }
+        if (plain && atomic_load_explicit(&g_reg_hard_gen, memory_order_acquire) <= p->reg) { g_stat_pool_passstand++; *out = p->buf; return p->gpu; }
+    }
     if (p && !walk_on && (samp || dtt != MTLTextureTypeTextureBuffer)) do {
         if (rg - p->reg >= REG_LOG || sg - p->ser >= SER_LOG) { g_stat_pool_nopatch[0]++; break; }
         if (*(const uint32_t *)p->buf.contents != (uint32_t)nn) { g_stat_pool_nopatch[2]++; break; }
@@ -17197,7 +17213,7 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
         }
         if (chk_on) pool_patch_check(p, chk_old, chk_nold, chk_t, chk_nt);
         g_stat_pool_pchg += pools; g_stat_pool_schg += stale;
-        p->reg = rg; p->ser = sg; p->sub = has_sub_trans ? g_sub_serial : 0; p->trans_gen = p->trans.n ? g_treg_trans_gen : 0; p->sync_sub = g_sub_serial;
+        p->reg = rg; p->ser = sg; p->sub = has_sub_trans ? g_sub_serial : 0; p->trans_gen = p->trans.n ? g_treg_trans_gen : 0; p->sync_sub = g_sub_serial; p->enc = g_cm_enc;
         if (left) { p->left += left; p->left_req += left_req; p->frame = atomic_load(&g_cur_frame); }   // textures past this frame's room: the walk goes on next frame, as for its own
         if (!b) { g_stat_pool_kept++; *out = p->buf; return p->gpu; }
         pool_table_give(p->buf, (int)(p - g_psnap), lpos); p->buf = b; p->gpu = b.gpuAddress;
@@ -17243,7 +17259,7 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
     e[n] = dummy;
     pool_table_give(p->buf, -1, 0); plog_build(p, n);   // the spares of the table's earlier build, or of another table in this slot, are of no live table now
     // Unowned retired views drop at submission end (sub); owner-held retired views stay valid until ghost/takeover note (own_note -> ser_sync) or a serial-epoch reset (trans_gen)
-    *p = (pool_snap){b, b.gpuAddress, rg, sg, atomic_load(&g_cur_frame), has_sub_trans ? g_sub_serial : 0, nt.n ? g_treg_trans_gen : 0, g_sub_serial, samp, dtt, dpf, base, left, left_req, nd, nt, samp || g_walk_over, dm, tm, nt.n};
+    *p = (pool_snap){b, b.gpuAddress, rg, sg, atomic_load(&g_cur_frame), has_sub_trans ? g_sub_serial : 0, nt.n ? g_treg_trans_gen : 0, g_sub_serial, samp, dtt, dpf, base, left, left_req, nd, nt, samp || g_walk_over, dm, tm, nt.n, g_cm_enc};
     g_psnap_gen++;
     static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
     double ms = (double)(mach_absolute_time() - t0) * tb.numer / tb.denom / 1e6; g_stat_pool_ms += ms;
@@ -17263,11 +17279,11 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
     if (g_stat_pool_builds++ < 16 || g_stat_pool_builds % 1000 == 0 || log_gone)
         MLOG("pool for handles traced to no slot: %s pool (texture type %d, class %d) at base %d, %d IDs of which %d hold %s and %d have no storage (memory pool finalized or gone), built in %.2f ms (%llu builds, %.0f ms in all; "
              "built because new %llu, registration %llu, storage %llu, retired IDs %llu, textures left out %llu; taken alone: %llu tables patched, %llu kept (%llu over memory pool changes, %llu over a new submission); "
-             "not: too many %llu, a pool change over too many IDs without storage %llu, a new submission over too many retired IDs %llu, resized %llu, a change without a note %llu, no table %llu)", samp ? "sampler" : "texture",
+             "not: too many %llu, a pool change over too many IDs without storage %llu, a new submission over too many retired IDs %llu, resized %llu, a change without a note %llu, no table %llu; stood within a pass %llu)", samp ? "sampler" : "texture",
              samp ? -1 : dtt, samp ? -1 : dpf, base, n, real, samp ? "samplers" : "textures of the type", gone, ms, (unsigned long long)g_stat_pool_builds, g_stat_pool_ms,
              (unsigned long long)g_stat_pool_why[0], (unsigned long long)g_stat_pool_why[1], (unsigned long long)g_stat_pool_why[2], (unsigned long long)g_stat_pool_why[3], (unsigned long long)g_stat_pool_why[4],
              (unsigned long long)g_stat_pool_patched, (unsigned long long)g_stat_pool_kept, (unsigned long long)g_stat_pool_pchg, (unsigned long long)g_stat_pool_schg,
-             (unsigned long long)g_stat_pool_nopatch[0], (unsigned long long)g_stat_pool_nopatch[1], (unsigned long long)g_stat_pool_nopatch[4], (unsigned long long)g_stat_pool_nopatch[2], (unsigned long long)g_stat_pool_nopatch[3], (unsigned long long)g_stat_pool_nopatch[5]);
+             (unsigned long long)g_stat_pool_nopatch[0], (unsigned long long)g_stat_pool_nopatch[1], (unsigned long long)g_stat_pool_nopatch[4], (unsigned long long)g_stat_pool_nopatch[2], (unsigned long long)g_stat_pool_nopatch[3], (unsigned long long)g_stat_pool_nopatch[5], (unsigned long long)g_stat_pool_passstand);
     *out = b; return p->gpu;
 }
 static void pool_snap_res_check(void) {   // caller holds g_rmu; DM_RES_CHECK=1: verify live up-to-date pool tables hold no stale/gone resource IDs
