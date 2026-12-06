@@ -25850,7 +25850,20 @@ static void sub_cut(void) { sub_cut_(0); }
 // A split is taken only when sub_cut will commit after it (sub_cut_ready): otherwise the pass would be
 // stored and loaded for nothing (DM_NVN_CUT=0, or above DM_NVN_PASS_SPLIT)
 static uint64_t g_pass_splits, g_split_pass; static int g_split_n;   // g_split_n: splits of the pass g_split_pass so far
-static int pass_split_draws(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_PASS_SPLIT"); v = e ? atoi(e) : 128; } return v; }
+// DM_NVN_PASS_SPLIT=ab:<x>,<y> (measurement, with DM_AB): x draws in the phases where ab switches are off, y where they are on (the [ab] lines name PASS_SPLIT on the y phases);
+// the value is latched when an NVN pass begins, so one pass splits by one rule. Without DM_AB, x
+static int pass_split_draws(void) {
+    static int v = -1, x, y, m, cur; static uint64_t lp = ~0ull;
+    if (v < 0) { const char *e = getenv("DM_NVN_PASS_SPLIT"); v = e ? atoi(e) : 128;
+        if (e && !strncmp(e, "ab", 2)) { const char *c = e[2] == ':' ? strchr(e + 3, ',') : NULL;
+            if (!c) { MLOG("[RED] DM_NVN_PASS_SPLIT=%s: expected ab:<x>,<y>; 128 draws", e); v = 128; }
+            else { x = atoi(e + 3); y = atoi(c + 1); if (x < 0) x = 0; if (y < 0) y = 0; v = cur = x;
+                m = sw_mode("DM_NVN_PASS_SPLIT", 0);
+                MLOG("DM_NVN_PASS_SPLIT: %d draws in the base phases, %d in the PASS_SPLIT phases%s", x, y, m >= 2 ? "" : " (no DM_AB: always the first)"); } } }
+    if (m < 2) return v;
+    if (lp != g_setrt_n) { lp = g_setrt_n; cur = sw_on(m) ? y : x; }
+    return cur;
+}
 static int pass_split_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_PASS_SPLIT_MAX"); v = e ? atoi(e) : 2; } return v; }   // per NVN pass: each split stores and loads its attachments
 static void pass_split_try(void) {
     int n = pass_split_draws();
