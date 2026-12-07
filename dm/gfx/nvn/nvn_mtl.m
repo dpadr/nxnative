@@ -8529,13 +8529,19 @@ static int cl_game_cb(char kind, int op) {
 // T-301 step 2b: what each encoder ran, flushed as rows at its end (ce_end): the programs of its draws / dispatches with their counts (prog), the textures its draws and
 // dispatches sample or read as images, by texture serial, with the eid that last wrote each (tread; writers: a game render pass's attachments at its begin, a read-write image of a
 // draw or dispatch), and the game dispatches it holds (g_cl_ngd: a copy encoder holding one is game work, not host). Per encoder, not per draw (a row per draw would double the rows)
-enum { CL_PG = 24, CL_TR = 64, CL_SW = 4096 };
+enum { CL_PG = 256, CL_TR = 1024, CL_SW = 65536, CL_PGH = 512, CL_TRH = 2048 };   // sized for Donkey Kong Bananza (passes of 2,500 draws: 24 programs and 64 textures overflowed
+// in 1,017 and 389 of its encoders a window); the per-encoder sets are found through open-addressed hashes (slot + 1, 0 empty) cleared by their own entries at the flush
+static uint16_t g_cl_pgh[CL_PGH], g_cl_trh[CL_TRH];
+static unsigned cl_h(uint64_t x, unsigned m) { x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; return (unsigned)x & (m - 1); }
 static struct { const void *pr; uint32_t n; char key[20]; } g_cl_pg[CL_PG]; static int g_cl_npg; static uint32_t g_cl_pg_over;
 static struct { uint64_t ser, w; uint8_t img; } g_cl_tr[CL_TR]; static int g_cl_ntr; static uint32_t g_cl_tr_over, g_cl_tr_bindless;
 static struct { uint64_t ser, eid; } g_cl_sw[CL_SW]; static uint64_t g_cl_ngd, g_cl_ngd0;
 static uint64_t cl_sw_get(uint64_t ser) { unsigned i = (unsigned)(ser % CL_SW); return ser && g_cl_sw[i].ser == ser ? g_cl_sw[i].eid : 0; }
 static void cl_sw_set(uint64_t ser, uint64_t eid) { if (ser && eid) { unsigned i = (unsigned)(ser % CL_SW); g_cl_sw[i].ser = ser; g_cl_sw[i].eid = eid; } }
-static void cl_acc_reset(void) { g_cl_npg = g_cl_ntr = 0; g_cl_pg_over = g_cl_tr_over = g_cl_tr_bindless = 0; }
+static void cl_acc_reset(void) {
+    for (int i = 0; i < g_cl_npg; i++) for (unsigned h = cl_h((uint64_t)(uintptr_t)g_cl_pg[i].pr, CL_PGH); g_cl_pgh[h]; h = (h + 1) & (CL_PGH - 1)) g_cl_pgh[h] = 0;
+    for (int i = 0; i < g_cl_ntr; i++) for (unsigned h = cl_h(g_cl_tr[i].ser, CL_TRH); g_cl_trh[h]; h = (h + 1) & (CL_TRH - 1)) g_cl_trh[h] = 0;
+    g_cl_npg = g_cl_ntr = 0; g_cl_pg_over = g_cl_tr_over = g_cl_tr_bindless = 0; }
 static void cl_acc_flush(uint64_t a) {   // prog: cb = draws / dispatches, enc = v<vertex key>/f<fragment key> or c<compute key>; tread: q = 0 sampled 1 image read 2 image read-write, cb = texture serial, fence = writer eid (0 unknown)
     for (int i = 0; i < g_cl_npg; i++) cl_put_(CL_PROG, 0, 0, g_cl_pg[i].n, 0, a, g_cl_pg[i].key);
     if (g_cl_pg_over) cl_put_(CL_PROG, 0, 0, g_cl_pg_over, 1, a, "+over");
@@ -8544,16 +8550,18 @@ static void cl_acc_flush(uint64_t a) {   // prog: cb = draws / dispatches, enc =
     cl_acc_reset();
 }
 static int cl_note_prog(const void *pr, const char *k1, const char *k2) {   // 1: first time in this encoder
-    for (int i = 0; i < g_cl_npg; i++) if (g_cl_pg[i].pr == pr) { g_cl_pg[i].n++; return 0; }
+    unsigned h = cl_h((uint64_t)(uintptr_t)pr, CL_PGH);
+    for (; g_cl_pgh[h]; h = (h + 1) & (CL_PGH - 1)) if (g_cl_pg[g_cl_pgh[h] - 1].pr == pr) { g_cl_pg[g_cl_pgh[h] - 1].n++; return 0; }
     if (g_cl_npg >= CL_PG) { g_cl_pg_over++; return 0; }
-    g_cl_pg[g_cl_npg].pr = pr; g_cl_pg[g_cl_npg].n = 1;
+    g_cl_pgh[h] = (uint16_t)(g_cl_npg + 1); g_cl_pg[g_cl_npg].pr = pr; g_cl_pg[g_cl_npg].n = 1;
     if (k2) snprintf(g_cl_pg[g_cl_npg].key, sizeof g_cl_pg[0].key, "v%.8s/f%.8s", k1 ? k1 : "-", k2); else snprintf(g_cl_pg[g_cl_npg].key, sizeof g_cl_pg[0].key, "c%.8s", k1 ? k1 : "-");
     g_cl_npg++; return 1;
 }
 static void cl_note_tex(uint64_t ser, int img) {
     if (!ser || !g_ce_e) return;
-    for (int i = 0; i < g_cl_ntr; i++) if (g_cl_tr[i].ser == ser) { if (img > g_cl_tr[i].img) g_cl_tr[i].img = (uint8_t)img; goto wr; }
-    if (g_cl_ntr >= CL_TR) g_cl_tr_over++; else g_cl_tr[g_cl_ntr++] = (__typeof__(g_cl_tr[0])){ser, cl_sw_get(ser), (uint8_t)img};
+    unsigned h = cl_h(ser, CL_TRH);
+    for (; g_cl_trh[h]; h = (h + 1) & (CL_TRH - 1)) { int i = g_cl_trh[h] - 1; if (g_cl_tr[i].ser == ser) { if (img > g_cl_tr[i].img) g_cl_tr[i].img = (uint8_t)img; goto wr; } }
+    if (g_cl_ntr >= CL_TR) g_cl_tr_over++; else g_cl_trh[h] = (uint16_t)(g_cl_ntr + 1), g_cl_tr[g_cl_ntr++] = (__typeof__(g_cl_tr[0])){ser, cl_sw_get(ser), (uint8_t)img};
 wr: if (img == 2) cl_sw_set(ser, g_ce_cur);
 }
 static void ce_begin(id e, char kind) {
