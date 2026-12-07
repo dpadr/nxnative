@@ -2274,6 +2274,117 @@ static void nvn_acq_ref(uint64_t handle);
 static uint64_t nvn_acq_unref_take_ticket(uint64_t handle, uint64_t *next);
 static void nvn_acq_snapshot(uint64_t handle, uint64_t *gpu_fence, uint64_t *ticket, uint64_t *next);
 #include "nvn_queue.inc"
+// DM_NVN_CMDLOG rkey rows (T-301, logging only): a structural and a shape hash of the records each encoder translates, so a pass can be followed across frames. Ported from the T-296
+// submit log v2 (afbd3028, hash_struct / hash_shape only): hash_struct = the canonical record with every field a replay would patch masked (GPU addresses, inline uniform data,
+// descriptor handles and pools, texture identity, self pointers, sync values, padding), hash_shape = opcodes and program objects only. nvn_mtl.m's mtl_exec calls dm_cl_rec_hash
+// for each record it has executed while the window is open; outside it nothing here runs
+enum { RKC_VA, RKC_UB, RKC_DESC, RKC_TEX, RKC_SELF, RKC_SYNC, RKC_PAD };
+static inline uint64_t rk_mix(uint64_t h, uint64_t w) { h = (h ^ w) * UINT64_C(0x9E3779B97F4A7C15); return h ^ (h >> 29); }
+typedef struct { uint32_t off, len; int cls; } rk_rng;
+#define RK_MAXR 64
+#define RKR(o, l, c) do { uint32_t o_ = (uint32_t)(o), l_ = (uint32_t)(l); if (o_ < sz && l_ && nr < RK_MAXR) rg[nr++] = (rk_rng){o_, o_ + l_ > sz ? sz - o_ : l_, (c)}; } while (0)
+#define RKP(f) (8u + (uint32_t)(f))   // payload offset -> record offset
+// A texture reference: the pointer at record offset poff and snapshot k from snapshot base snap0. The pointer is the snapshot's own address in the record when the
+// texture was valid (masked as self); the snapshot keeps its descriptor and layout, and its memory, pool, offset and serial are its identity (tex)
+static int rk_texref(const uint8_t *r, uint32_t sz, uint32_t poff, uint32_t snap0, int k, rk_rng *rg, int nr) {
+    uint64_t p; memcpy(&p, r + poff, 8); uint32_t so = snap0 + (uint32_t)k * (uint32_t)sizeof(tex_t);
+    int fits = so + sizeof(tex_t) <= sz, self = fits && p == (uint64_t)(uintptr_t)(r + so);
+    RKR(poff, 8, self ? RKC_SELF : RKC_TEX);
+    if (!fits) return nr;
+    if (!self) { RKR(so, sizeof(tex_t), RKC_PAD); return nr; }   // not written (no texture) or the game's object kept instead
+    RKR(so + offsetof(tex_t, mem), 8, RKC_TEX); RKR(so + offsetof(tex_t, pool), 8, RKC_TEX); RKR(so + offsetof(tex_t, off), 8, RKC_TEX); RKR(so + offsetof(tex_t, serial), 8, RKC_TEX);
+    return nr;
+}
+static int rk_ranges(const uint8_t *r, uint32_t sz, rk_rng *rg) {
+    int nr = 0; op_hdr hd; memcpy(&hd, r, 8); const uint8_t *p = r + 8;
+    switch (hd.op & 0xff) {
+    case OP_JUMP: case OP_CALL: RKR(8, sz - 8, RKC_VA); break;
+    case OP_SIGNAL_EVENT: case OP_WAIT_EVENT: RKR(8, 8, RKC_VA); RKR(20, 4, RKC_SYNC); break;
+    case OP_WAIT_SYNC: case OP_FENCE_SYNC: RKR(8, 8, RKC_SYNC); break;
+    case OP_REPORT_COUNTER: RKR(16, 8, RKC_VA); break;
+    case OP_COPY_B2B: RKR(8, 16, RKC_VA); break;
+    case OP_UPDATE_UB: RKR(8, 8, RKC_VA); RKR(24, sz - 24, RKC_UB); break;
+    case OP_PUSH_CONST: RKR(RKP(offsetof(p_push_const, data)), sz, RKC_UB); break;
+    case OP_SET_RT: {
+        int32_t n; memcpy(&n, p, 4); if (n < 0 || n > 8) n = 0;
+        const uint32_t s0 = RKP(SNAP_OFF(p_set_rt));
+        RKR(RKP(4), offsetof(p_set_rt, color) - 4, RKC_PAD);
+        for (int i = 0; i < 8; i++) {
+            if (i < n) {
+                nr = rk_texref(r, sz, RKP(offsetof(p_set_rt, color) + 8 * (size_t)i), s0, i, rg, nr);
+                if (!p[offsetof(p_set_rt, has_cview) + i]) RKR(RKP(offsetof(p_set_rt, cview) + sizeof(view_t) * (size_t)i), sizeof(view_t), RKC_PAD);
+            } else { RKR(RKP(offsetof(p_set_rt, color) + 8 * (size_t)i), 8, RKC_PAD); RKR(RKP(offsetof(p_set_rt, cview) + sizeof(view_t) * (size_t)i), sizeof(view_t), RKC_PAD); RKR(RKP(offsetof(p_set_rt, has_cview) + i), 1, RKC_PAD); }
+        }
+        nr = rk_texref(r, sz, RKP(offsetof(p_set_rt, depth)), s0, n, rg, nr);
+        if (!p[offsetof(p_set_rt, has_dview)]) RKR(RKP(offsetof(p_set_rt, dview)), sizeof(view_t), RKC_PAD);
+        RKR(RKP(offsetof(p_set_rt, has_dview) + 1), SNAP_OFF(p_set_rt) - offsetof(p_set_rt, has_dview) - 1, RKC_PAD);
+        break; }
+    case OP_CLEAR_TEX:
+        nr = rk_texref(r, sz, RKP(offsetof(p_clear_tex, tex)), RKP(SNAP_OFF(p_clear_tex)), 0, rg, nr);
+        if (!p[offsetof(p_clear_tex, has_view)]) RKR(RKP(offsetof(p_clear_tex, view)), sizeof(view_t), RKC_PAD);
+        break;
+    case OP_COPY_B2T: case OP_COPY_T2B: {
+        RKR(RKP(offsetof(p_copy_b2t, src)), 8, RKC_VA);
+        nr = rk_texref(r, sz, RKP(offsetof(p_copy_b2t, tex)), RKP(SNAP_OFF(p_copy_b2t)), 0, rg, nr);
+        if (!p[offsetof(p_copy_b2t, has_view)]) RKR(RKP(offsetof(p_copy_b2t, view)), sizeof(view_t), RKC_PAD);
+        RKR(RKP(COPY_STRIDES_OFF + sizeof(p_copy_strides)), sz, RKC_UB);   // inline upload data (DM_COPY_SNAPSHOT)
+        break; }
+    case OP_COPY_T2T: {
+        const uint32_t s0 = RKP(SNAP_OFF(p_copy_t2t));
+        nr = rk_texref(r, sz, RKP(offsetof(p_copy_t2t, src)), s0, 0, rg, nr); nr = rk_texref(r, sz, RKP(offsetof(p_copy_t2t, dst)), s0, 1, rg, nr);
+        if (!p[offsetof(p_copy_t2t, has_sv)]) RKR(RKP(offsetof(p_copy_t2t, sv)), sizeof(view_t), RKC_PAD);
+        if (!p[offsetof(p_copy_t2t, has_dv)]) RKR(RKP(offsetof(p_copy_t2t, dv)), sizeof(view_t), RKC_PAD);
+        break; }
+    case OP_DLSS: case OP_AS_BUILD: case OP_AS_COPY: case OP_BIND_AS: case OP_RT_DISPATCH: RKR(8, sz - 8, RKC_PAD); break;   // rare: left out whole
+    case OP_BIND_PROGRAM: RKR(RKP(12), 4, RKC_PAD); break;
+    case OP_BIND_VBUF: { int32_t n; memcpy(&n, p + 4, 4); if (n < 0 || n > 16) n = 16;
+        for (int i = 0; i < n; i++) RKR(RKP(offsetof(p_bind_vbuf, r) + sizeof(NVNbufferRange) * (size_t)i), 8, RKC_VA);
+        break; }
+    case OP_BIND_VBUF1: RKR(RKP(offsetof(p_bind_vbuf1, addr)), 8, RKC_VA); break;
+    case OP_BIND_UBO: case OP_BIND_SSBO: RKR(RKP(offsetof(p_bind_buf, addr)), 8, RKC_VA); break;
+    case OP_BIND_UBO_SMALL: RKR(RKP(offsetof(p_bind_ubo_small, addr)), 8, RKC_VA); break;
+    case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG: RKR(RKP(offsetof(p_bind_handles, src)), 8, RKC_VA); RKR(RKP(offsetof(p_bind_handles, h)), sz, RKC_DESC); break;
+    case OP_BIND_TEX1: RKR(RKP(offsetof(p_bind_tex1, h)), 8, RKC_DESC); break;
+    case OP_DRAW_TEX: RKR(RKP(offsetof(p_draw_tex, h)), 8, RKC_DESC); break;
+    case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: RKR(8, 8, RKC_DESC); break;
+    case OP_DRAW:
+        RKR(RKP(offsetof(p_draw, base_instance) + 4), offsetof(p_draw, ind) - offsetof(p_draw, base_instance) - 4, RKC_PAD);
+        RKR(RKP(offsetof(p_draw, ind)), 8, RKC_VA); RKR(RKP(offsetof(p_draw, mdi_cnt)), 8, RKC_VA); RKR(RKP(offsetof(p_draw, pad)), 4, RKC_PAD);
+        break;
+    case OP_DRAW_IDX:
+        RKR(RKP(offsetof(p_draw_idx, ibuf)), 8, RKC_VA); RKR(RKP(offsetof(p_draw_idx, ind)), 8, RKC_VA); RKR(RKP(offsetof(p_draw_idx, mdi_cnt)), 8, RKC_VA); RKR(RKP(offsetof(p_draw_idx, pad)), 4, RKC_PAD);
+        break;
+    case OP_MULTI_DRAW: RKR(RKP(offsetof(p_multi_draw, ind)), 24, RKC_VA); RKR(RKP(offsetof(p_multi_draw, itype) + 4), sz, RKC_PAD); break;
+    case OP_DISPATCH: RKR(RKP(offsetof(p_dispatch, z) + 4), offsetof(p_dispatch, caller) - offsetof(p_dispatch, z) - 4, RKC_PAD); RKR(RKP(offsetof(p_dispatch, ind)), 8, RKC_VA); break;
+    case OP_CLEAR_BUF: RKR(RKP(offsetof(p_clear_buf, addr)), 8, RKC_VA); RKR(RKP(offsetof(p_clear_buf, _pad)), 4, RKC_PAD); break;
+    case OP_RENDER_COND: RKR(RKP(4), 4, RKC_PAD); RKR(RKP(offsetof(p_render_cond, addr)), 8, RKC_VA); break;
+    case OP_TF_BIND: RKR(RKP(4), 4, RKC_PAD); RKR(RKP(offsetof(p_tf_bind, addr)), 8, RKC_VA); break;
+    case OP_TF_STATE: RKR(RKP(4), 4, RKC_PAD); RKR(RKP(offsetof(p_tf_state, ctl)), 8, RKC_VA); break;
+    case OP_VIEWPORTS: { int32_t n; memcpy(&n, p + 4, 4); if (n < 0 || n > 16) n = 16; RKR(RKP(offsetof(p_viewports, v) + 24 * (size_t)n), sz, RKC_PAD); break; }
+    case OP_VP_SWIZZLE: { int32_t n; memcpy(&n, p + 4, 4); if (n < 0 || n > 16) n = 16; RKR(RKP(offsetof(p_vp_swizzle, sw) + 4 * (size_t)n), sz, RKC_PAD); break; }
+    case OP_STENCIL: RKR(RKP(sizeof(p_stencil)), sz, RKC_PAD); break;
+    case OP_POLY_OFFSET: RKR(RKP(sizeof(p_poly_offset)), sz, RKC_PAD); break;
+    case OP_DEPTH_BOUNDS: RKR(RKP(sizeof(p_depth_bounds)), sz, RKC_PAD); break;
+    case OP_ALPHA_REF: case OP_PATCH_SIZE: case OP_LINE_WIDTH: case OP_DEPTH_CLAMP: case OP_RAST_DISCARD: RKR(RKP(4), sz, RKC_PAD); break;
+    default: break;
+    }
+    return nr;
+}
+void dm_cl_rec_hash(const uint8_t *r, uint64_t *hs, uint64_t *hp) {   // one record into an encoder's struct and shape hashes
+    op_hdr hd; memcpy(&hd, r, 8); uint32_t sz = hd.size; rk_rng rg[RK_MAXR]; int nr = rk_ranges(r, sz, rg);
+    uint64_t sh = hd.op & 0xff;
+    if ((hd.op & 0xff) == OP_BIND_PROGRAM && sz >= 16) { uint64_t pg; memcpy(&pg, r + 8, 8); sh ^= pg << 8; }
+    *hp = rk_mix(*hp, sh);
+    for (uint32_t w = 0; w + 8 <= sz; w += 8) {
+        uint64_t x, all = 0; memcpy(&x, r + w, 8);
+        for (int i = 0; i < nr; i++) {
+            uint32_t lo = rg[i].off > w ? rg[i].off : w, e = rg[i].off + rg[i].len, hi = e < w + 8 ? e : w + 8;
+            if (lo >= hi) continue;
+            all |= hi - lo == 8 ? ~UINT64_C(0) : ((UINT64_C(1) << ((hi - lo) * 8)) - 1) << ((lo - w) * 8);
+        }
+        *hs = rk_mix(*hs, x & ~all);
+    }
+}
 NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) {
     if (__builtin_expect(g_dm_cl_on, 0)) dm_cmdlog_submit(0, (uint64_t)(n > 0 ? n : 0));   // the game's call, before the host handles it
     ((queue_t *)q)->submits++;

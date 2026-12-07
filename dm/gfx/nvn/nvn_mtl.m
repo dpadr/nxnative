@@ -454,9 +454,9 @@ static void commit_thread_name(char *th, size_t n) {
 // the window and a detached thread merges the rows by time after the window's last completions (150 ms). Off: one flag read per hook. In the window encoder labels are forced on
 // (enc_label_on) and each Metal 4 commit gets labels f<frame>.c<serial> and a feedback handler for its done row. Row meanings are in the file's header
 enum { CL_ENC_B, CL_ENC_E, CL_COMMIT, CL_DONE, CL_WAIT_EV, CL_SIGNAL_EV, CL_FWAIT_B, CL_FWAIT_E, CL_SYNC_B, CL_SYNC_E, CL_PRESENT, CL_RES_COMMIT, CL_GPU_ENC, CL_CB_DONE, CL_SUBMIT, CL_FLUSH,
-       CL_PASS, CL_BARRIER, CL_NQ_SIG, CL_NQ_WAIT, CL_GATE_SIG, CL_GATE_WAKE, CL_GATE_EXEC, CL_CPU_ENC, CL_COND, CL_NOPS };   // T-301: the one capture's rows
+       CL_PASS, CL_BARRIER, CL_NQ_SIG, CL_NQ_WAIT, CL_GATE_SIG, CL_GATE_WAKE, CL_GATE_EXEC, CL_CPU_ENC, CL_COND, CL_GPU_MID, CL_RKEY, CL_NOPS };   // T-301: the one capture's rows
 static const char *const cl_op_name[CL_NOPS] = { "enc_begin", "enc_end", "commit", "done", "wait_ev", "signal_ev", "fence_wait_b", "fence_wait_e", "syncwait_b", "syncwait_e", "present", "res_commit", "gpu_enc", "cb_done", "submit", "flush",
-    "pass", "barrier", "nq_sig", "nq_wait", "gate_sig", "gate_wake", "gate_exec", "cpu_enc", "cond" };
+    "pass", "barrier", "nq_sig", "nq_wait", "gate_sig", "gate_wake", "gate_exec", "cpu_enc", "cond", "gpu_mid", "rkey" };
 typedef struct { uint64_t t, cb, fence, arg; uint32_t frame, lbl; uint8_t op, q; uint16_t pad; } cl_row;   // 48 bytes
 enum { CL_PREROWS = 65536, CL_SLOTS = 16, CL_PRE = 8, CL_ARENA = 1 << 18, CL_HASH = 4096 };
 static uint32_t g_cl_rows;   // rows per thread: 1024 a frame of the window (Kokiri's replay thread writes about 365), only the first CL_PREROWS touched ahead
@@ -498,6 +498,7 @@ static inline MTL4VisibilityOptions resource_vis(void); static inline MTL4Visibi
 // of the submission being translated (g_cl_nq, replay thread: each pass row carries it), and the split reason the pass about to open was given by its caller (g_cl_why)
 static uint64_t g_cl_nq; static const char *g_cl_why; static MTL4RenderPassDescriptor *__unsafe_unretained g_cl_pd; static int g_cl_main, g_cl_bar; static const char *g_cl_barwhy;
 #define CLW(why) do { if (__builtin_expect(g_dm_cl_on, 0)) g_cl_why = (why); } while (0)
+#define CL_MFX(end, name) do { if (__builtin_expect(g_dm_cl_on, 0)) cl_put_((end) ? CL_ENC_E : CL_ENC_B, 0, 0, g_cbgen, 0, (end) ? 0 : 'M', name); } while (0)
 int dm_cmdlog_armed(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CMDLOG"); v = e && *e; } return v; }   // the switch is set (gate words are tracked from the start)
 void dm_cmdlog_nq(int kind, uint64_t q, uint64_t word, uint64_t value, uint64_t flag) {
     static const int op[] = { CL_NQ_SIG, CL_NQ_WAIT, CL_GATE_SIG, CL_GATE_WAKE, CL_GATE_EXEC, -1 };
@@ -519,8 +520,16 @@ void dm_cmdlog_nq(int kind, uint64_t q, uint64_t word, uint64_t value, uint64_t 
 @end
 static void cl_mark(id e, uint64_t arg, int end, const char *txt) { DmClMark *m = [[DmClMark alloc] init]; m->s = [NSString stringWithUTF8String:txt ? txt : ""]; m->arg = arg; m->end = end; [(id<MTL4CommandEncoder>)e setLabel:m]; }
 static void *g_cl_prev_att[10]; static char g_cl_prev_kind = '-';
+// Producers (T-301 step 2): the barrier row names the eid whose work it waits for. Every encoder ends with a full barrier to all later queue stages (m4_end) except a draw pass under
+// DM_NVN_BARRIER=game, whose relaxed end orders only later fragment, dispatch and copy stages (enc_r_end_pass); an encoder's own entry barrier is either full (after all queue stages)
+// or, after a relaxed end, none / an alias flush before its fragments. So the producer is the last encoder with work (full) or the last render pass (relaxed). Attachments a pass loads
+// name the render pass that last stored them (ld=, from the pass rows' own stores; compute and copy writes are not tracked: per-read dependencies are the frame map's)
+static uint64_t g_cl_lastw, g_cl_last_r; static char g_cl_lastw_k = '-';
+enum { CL_TW = 64 }; typedef struct { const void *t; uint64_t eid; } cl_tw_ent; static cl_tw_ent g_cl_tw[CL_TW]; static unsigned g_cl_twn;
+static uint64_t cl_tw_get(const void *t) { for (unsigned i = 0; i < CL_TW; i++) if (g_cl_tw[i].t == t) return g_cl_tw[i].eid; return 0; }
+static void cl_tw_set(const void *t, uint64_t eid) { for (unsigned i = 0; i < CL_TW; i++) if (g_cl_tw[i].t == t) { g_cl_tw[i].eid = eid; return; } g_cl_tw[g_cl_twn++ % CL_TW] = (cl_tw_ent){t, eid}; }
 static void cl_pass(id e, char kind, uint64_t eid) {   // pass + barrier rows of an encoder that begins (ce_begin); cb = g_cbgen, fence = NVN queue serial, arg = kind | eid << 8
-    (void)e; char t[640]; int n = 0; uint64_t a = (uint64_t)(uint8_t)kind | eid << 8; MTL4RenderPassDescriptor *d = kind == 'R' ? g_cl_pd : nil;
+    (void)e; char t[640], ld[96]; int n = 0, nl = 0; ld[0] = 0; uint64_t a = (uint64_t)(uint8_t)kind | eid << 8; MTL4RenderPassDescriptor *d = kind == 'R' ? g_cl_pd : nil;
 #define CLP(...) do { if (n < (int)sizeof t) n += snprintf(t + n, sizeof t - n, __VA_ARGS__); } while (0)
     CLP("kind=%c;nq=%llu;", kind, (unsigned long long)g_cl_nq);
     if (d) {
@@ -529,6 +538,8 @@ static void cl_pass(id e, char kind, uint64_t eid) {   // pass + barrier rows of
             MTLRenderPassAttachmentDescriptor *x = i < 8 ? (MTLRenderPassAttachmentDescriptor *)d.colorAttachments[i] : i == 8 ? (MTLRenderPassAttachmentDescriptor *)d.depthAttachment : (MTLRenderPassAttachmentDescriptor *)d.stencilAttachment;
             id<MTLTexture> tx = x.texture; att[i] = (__bridge void *)tx; if (att[i] != g_cl_prev_att[i]) same = 0;
             if (!tx) continue;
+            if (x.loadAction == MTLLoadActionLoad) { uint64_t w = cl_tw_get((__bridge const void *)tx); if (w && nl < (int)sizeof ld - 24) nl += snprintf(ld + nl, sizeof ld - nl, "%s%llu", nl ? "," : "", (unsigned long long)w); }
+            if (eid && (x.storeAction != MTLStoreActionDontCare || x.resolveTexture)) cl_tw_set((__bridge const void *)tx, eid);
             if (i != 9 || tx != d.depthAttachment.texture) bytes += tx.allocatedSize;
             CLP("%s%d=f%lu,%lux%lu,L%lu,S%lu%s%s,ms%lu;", i < 8 ? "c" : i == 8 ? "d" : "s", i < 8 ? i : 0, (unsigned long)tx.pixelFormat, (unsigned long)tx.width, (unsigned long)tx.height,
                 (unsigned long)x.loadAction, (unsigned long)x.storeAction, tx.storageMode == MTLStorageModeMemoryless ? ",mless" : "", x.resolveTexture ? ",resolve" : "", (unsigned long)tx.sampleCount);
@@ -539,8 +550,10 @@ static void cl_pass(id e, char kind, uint64_t eid) {   // pass + barrier rows of
     g_cl_prev_kind = kind;
     cl_put_(CL_PASS, 0, 0, g_cbgen, g_cl_nq, a, t);
     MTL4VisibilityOptions vis = kind == 'B' ? blit_vis() : resource_vis();
-    snprintf(t, sizeof t, "%s;vis=%lu;alias=%d;why=%s", kind == 'B' ? "caller" : g_cl_bar == 1 ? "none" : g_cl_bar == 2 ? "after=queue_all;before=fragment" : "after=queue_all;before=all",
-             (unsigned long)vis, !!(vis & MTL4VisibilityOptionResourceAlias), g_cl_barwhy ? g_cl_barwhy : kind == 'B' ? "blit_open" : "default");
+    int relaxed = kind == 'R' && g_cl_bar; uint64_t prod = relaxed ? g_cl_last_r : g_cl_lastw;
+    snprintf(t, sizeof t, "%s;vis=%lu;alias=%d;why=%s;prod=%llu;prod_kind=%c;hazard=%s;ld=%s", kind == 'B' ? "caller" : g_cl_bar == 1 ? "none" : g_cl_bar == 2 ? "after=queue_all;before=fragment" : "after=queue_all;before=all",
+             (unsigned long)vis, !!(vis & MTL4VisibilityOptionResourceAlias), g_cl_barwhy ? g_cl_barwhy : kind == 'B' ? "blit_open" : "default",
+             (unsigned long long)prod, relaxed ? 'R' : g_cl_lastw_k, relaxed ? "relaxed_end" : "full", ld[0] ? ld : "-");
     cl_put_(CL_BARRIER, 0, 0, g_cbgen, (uint64_t)vis, a, t);
     g_cl_why = NULL; g_cl_pd = nil; g_cl_main = 0; g_cl_bar = 0; g_cl_barwhy = NULL;
 #undef CLP
@@ -555,38 +568,50 @@ static void cl_cond(void) {
 // and before it ends (after its fragment stage), as DM_NVN_GPUPROF does, into its own ring heap (CE_SLOTS, two slots an encoder, eid = encoder number from 1). cb_commit hangs a feedback
 // block on the command buffer that resolves its encoders' slots once it completes, on the Mach clock as rx_stamp_s does. A stamp marks when a stage passed that point, so the intervals
 // of neighbouring encoders overlap on a tile-based GPU (vertex of the next under fragment of this one): GPU idle is the gaps in their union, not 1 - their sum
-enum { CE_SLOTS = 4096, CE_ENC = CE_SLOTS / 2, CE_GEN = 1024 };
-typedef struct { uint64_t cbgen; char kind, work; char lbl[58]; uint32_t c0, c1, c2; } ce_ent;   // c0-c2: dispatches / uniform updates / copies when it began (compute and copy labels); work: draws, dispatches or copies when it ended
+// T-301 step 2: three slots an encoder (start, mid, end). A render pass also writes, before its end stamp, an after-vertex stamp (mid): all of its vertex and tiling work done, the
+// lower bound of its fragment start; with Relaxed granularity Metal may move it to the encoder boundary, Precise may split the encoder (DM_NVN_CMDLOG ...:mid=precise, measured, not
+// assumed; mid=off writes none). gpu_mid rows carry it. rkey rows carry the encoder's record hashes (dm_cl_rec_hash: every record mtl_exec executed after the previous encoder ended
+// goes to the encoder open after it, else the first one it began, else the next one to begin)
+enum { CE_SLOTS = 4095, CE_ENC = CE_SLOTS / 3, CE_GEN = 1024 };
+typedef struct { uint64_t cbgen, hs, hp; uint32_t nrec; char kind, work, host; char lbl[57]; uint32_t c0, c1, c2; } ce_ent;   // c0-c2: dispatches / uniform updates / copies when it began (compute and copy labels); work: draws, dispatches or copies when it ended; host: made by the host (H: label)
+static int g_cl_mid = 1;   // mid stamp: 0 off, 1 Relaxed, 2 Precise
+void dm_cl_rec_hash(const uint8_t *r, uint64_t *hs, uint64_t *hp);   // hle_nvn.c
+#define CL_H0 UINT64_C(1469598103934665603)
+static uint64_t g_cl_rhs = CL_H0, g_cl_rhp = CL_H0; static uint32_t g_cl_rn; static const uint8_t *g_cl_rpend; static uint64_t g_cl_rfirst; static int g_cl_op = -1;   // records not yet given to an encoder; the record executed last; the first eid begun during it; its opcode
 static id<MTL4CounterHeap> g_ce_heap; static ce_ent g_ce[CE_ENC]; static uint64_t g_ce_next = 1, g_ce_cb0 = 1, g_ce_cur; static const void *g_ce_e; static _Atomic uint64_t g_ce_low = 1;
 static _Atomic uint64_t g_ce_ser[CE_GEN], g_ce_sgen[CE_GEN];   // main command buffer g_cbgen % CE_GEN -> its commit serial and the g_cbgen + 1 it was stored for (cl_commit; a resolve whose tag differs has no serial)
 static __thread uint64_t t_ce_gen[64]; static __thread int t_ce_n;   // the main command buffers (g_cbgen + 1) of the commit being made on this thread, in order (gpu_tag_commit)
 static void ce_heap(void) {
     if (g_ce_heap) return;
-    MTL4CounterHeapDescriptor *hd = [MTL4CounterHeapDescriptor new]; hd.type = MTL4CounterHeapTypeTimestamp; hd.count = CE_SLOTS; NSError *er = nil;
+    MTL4CounterHeapDescriptor *hd = [MTL4CounterHeapDescriptor new]; hd.type = MTL4CounterHeapTypeTimestamp; hd.count = CE_SLOTS; NSError *er = nil;   // 3 * CE_ENC
     g_ce_heap = [g_dev newCounterHeapWithDescriptor:hd error:&er];
     if (!g_ce_heap) MLOG("[RED] DM_NVN_CMDLOG: no counter heap for encoder times: %s", er.description.UTF8String); else [g_ce_heap invalidateCounterRange:NSMakeRange(0, CE_SLOTS)];
 }
 static void ce_resolve(uint64_t cbgen, uint64_t e0, uint64_t e1) {   // on the feedback queue, once main command buffer cbgen (encoders [e0, e1)) has completed
     if (e1 <= e0 || !g_ce_heap) return;
     uint64_t tag = atomic_load_explicit(&g_ce_sgen[cbgen % CE_GEN], memory_order_acquire);
-    uint64_t n = e1 - e0, ser = tag == cbgen + 1 ? atomic_load_explicit(&g_ce_ser[cbgen % CE_GEN], memory_order_relaxed) : 0, lo = UINT64_MAX, hi = 0; uint64_t ts[2 * CE_ENC];
+    uint64_t n = e1 - e0, ser = tag == cbgen + 1 ? atomic_load_explicit(&g_ce_ser[cbgen % CE_GEN], memory_order_relaxed) : 0, lo = UINT64_MAX, hi = 0; uint64_t ts[3 * CE_ENC];
     int rows = ser && (g_dm_cl_on || g_cl_tail);   // rows only for a command buffer committed in the window (the map slot is reused every CE_GEN buffers: an older entry is not this one's serial)
     for (uint64_t done = 0; done < n;) {   // the ring may wrap: at most two ranges
         uint64_t k = (e0 + done) % CE_ENC, m = MIN(n - done, CE_ENC - k);
-        NSData *d = [g_ce_heap resolveCounterRange:NSMakeRange((NSUInteger)(2 * k), (NSUInteger)(2 * m))]; const MTL4TimestampHeapEntry *en = d.bytes;
-        for (uint64_t i = 0; i < 2 * m; i++) ts[2 * done + i] = en && d.length >= (i + 1) * sizeof *en ? en[i].timestamp : 0;
-        [g_ce_heap invalidateCounterRange:NSMakeRange((NSUInteger)(2 * k), (NSUInteger)(2 * m))];
+        NSData *d = [g_ce_heap resolveCounterRange:NSMakeRange((NSUInteger)(3 * k), (NSUInteger)(3 * m))]; const MTL4TimestampHeapEntry *en = d.bytes;
+        for (uint64_t i = 0; i < 3 * m; i++) ts[3 * done + i] = en && d.length >= (i + 1) * sizeof *en ? en[i].timestamp : 0;
+        [g_ce_heap invalidateCounterRange:NSMakeRange((NSUInteger)(3 * k), (NSUInteger)(3 * m))];
         done += m;
     }
     MTLTimestamp cpu = 0, gpu = 0; [g_dev sampleTimestamps:&cpu gpuTimestamp:&gpu];
     static double scale; if (!scale) { uint64_t hz = [g_dev queryTimestampFrequency]; scale = hz ? 1e9 / (double)hz : 1; }
     for (uint64_t i = 0; i < n; i++) {
-        uint64_t t2[2]; for (int j = 0; j < 2; j++) { double ago = (double)gpu - (double)ts[2 * i + j] * scale; t2[j] = ts[2 * i + j] && cpu && ago >= 0 && ago < 2e9 ? (uint64_t)((double)cpu - ago) : 0; }
+        uint64_t t3[3]; for (int j = 0; j < 3; j++) { double ago = (double)gpu - (double)ts[3 * i + j] * scale; t3[j] = ts[3 * i + j] && cpu && ago >= 0 && ago < 2e9 ? (uint64_t)((double)cpu - ago) : 0; }
+        uint64_t t2[2] = { t3[0], t3[2] }, mid = t3[1];
         const ce_ent *c = &g_ce[(e0 + i) % CE_ENC];
         if (t2[1] < t2[0]) t2[1] = 0;   // an end before the start is not this encoder's (t207ts-kk: ~550 d0 passes, which never pass the after-fragment point; why the slot holds an earlier time is open)
         if (!t2[0] || !t2[1]) { if (rows) atomic_fetch_add_explicit(c->work ? &g_ce_nots : &g_ce_nowork, 1, memory_order_relaxed); }
         else { if (t2[0] < lo) lo = t2[0]; if (t2[1] > hi) hi = t2[1]; }
-        if (rows) cl_put_(CL_GPU_ENC, 0, t2[0] ? t2[0] : 1, ser, t2[1], (uint64_t)(uint8_t)c->kind | (e0 + i) << 8, c->lbl);
+        if (rows) { uint64_t ka = (uint64_t)(uint8_t)c->kind | (e0 + i) << 8;
+            cl_put_(CL_GPU_ENC, 0, t2[0] ? t2[0] : 1, ser, t2[1], ka, c->lbl);
+            if (c->kind == 'R' && g_cl_mid) cl_put_(CL_GPU_MID, 0, mid ? mid : 1, ser, mid ? 1 : 0, ka, NULL);   // T-301: t = after-vertex ns (1: no stamp), fence = written
+            char rk[24]; snprintf(rk, sizeof rk, "n%u%s", c->nrec, c->host ? ";host" : ""); cl_put_(CL_RKEY, 0, t2[0] ? t2[0] : 1, c->hs, c->hp, ka, rk); }   // cb = hash_struct, fence = hash_shape
     }
     if (rows) { char g[32]; snprintf(g, sizeof g, "g%llu", (unsigned long long)cbgen); cl_put_(CL_CB_DONE, 0, hi ? hi : 1, ser, lo == UINT64_MAX ? 0 : lo, n, g); }
     for (uint64_t v = atomic_load(&g_ce_low); v < e1 && !atomic_compare_exchange_weak(&g_ce_low, &v, e1);) {}
@@ -611,6 +636,10 @@ static void *cl_dump(void *unused) {
                "# enc_begin arg = kind | eid << 8 (eid 0: no GPU stamps); commit fence = first main command buffer's g_cbgen + 1 (0: not all main), its buffers are consecutive\n"
                "# gpu_enc: t = GPU start ns (after the vertex stage for a render pass; 1: no stamp), cb = commit serial, enc = label, fence = GPU end ns (after the fragment stage; 0: no stamp), arg = kind | eid << 8\n"
                "# cb_done: t = GPU end ns (latest encoder end), cb = commit serial, enc = g<g_cbgen>, fence = GPU start ns (earliest encoder start), arg = encoders; submit / flush: the game's nvnQueueSubmitCommands (arg = handles) / nvnQueueFlush\n");
+    fprintf(f, "# T-301 step 2: gpu_mid: t = after-vertex ns of a render pass (written before its end stamp; 1: no stamp), cb = commit serial, fence = 1 written, arg = kind | eid << 8; mid=%s\n"
+               "# rkey: t = the encoder's GPU start (1: none), cb = hash_struct, fence = hash_shape, arg = kind | eid << 8, enc = n<records>[;host]; barrier enc adds prod=<eid> (the last encoder with work,\n"
+               "#   or the last render pass after a relaxed end) prod_kind hazard=full|relaxed_end ld=<eids that stored attachments this pass loads>; labels H:<why> = host-made encoders; enc_begin kind M H:mfx<n> = a MetalFX encode\n",
+            g_cl_mid == 2 ? "precise" : g_cl_mid ? "relaxed" : "off");
     fprintf(f, "# enc_ts_lost %llu (ring full) enc_ts_missing %llu (a stamp not written on an encoder with work) enc_ts_nowork %llu (a stamp not written, no draw, dispatch or copy)\n",
             (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork));
     fprintf(f, "t_ns\ttid\tthread\tframe\top\tq\tcb\tenc\tfence\targ\n");
@@ -631,14 +660,16 @@ static void cl_frame(uint64_t f) {   // the frame boundary (mtl_set_frame)
         if (sscanf(e, "%llu:%llu%n", &a, &b, &used) < 2 || !b) { MLOG("[RED] DM_NVN_CMDLOG=%s: expected <start frame>:<frames>[:<file>]; off", e); return; }
         g_cl_f0 = a; g_cl_nf = b; g_cl_rows = b > 4096 ? 1u << 22 : (uint32_t)b * 1024 < CL_PREROWS ? CL_PREROWS : (uint32_t)b * 1024;
         const char *ctl = getenv("DM_CTL");
+        if (!strncmp(e + used, ":mid=", 5)) {   // T-301: the render passes' mid stamp, Relaxed (default), Precise or off
+            const char *m = e + used + 5; g_cl_mid = !strncmp(m, "precise", 7) ? 2 : !strncmp(m, "off", 3) ? 0 : 1; used += 5 + (int)strcspn(m, ":"); }
         if (e[used] == ':' && e[used + 1]) snprintf(g_cl_path, sizeof g_cl_path, "%s", e + used + 1);
         else if (ctl && *ctl) { char d[1024]; snprintf(d, sizeof d, "%s", ctl); snprintf(g_cl_path, sizeof g_cl_path, "%s/cmdlog.tsv", dirname(d)); }
         else snprintf(g_cl_path, sizeof g_cl_path, "/tmp/dmhost-%d-cmdlog.tsv", getpid());
-        g_cl_state = 1; MLOG("DM_NVN_CMDLOG: command-buffer operations from frame %llu for %llu frames to %s", a, b, g_cl_path);
+        g_cl_state = 1; MLOG("DM_NVN_CMDLOG: command-buffer operations from frame %llu for %llu frames to %s (render pass mid stamp %s)", a, b, g_cl_path, g_cl_mid == 2 ? "Precise" : g_cl_mid ? "Relaxed" : "off");
     }
     if (g_cl_state != 1) return;
     if (!g_dm_cl_on && f + 1 >= g_cl_f0 && !g_cl_slot[0].r) for (int i = 0; i < CL_PRE; i++) cl_alloc(&g_cl_slot[i]);
-    if (!g_dm_cl_on && f >= g_cl_f0) { ce_heap(); g_cl_fon = f; g_cl_tail = 1; g_dm_cl_on = 1; cl_cond(); return; }
+    if (!g_dm_cl_on && f >= g_cl_f0) { ce_heap(); g_cl_fon = f; g_cl_tail = 1; g_cl_rpend = NULL; g_cl_rfirst = 0; g_cl_rhs = g_cl_rhp = CL_H0; g_cl_rn = 0; g_dm_cl_on = 1; cl_cond(); return; }
     if (g_dm_cl_on && f >= g_cl_fon + g_cl_nf) {
         g_dm_cl_on = 0; g_cl_state = 0;
         pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
@@ -7632,7 +7663,7 @@ static void fam_clear_whole(id<MTLTexture> t0) {
             rp.stencilAttachment.texture = base; rp.stencilAttachment.loadAction = MTLLoadActionClear;
             rp.stencilAttachment.storeAction = MTLStoreActionStore; rp.stencilAttachment.clearStencil = 0;
         }
-        enc_r_end(enc_r_begin(rp));
+        CLW(g_cl_why ? g_cl_why : "fam_clear"); enc_r_end(enc_r_begin(rp));
     } else {
         size_t bpp = mtl_pf_bytes(base.pixelFormat);
         size_t row = (size_t)base.width * bpp;
@@ -8482,17 +8513,26 @@ static int enc_label_on(void) { static int v = -1; if (v < 0) { const char *e = 
 // DM_NVN_CMDLOG: an encoder of the main command buffer begins (its enc_begin row and start stamp) and ends (enc_end row, end stamp, its label). Compute and copy encoders are labelled
 // C:p<passes this frame>:<the last render pass's shader key and size>:d<dispatches>u<uniform updates>c<copies> / B:...:c<copies>; another encoder ended on this thread takes its
 // cl_lbl_set literal. Runs on the thread that records the main command buffer; with the encode thread the stamps are recorded with the encoder's commands (RO_R_TS / RO_C_TS)
-static char g_ce_last[32]; static uint64_t g_ce_fpass, g_ce_ff = ~0ull;
+static char g_ce_last[32], g_ce_hk[24]; static uint64_t g_ce_fpass, g_ce_ff = ~0ull;
+// H: labels (T-301 step 2): a render pass the host opened itself (enc_r_begin, not a game pass of rp_begin_ex) is labelled H:<why> (its caller's CLW, else op<record> or host);
+// a compute or copy encoder is H:op<record>:C:... / H:host:B:... unless the record that opened it is a game dispatch, copy or clear
+static int cl_game_cb(char kind, int op) {
+    if (kind == 'C') return op == OP_DISPATCH;
+    return op == OP_COPY_B2B || op == OP_COPY_B2T || op == OP_COPY_T2B || op == OP_COPY_T2T || op == OP_CLEAR_BUF || op == OP_CLEAR_TEX;
+}
 static void ce_begin(id e, char kind) {
     uint64_t eid = 0;
+    int host = kind == 'R' ? !g_cl_main : !cl_game_cb(kind, g_cl_op);
+    if (host) { if (kind == 'R' && g_cl_why) snprintf(g_ce_hk, sizeof g_ce_hk, "%s", g_cl_why); else if (g_cl_op >= 0) snprintf(g_ce_hk, sizeof g_ce_hk, "op%d", g_cl_op); else snprintf(g_ce_hk, sizeof g_ce_hk, "host"); }
     if (g_ce_heap && g_ce_next == g_ce_cb0 && CE_ENC - g_ce_next % CE_ENC < 128) g_ce_cb0 = g_ce_next += CE_ENC - g_ce_next % CE_ENC;   // a command buffer's first encoder near the ring end:
     // start it on the next lap, so its encoders are one contiguous slot range (T-207: encoders past the wrap of a straddling buffer read both stamps 0)
     if (g_ce_heap) { if (g_ce_next - atomic_load_explicit(&g_ce_low, memory_order_relaxed) < CE_ENC - 128) eid = g_ce_next++; else atomic_fetch_add_explicit(&g_ce_lost, 1, memory_order_relaxed); }
     cl_put_(CL_ENC_B, 0, 0, g_cbgen, 0, (uint64_t)(uint8_t)kind | eid << 8, NULL);
     cl_pass(e, kind, eid); cl_mark(e, (uint64_t)(uint8_t)kind | eid << 8, 0, NULL);   // T-301
     if (!eid) return;
-    ce_ent *c = &g_ce[eid % CE_ENC]; c->cbgen = g_cbgen; c->kind = kind; c->work = 0; c->lbl[0] = 0; c->c0 = g_gp_disp; c->c1 = g_gp_ubd; c->c2 = g_gp_copies; g_ce_cur = eid; g_ce_e = (__bridge const void *)e;
-    NSUInteger slot = (NSUInteger)(2 * (eid % CE_ENC));
+    ce_ent *c = &g_ce[eid % CE_ENC]; c->cbgen = g_cbgen; c->kind = kind; c->work = 0; c->host = (char)host; c->lbl[0] = 0; c->c0 = g_gp_disp; c->c1 = g_gp_ubd; c->c2 = g_gp_copies; g_ce_cur = eid; g_ce_e = (__bridge const void *)e;
+    c->hs = g_cl_rhs; c->hp = g_cl_rhp; c->nrec = g_cl_rn; g_cl_rhs = g_cl_rhp = CL_H0; g_cl_rn = 0; if (!g_cl_rfirst) g_cl_rfirst = eid;   // rkey: the records waiting for an encoder are this one's
+    NSUInteger slot = (NSUInteger)(3 * (eid % CE_ENC));
     if (kind == 'R') [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageVertex intoHeap:g_ce_heap atIndex:slot];
     else [(id<MTL4ComputeCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:g_ce_heap atIndex:slot];
 }
@@ -8505,13 +8545,25 @@ static void ce_end(id e) {
         else if (c->kind == 'C') { snprintf(buf, sizeof buf, "C:p%02llu:%s:d%uu%uc%u", (unsigned long long)(g_stat_pass - g_ce_fpass), g_ce_last[0] ? g_ce_last : "-", g_gp_disp - c->c0, g_gp_ubd - c->c1, g_gp_copies - c->c2); lbl = buf; }
         else { snprintf(buf, sizeof buf, "B:p%02llu:%s:c%u", (unsigned long long)(g_stat_pass - g_ce_fpass), g_ce_last[0] ? g_ce_last : "-", g_gp_copies - c->c2); lbl = buf; }
         snprintf(c->lbl, sizeof c->lbl, "%s", lbl ? lbl : "");
+        if (c->host) { char hb[sizeof c->lbl]; snprintf(hb, sizeof hb, "H:%s%s%s", g_ce_hk, c->lbl[0] ? ":" : "", c->lbl); memcpy(c->lbl, hb, sizeof hb); }
         c->work = c->kind == 'R' ? g_el_draws > 0 : c->kind == 'C' ? g_gp_disp != c->c0 || g_gp_copies != c->c2 : g_gp_copies != c->c2;
-        if (g_dm_cl_on) cl_mark(e, (uint64_t)(uint8_t)c->kind | g_ce_cur << 8, 1, c->kind == 'R' && lbl ? lbl : c->lbl);   // T-301 cpu_enc end (keeps the encoder's label)
-        NSUInteger slot = (NSUInteger)(2 * (g_ce_cur % CE_ENC) + 1);
+        if (c->work) { g_cl_lastw = g_ce_cur; g_cl_lastw_k = c->kind; }
+        if (c->kind == 'R') g_cl_last_r = g_ce_cur;
+        if (g_dm_cl_on) cl_mark(e, (uint64_t)(uint8_t)c->kind | g_ce_cur << 8, 1, c->kind == 'R' && lbl && !c->host ? lbl : c->lbl);   // T-301 cpu_enc end (keeps the encoder's label)
+        NSUInteger slot = (NSUInteger)(3 * (g_ce_cur % CE_ENC) + 2);
+        if (c->kind == 'R' && g_cl_mid) [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:g_cl_mid == 2 ? MTL4TimestampGranularityPrecise : MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageVertex intoHeap:g_ce_heap atIndex:slot - 1];   // mid
         if (c->kind == 'R') [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageFragment intoHeap:g_ce_heap atIndex:slot];
         else [(id<MTL4ComputeCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:g_ce_heap atIndex:slot];
     }
     if (g_dm_cl_on) cl_put_(CL_ENC_E, 0, 0, g_cbgen, 0, 0, lbl);
+}
+// rkey: mtl_exec, at each record while the window is open: the record executed before it goes to the first encoder it began, else the open one, else waits for the next one
+static void cl_rec(const uint8_t *p, int op) {
+    const uint8_t *r = g_cl_rpend; g_cl_rpend = NULL;
+    if (r) { uint64_t eid = g_cl_rfirst ? g_cl_rfirst : g_ce_e ? g_ce_cur : 0;
+        if (eid) { ce_ent *c = &g_ce[eid % CE_ENC]; dm_cl_rec_hash(r, &c->hs, &c->hp); c->nrec++; } else { dm_cl_rec_hash(r, &g_cl_rhs, &g_cl_rhp); g_cl_rn++; } }
+    g_cl_rfirst = 0;
+    if (op == OP_END) g_cl_op = -1; else { g_cl_op = op; g_cl_rpend = p; }
 }
 static int g_nbcrt; static void bcrt_flush(void);   // shadows of block-compressed render targets used by the open pass (see bcrt_attach)
 // What the GPU writes into a texture whose storage the CPU can read reaches that storage, as on the hardware, where a render pass, a texture clear or a copy into a texture writes the
@@ -9075,7 +9127,7 @@ static void *rp_begin_ex_(int clear_only) {
             PD("C %llu %s%lu cleared in a pass of its own (%lux%lu, %lu layers; the pass covers %lux%lu)", g_stat_pass + 1, ds ? "d" : "c", (unsigned long)i, (unsigned long)mip_extent(a.texture.width, a.level),
                (unsigned long)mip_extent(a.texture.height, a.level), (unsigned long)nl, (unsigned long)pw, (unsigned long)ph);
             if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
-            enc_r_end(enc_r_begin(cp));
+            CLW(g_cl_why ? g_cl_why : "clear_own"); enc_r_end(enc_r_begin(cp));
             fam_mark_valid(a.texture);
             if (ds) fb_pool_note_depth_write(a.texture);
         }
@@ -24290,7 +24342,7 @@ static int copy_t2t_draw(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsign
         a.texture = d; a.level = dl; a.slice = ds + dr->zoffset + z; a.loadAction = whole ? MTLLoadActionDontCare : MTLLoadActionLoad; a.storeAction = MTLStoreActionStore;
         id<MTLTexture> stv = scopy ? (z ? [root newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8 textureType:MTLTextureType2D levels:NSMakeRange(rl, 1) slices:NSMakeRange(rs + sr->zoffset + z, 1)] : stv0) : nil;
         if (stencil) { MTLRenderPassStencilAttachmentDescriptor *st = rp.stencilAttachment; st.texture = d; st.level = dl; st.slice = a.slice; st.loadAction = scopy ? (whole ? MTLLoadActionDontCare : MTLLoadActionLoad) : MTLLoadActionClear; st.clearStencil = 0; st.storeAction = MTLStoreActionStore; }
-        id<MTL4RenderCommandEncoder> en = enc_r_begin(rp);
+        CLW(g_cl_why ? g_cl_why : "copy_draw"); id<MTL4RenderCommandEncoder> en = enc_r_begin(rp);
         if (depth) [en setDepthStencilState:scopy ? dss_s : dss];
         [en setArgumentTable:at atStages:MTLRenderStageFragment];
         [at setTexture:sv.gpuResourceID atIndex:0]; if (stv) [at setTexture:stv.gpuResourceID atIndex:1]; [at setSamplerState:samp[!!linear && !depth].gpuResourceID atIndex:0]; at_addr(at, pb.gpuAddress + po, 0, "texture copy draw table slot", 0);
@@ -24370,7 +24422,7 @@ static void draw_tex(const p_draw_tex *c) {
         MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new]; MTLRenderPassColorAttachmentDescriptor *a = rp.colorAttachments[0];
         a.texture = d; a.level = lv; a.slice = sl; a.loadAction = fam_is_valid(d) ? MTLLoadActionLoad : MTLLoadActionClear; a.clearColor = MTLClearColorMake(0, 0, 0, 0); a.storeAction = MTLStoreActionStore;
         if (g_blit) { enc_b_end(g_blit); g_blit = nil; }   // (a fill or the previous target's copies, above)
-        id<MTL4RenderCommandEncoder> en = enc_r_begin(rp);
+        CLW(g_cl_why ? g_cl_why : "draw_tex"); id<MTL4RenderCommandEncoder> en = enc_r_begin(rp);
         [en setArgumentTable:at atStages:MTLRenderStageFragment];
         [at setTexture:t.gpuResourceID atIndex:0]; [at setSamplerState:ss.gpuResourceID atIndex:0]; at_addr(at, pb.gpuAddress + po, 0, "draw texture table slot", 0);
         [en setViewport:(MTLViewport){0, 0, tw, th, 0, 1}];
@@ -25296,7 +25348,7 @@ static id<MTLTexture> copy_t2t_enc(const p_copy_t2t *c) {
         a.texture = s; a.level = sl; a.slice = sz0; a.resolveTexture = rdst; a.resolveLevel = rdl; a.resolveSlice = rdz;
         a.loadAction = MTLLoadActionLoad; a.storeAction = MTLStoreActionStoreAndMultisampleResolve;
         if (depth) rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
-        enc_r_end(enc_r_begin(rp));
+        CLW(g_cl_why ? g_cl_why : "copy_t2t"); enc_r_end(enc_r_begin(rp));
         if (rdst != d) {
             enc_b_copy_texture(blit(), rdst, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(MIN(sw, dw), MIN(sh, dh), 1), d, dz0, dl, MTLOriginMake(0, 0, 0));
             static int once; if (!once++) MLOG("multisample downsample with different sizes: %lux%lu %lu samples format %lu → %lux%lu (copied %lux%lu corner)",
@@ -25822,7 +25874,7 @@ static void dlss_eval(const p_dlss *c) {
         sc.preExposure = a.pre_exposure;
         sc.depthReversed = (a.flags & DLSS_F_DEPTH_INVERTED) != 0;
         sc.reset = reset;
-        [sc encodeToCommandBuffer:cb];
+        CL_MFX(0, "H:mfx1"); [sc encodeToCommandBuffer:cb]; CL_MFX(1, "H:mfx1");   // T-301: MetalFX encodes its own encoders (no stamps): enc_begin/enc_end rows kind M name the gap
         if (keep_alpha) {
             MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
             rp.colorAttachments[0].texture = out; rp.colorAttachments[0].loadAction = MTLLoadActionLoad; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -25950,7 +26002,7 @@ static void clear_tex(const p_clear_tex *c) {
                            rp.stencilAttachment.storeAction = MTLStoreActionStore; rp.stencilAttachment.clearStencil = c->c.u[1]; } }
         else if (stencil) rp.stencilAttachment.clearStencil = c->c.u[0];
         else rp.colorAttachments[0].clearColor = c->is_uint ? MTLClearColorMake(c->c.u[0], c->c.u[1], c->c.u[2], c->c.u[3]) : MTLClearColorMake(c->c.f[0], c->c.f[1], c->c.f[2], c->c.f[3]);
-        enc_r_end(enc_r_begin(rp));
+        CLW(g_cl_why ? g_cl_why : "clear_tex"); enc_r_end(enc_r_begin(rp));
     }
     fam_mark_valid(whole);
     if (depth || stencil) return;
@@ -26016,7 +26068,7 @@ static const uint8_t *clear_tex_batch(const uint8_t *p) {
         a.texture = textures[i]; a.loadAction = MTLLoadActionClear; a.storeAction = MTLStoreActionStore;
         a.clearColor = c->is_uint ? MTLClearColorMake(c->c.u[0], c->c.u[1], c->c.u[2], c->c.u[3]) : MTLClearColorMake(c->c.f[0], c->c.f[1], c->c.f[2], c->c.f[3]);
     }
-    enc_r_end(enc_r_begin(rp));
+    CLW(g_cl_why ? g_cl_why : "clear_batch"); enc_r_end(enc_r_begin(rp));
     for (int i = 0; i < n; i++) {
         const p_clear_tex *c = clears[i];
         id<MTLTexture> mt = textures[i];
@@ -26227,7 +26279,7 @@ static void clear_tex_tri(id<MTLTexture> t, unsigned lv, unsigned l0, const p_cl
         if (t.textureType == MTLTextureType3D) rp.colorAttachments[0].depthPlane = c->r.zoffset + z;
         else rp.colorAttachments[0].slice = l0 + c->r.zoffset + z;
         rp.colorAttachments[0].loadAction = MTLLoadActionLoad; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTL4RenderCommandEncoder> en = enc_r_begin(rp);
+        CLW(g_cl_why ? g_cl_why : "clear_tri"); id<MTL4RenderCommandEncoder> en = enc_r_begin(rp);
         clr_tri(en, ps, ds, (MTLScissorRect){x0,y0,x1-x0,y1-y0}, v, 0, 0, w, h); enc_r_end(en);
     }
 }
@@ -26496,6 +26548,7 @@ void mtl_exec(const uint8_t *p) {
     for (;;) {
         op_hdr h; memcpy(&h, p, sizeof h);
         g_exec_cur = p;
+        if (__builtin_expect(g_dm_cl_on, 0)) cl_rec(p, h.op);   // DM_NVN_CMDLOG rkey (T-301)
         if (__builtin_expect(trace, 0)) PD("o cmd=%p pass=%llu op=%u size=%u", p, g_stat_pass, (unsigned)h.op, (unsigned)h.size);
         // Diagnostic DM_NVN_ALLOCPROF=1: growth of the GPU allocated size is charged to the previous operation's type (rough: allocations on other threads are counted too); the memory report line appends the top 4
         if (__builtin_expect(ap, 0)) {
@@ -27567,7 +27620,7 @@ static id<MTLTexture> fx_encode(fx_state *fx, id<MTL4CommandBuffer> cb, id<MTLTe
     // The scaler after the queue's earlier work (the frame's rendering, the last present's scaler): behind the copy of the crop, or reading in place behind one word (mfx_order)
     mfx_order(cb, raw, MTLOriginMake(r[0], r[1], 0), MTLSizeMake(cw, ch, 1), in_place ? nil : in);
     sc.colorTexture = in; sc.inputContentWidth = cw; sc.inputContentHeight = ch; sc.outputTexture = out;
-    [sc encodeToCommandBuffer:cb];
+    CL_MFX(0, "H:mfx2"); [sc encodeToCommandBuffer:cb]; CL_MFX(1, "H:mfx2");   // T-301: MetalFX encodes its own encoders (no stamps): enc_begin/enc_end rows kind M name the gap
     if (in_place && !fx->in_place_n++ && remake_wait) MLOG("present upscaling: MetalFX reads the presented texture itself (%lux%lu), no copy (DM_FX_INPLACE=0 copies it)", (unsigned long)cw, (unsigned long)ch);
     if (direct && !fx->direct_n++ && remake_wait) MLOG("present upscaling: MetalFX writes the drawable itself (%lux%lu), no present pass after it (DM_FX_DIRECT=0 keeps the pass)", (unsigned long)ow, (unsigned long)oh);
     *wrote = direct;
@@ -27847,7 +27900,7 @@ static int up_mfx_encode(NvShader *cs) {
     NSUInteger cw = (NSUInteger)ir.width, ch = (NSUInteger)ir.height;
     rec_cb_block(g_cb, ^(id<MTL4CommandBuffer> cb) {   // the real command buffer, on the encoding thread when it runs (iOS's default)
         sc.colorTexture = color; sc.outputTexture = result; sc.inputContentWidth = cw; sc.inputContentHeight = ch;
-        [sc encodeToCommandBuffer:cb];
+        CL_MFX(0, "H:mfx3"); [sc encodeToCommandBuffer:cb]; CL_MFX(1, "H:mfx3");   // T-301: MetalFX encodes its own encoders (no stamps): enc_begin/enc_end rows kind M name the gap
     });
     if (!sout && !copy_t2t_draw(drawn, out, 0, 0, 0, 0, &at0o, &orr, 0, 0)) {
         args_dirty_all(); g_up_mfx_kept++; return 0;   // only the scratch image was scaled; the game's shader can still produce the output
