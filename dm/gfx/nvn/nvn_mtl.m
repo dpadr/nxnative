@@ -458,24 +458,33 @@ enum { CL_ENC_B, CL_ENC_E, CL_COMMIT, CL_DONE, CL_WAIT_EV, CL_SIGNAL_EV, CL_FWAI
 static const char *const cl_op_name[CL_NOPS] = { "enc_begin", "enc_end", "commit", "done", "wait_ev", "signal_ev", "fence_wait_b", "fence_wait_e", "syncwait_b", "syncwait_e", "present", "res_commit", "gpu_enc", "cb_done", "submit", "flush",
     "pass", "barrier", "nq_sig", "nq_wait", "gate_sig", "gate_wake", "gate_exec", "cpu_enc", "cond", "gpu_mid", "rkey", "disp", "prog", "tread", "nq_prod", "store" };
 typedef struct { uint64_t t, cb, fence, arg; uint32_t frame, lbl; uint8_t op, q; uint16_t pad; } cl_row;   // 48 bytes
-enum { CL_PREROWS = 65536, CL_SLOTS = 16, CL_PRE = 8, CL_ARENA = 1 << 18, CL_HASH = 4096 };
-static uint32_t g_cl_rows;   // rows per thread: 4096 a frame of the window (Kokiri's replay thread writes about 365, Donkey Kong Bananza's about 1,420: 1024 filled it by the window's
-                              // 217th frame), at most 1 << 22; malloc'd, so only the rows a thread writes take memory; only the first CL_PREROWS touched ahead
-typedef struct { cl_row *r; char *arena; uint32_t n, drop, an; uint64_t tid; char name[64]; uint32_t hash[CL_HASH]; } cl_slot;
+// Rows per thread grow in chunks of CL_CHROWS (3 MB), the next allocated when a thread's row count reaches it, so a window never drops rows (fixed sizes did: 1024 rows a frame
+// filled the replay thread by frame 129 of 300 at Castle Town, 217 at Donkey Kong Bananza; that thread writes about 2,400 rows a frame at Castle Town and Kokiri, more with
+// every texture an encoder reads, T-301 step 2c). Labels likewise: arena chunks of CL_ARCH (Kokiri's replay thread filled one 256 KB arena by frame 137, and its labels went blank),
+// a CL_HASH-entry table; a label past CL_PROBE probes is stored again rather than lost. Only the first chunk of each is touched ahead of the window
+enum { CL_CHROWS = 1 << 16, CL_CHUNKS = 512, CL_SLOTS = 16, CL_PRE = 8, CL_ARCH = 1 << 20, CL_ARCHN = 64, CL_HASH = 1 << 15, CL_PROBE = 64 };
+typedef struct { cl_row *ch[CL_CHUNKS]; char *ar[CL_ARCHN]; uint32_t n, drop, an, nar, lbl_lost; uint64_t tid; char name[64]; uint32_t hash[CL_HASH]; } cl_slot;
 static cl_slot g_cl_slot[CL_SLOTS]; static _Atomic int g_cl_nslot; static _Atomic uint64_t g_cl_lost, g_cl_cbser, g_ce_lost, g_ce_nots, g_ce_nowork;   // ce: encoders left unstamped (ring full) / with work but a stamp read 0 / no work and a stamp read 0 (an empty pass never passes its stamp points)
 int g_dm_cl_on; static volatile int g_cl_tail; static int g_cl_state = -1; static uint64_t g_cl_f0, g_cl_nf, g_cl_fon; static char g_cl_path[1024];
 static __thread cl_slot *t_cl; static __thread int t_cl_none;
 static _Atomic uint64_t g_cur_frame;
 static int cl_alloc(cl_slot *s) {   // touched now, so the window's first rows do not fault pages in
-    if (!s->r) { s->r = malloc(sizeof(cl_row) * g_cl_rows); s->arena = malloc(CL_ARENA); if (!s->r || !s->arena) return 0; memset(s->r, 0, sizeof(cl_row) * (g_cl_rows < CL_PREROWS ? g_cl_rows : CL_PREROWS)); memset(s->arena, 0, CL_ARENA); }
+    if (!s->ch[0]) { s->ch[0] = malloc(sizeof(cl_row) * CL_CHROWS); s->ar[0] = malloc(CL_ARCH); if (!s->ch[0] || !s->ar[0]) return 0; memset(s->ch[0], 0, sizeof(cl_row) * CL_CHROWS); memset(s->ar[0], 0, CL_ARCH); }
     return 1;
 }
-static uint32_t cl_intern(cl_slot *s, const char *str) {   // a label's offset + 1 in this thread's arena (render pass labels repeat every frame)
+static inline const char *cl_lbl(const cl_slot *s, uint32_t l) { l--; return s->ar[l >> 20] + (l & (CL_ARCH - 1)); }   // a label's chunk << 20 | offset, + 1
+static inline cl_row *cl_row_at(cl_slot *s, uint32_t j) { return &s->ch[j >> 16][j & (CL_CHROWS - 1)]; }
+static uint32_t cl_intern(cl_slot *s, const char *str) {   // a label's place + 1 in this thread's arena (render pass labels repeat every frame)
     uint32_t h = 2166136261u; size_t len = 0; for (const char *p = str; *p; p++, len++) h = (h ^ (uint8_t)*p) * 16777619u;
-    for (uint32_t i = 0; i < CL_HASH; i++) { uint32_t *e = &s->hash[(h + i) & (CL_HASH - 1)];
-        if (!*e) { if (s->an + len + 1 > CL_ARENA) return 0; memcpy(s->arena + s->an, str, len + 1); *e = s->an + 1; s->an += (uint32_t)len + 1; return *e; }
-        if (!strcmp(s->arena + *e - 1, str)) return *e; }
-    return 0;
+    uint32_t *e = NULL;
+    for (uint32_t i = 0; i < CL_PROBE; i++) { uint32_t *x = &s->hash[(h + i) & (CL_HASH - 1)]; if (!*x) { e = x; break; } if (!strcmp(cl_lbl(s, *x), str)) return *x; }
+    if (len + 1 > CL_ARCH) { s->lbl_lost++; return 0; }
+    if (s->an + len + 1 > CL_ARCH) {   // the next arena chunk
+        if (s->nar + 1 >= CL_ARCHN || !(s->ar[s->nar + 1] = malloc(CL_ARCH))) { s->lbl_lost++; return 0; }
+        s->nar++; s->an = 0; }
+    memcpy(s->ar[s->nar] + s->an, str, len + 1); uint32_t v = (s->nar << 20 | s->an) + 1; s->an += (uint32_t)len + 1;
+    if (e) *e = v;
+    return v;
 }
 static void cl_put_(int op, int q, uint64_t t, uint64_t cb, uint64_t fence, uint64_t arg, const char *lbl) {
     cl_slot *s = t_cl;
@@ -485,8 +494,9 @@ static void cl_put_(int op, int q, uint64_t t, uint64_t cb, uint64_t fence, uint
         if (i >= CL_SLOTS || !cl_alloc(&g_cl_slot[i])) { t_cl_none = 1; atomic_fetch_add_explicit(&g_cl_lost, 1, memory_order_relaxed); return; }
         s = &g_cl_slot[i]; pthread_threadid_np(NULL, &s->tid); commit_thread_name(s->name, sizeof s->name); t_cl = s;
     }
-    if (s->n >= g_cl_rows) { s->drop++; return; }
-    cl_row *r = &s->r[s->n];
+    uint32_t n = s->n, c = n >> 16;
+    if (__builtin_expect(!(n & (CL_CHROWS - 1)), 0) && (c >= CL_CHUNKS || (!s->ch[c] && !(s->ch[c] = malloc(sizeof(cl_row) * CL_CHROWS))))) { s->drop++; return; }   // the next chunk
+    cl_row *r = &s->ch[c][n & (CL_CHROWS - 1)];
     r->t = t ? t : commit_now(); r->cb = cb; r->fence = fence; r->arg = arg; r->frame = (uint32_t)atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
     r->lbl = lbl && *lbl ? cl_intern(s, lbl) : 0; r->op = (uint8_t)op; r->q = (uint8_t)q;
     atomic_store_explicit((_Atomic uint32_t *)&s->n, s->n + 1, memory_order_release);
@@ -621,14 +631,14 @@ static int cl_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t 
 static void *cl_dump(void *unused) {
     (void)unused; usleep(150000); g_cl_tail = 0; usleep(5000);   // the window's last command buffers complete; then no row is written any more
     int ns = atomic_load(&g_cl_nslot); if (ns > CL_SLOTS) ns = CL_SLOTS;
-    uint64_t total = 0, drop = 0; for (int i = 0; i < ns; i++) { total += atomic_load_explicit((_Atomic uint32_t *)&g_cl_slot[i].n, memory_order_acquire); drop += g_cl_slot[i].drop; }
+    uint64_t total = 0, drop = 0, lbl_lost = 0; for (int i = 0; i < ns; i++) { total += atomic_load_explicit((_Atomic uint32_t *)&g_cl_slot[i].n, memory_order_acquire); drop += g_cl_slot[i].drop; lbl_lost += g_cl_slot[i].lbl_lost; }
     uint64_t (*ix)[2] = malloc(sizeof *ix * (total ? total : 1)); uint64_t k = 0;
-    for (int i = 0; i < ns && ix; i++) for (uint32_t j = 0; j < g_cl_slot[i].n && k < total; j++) { ix[k][0] = g_cl_slot[i].r[j].t; ix[k][1] = (uint64_t)i << 32 | j; k++; }
+    for (int i = 0; i < ns && ix; i++) for (uint32_t j = 0; j < g_cl_slot[i].n && k < total; j++) { ix[k][0] = cl_row_at(&g_cl_slot[i], j)->t; ix[k][1] = (uint64_t)i << 32 | j; k++; }
     if (ix) qsort(ix, k, sizeof *ix, cl_cmp);
     FILE *f = fopen(g_cl_path, "w");
     if (!f || !ix) { MLOG("[RED] DM_NVN_CMDLOG: could not write %s", g_cl_path); if (f) fclose(f); free(ix); return NULL; }
-    fprintf(f, "# DM_NVN_CMDLOG frames %llu-%llu: %llu rows, %d threads\n# dropped %llu (full threads) + %llu (threads past %d)\n", (unsigned long long)g_cl_fon, (unsigned long long)(g_cl_fon + g_cl_nf - 1),
-            (unsigned long long)k, ns, (unsigned long long)drop, (unsigned long long)atomic_load(&g_cl_lost), CL_SLOTS);
+    fprintf(f, "# DM_NVN_CMDLOG frames %llu-%llu: %llu rows, %d threads\n# dropped %llu (full threads) + %llu (threads past %d); labels lost %llu\n", (unsigned long long)g_cl_fon, (unsigned long long)(g_cl_fon + g_cl_nf - 1),
+            (unsigned long long)k, ns, (unsigned long long)drop, (unsigned long long)atomic_load(&g_cl_lost), CL_SLOTS, (unsigned long long)lbl_lost);
     fprintf(f, "# enc_begin/enc_end: cb = the main command buffer being recorded (g_cbgen; with the encode thread these are record times on the submit thread), enc_begin arg = R/C/B, enc_end enc = render pass label\n"
                "# commit: cb = first host serial (label f<frame>.c<serial>), arg = buffers; done: cb = that serial, arg = GPU start ns, fence = GPU end ns (q 1, cb 0: an old-queue buffer)\n"
                "# signal_ev/wait_ev: fence = event value, arg = 1 main fence (record time), 2 dedicated MetalFX queue, 3 present ring, 4 present event, 5 snapshot, 6 external event\n"
@@ -648,14 +658,14 @@ static void *cl_dump(void *unused) {
     fprintf(f, "# enc_ts_lost %llu (ring full) enc_ts_missing %llu (a stamp not written on an encoder with work) enc_ts_nowork %llu (a stamp not written, no draw, dispatch or copy)\n",
             (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork));
     fprintf(f, "t_ns\ttid\tthread\tframe\top\tq\tcb\tenc\tfence\targ\n");
-    for (uint64_t i = 0; i < k; i++) { cl_slot *s = &g_cl_slot[ix[i][1] >> 32]; cl_row *r = &s->r[(uint32_t)ix[i][1]];
+    for (uint64_t i = 0; i < k; i++) { cl_slot *s = &g_cl_slot[ix[i][1] >> 32]; cl_row *r = cl_row_at(s, (uint32_t)ix[i][1]);
         fprintf(f, "%llu\t%llu\t%s\t%u\t%s\t%u\t%llu\t%s\t%llu\t%llu\n", (unsigned long long)r->t, (unsigned long long)s->tid, s->name, r->frame, r->op < CL_NOPS ? cl_op_name[r->op] : "?", r->q,
-                (unsigned long long)r->cb, r->lbl ? s->arena + r->lbl - 1 : "", (unsigned long long)r->fence, (unsigned long long)r->arg); }
+                (unsigned long long)r->cb, r->lbl ? cl_lbl(s, r->lbl) : "", (unsigned long long)r->fence, (unsigned long long)r->arg); }
     fclose(f); free(ix);
-    MLOG("[cmdlog] wrote %llu rows (%d threads, dropped %llu + %llu, enc_ts_lost %llu missing %llu nowork %llu) for frames %llu-%llu to %s", (unsigned long long)k, ns, (unsigned long long)drop, (unsigned long long)atomic_load(&g_cl_lost),
+    MLOG("[cmdlog] wrote %llu rows (%d threads, dropped %llu + %llu, labels lost %llu, enc_ts_lost %llu missing %llu nowork %llu) for frames %llu-%llu to %s", (unsigned long long)k, ns, (unsigned long long)drop, (unsigned long long)atomic_load(&g_cl_lost), (unsigned long long)lbl_lost,
          (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork),
          (unsigned long long)g_cl_fon, (unsigned long long)(g_cl_fon + g_cl_nf - 1), g_cl_path);
-    for (int i = 0; i < CL_SLOTS; i++) { free(g_cl_slot[i].r); free(g_cl_slot[i].arena); g_cl_slot[i].r = NULL; g_cl_slot[i].arena = NULL; }
+    for (int i = 0; i < CL_SLOTS; i++) { for (int c = 0; c < CL_CHUNKS; c++) { free(g_cl_slot[i].ch[c]); g_cl_slot[i].ch[c] = NULL; } for (int c = 0; c < CL_ARCHN; c++) { free(g_cl_slot[i].ar[c]); g_cl_slot[i].ar[c] = NULL; } }
     return NULL;
 }
 static void cl_frame(uint64_t f) {   // the frame boundary (mtl_set_frame)
@@ -663,7 +673,7 @@ static void cl_frame(uint64_t f) {   // the frame boundary (mtl_set_frame)
         const char *e = getenv("DM_NVN_CMDLOG"); unsigned long long a = 0, b = 0; int used = 0; g_cl_state = 0;
         if (!e || !*e) return;
         if (sscanf(e, "%llu:%llu%n", &a, &b, &used) < 2 || !b) { MLOG("[RED] DM_NVN_CMDLOG=%s: expected <start frame>:<frames>[:<file>]; off", e); return; }
-        g_cl_f0 = a; g_cl_nf = b; g_cl_rows = b >= 1024 ? 1u << 22 : (uint32_t)b * 4096 < CL_PREROWS ? CL_PREROWS : (uint32_t)b * 4096;
+        g_cl_f0 = a; g_cl_nf = b;
         const char *ctl = getenv("DM_CTL");
         if (!strncmp(e + used, ":mid=", 5)) {   // T-301: the render passes' mid stamp, Relaxed (default), Precise or off
             const char *m = e + used + 5; g_cl_mid = !strncmp(m, "precise", 7) ? 2 : !strncmp(m, "off", 3) ? 0 : 1; used += 5 + (int)strcspn(m, ":"); }
@@ -673,7 +683,7 @@ static void cl_frame(uint64_t f) {   // the frame boundary (mtl_set_frame)
         g_cl_state = 1; MLOG("DM_NVN_CMDLOG: command-buffer operations from frame %llu for %llu frames to %s (render pass mid stamp %s)", a, b, g_cl_path, g_cl_mid == 2 ? "Precise" : g_cl_mid ? "Relaxed" : "off");
     }
     if (g_cl_state != 1) return;
-    if (!g_dm_cl_on && f + 1 >= g_cl_f0 && !g_cl_slot[0].r) for (int i = 0; i < CL_PRE; i++) cl_alloc(&g_cl_slot[i]);
+    if (!g_dm_cl_on && f + 1 >= g_cl_f0 && !g_cl_slot[0].ch[0]) for (int i = 0; i < CL_PRE; i++) cl_alloc(&g_cl_slot[i]);
     if (!g_dm_cl_on && f >= g_cl_f0) { ce_heap(); g_cl_fon = f; g_cl_tail = 1; g_cl_rpend = NULL; g_cl_rfirst = 0; g_cl_rhs = g_cl_rhp = CL_H0; g_cl_rn = 0; g_dm_cl_on = 1; cl_cond(); return; }
     if (g_dm_cl_on && f >= g_cl_fon + g_cl_nf) {
         g_dm_cl_on = 0; g_cl_state = 0;
