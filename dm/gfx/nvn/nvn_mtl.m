@@ -552,8 +552,9 @@ static void cl_pass(id e, char kind, uint64_t eid) {   // pass + barrier rows of
             if (x.loadAction == MTLLoadActionLoad) { uint64_t w = cl_tw_get((__bridge const void *)tx); if (w && nl < (int)sizeof ld - 24) nl += snprintf(ld + nl, sizeof ld - nl, "%s%llu", nl ? "," : "", (unsigned long long)w); }
             if (eid && (x.storeAction != MTLStoreActionDontCare || x.resolveTexture)) cl_tw_set((__bridge const void *)tx, eid);
             if (i != 9 || tx != d.depthAttachment.texture) bytes += tx.allocatedSize;
-            CLP("%s%d=f%lu,%lux%lu,L%lu,S%lu%s%s,ms%lu;", i < 8 ? "c" : i == 8 ? "d" : "s", i < 8 ? i : 0, (unsigned long)tx.pixelFormat, (unsigned long)tx.width, (unsigned long)tx.height,
-                (unsigned long)x.loadAction, (unsigned long)x.storeAction, tx.storageMode == MTLStorageModeMemoryless ? ",mless" : "", x.resolveTexture ? ",resolve" : "", (unsigned long)tx.sampleCount);
+            CLP("%s%d=f%lu,%lux%lu,L%lu,S%lu%s%s,ms%lu,t%llx;", i < 8 ? "c" : i == 8 ? "d" : "s", i < 8 ? i : 0, (unsigned long)tx.pixelFormat, (unsigned long)tx.width, (unsigned long)tx.height,
+                (unsigned long)x.loadAction, (unsigned long)x.storeAction, tx.storageMode == MTLStorageModeMemoryless ? ",mless" : "", x.resolveTexture ? ",resolve" : "", (unsigned long)tx.sampleCount,
+                (unsigned long long)((uintptr_t)(__bridge const void *)tx & 0xffffffffffull));   // t: the Metal texture (step 2c: one target followed across its passes, T-294's census)
         }
         CLP("bytes=%llu;rw=%lux%lu;why=%s;same=%d;prev=%c;", (unsigned long long)bytes, (unsigned long)d.renderTargetWidth, (unsigned long)d.renderTargetHeight, g_cl_why ? g_cl_why : g_cl_main ? "rt" : "host", same, g_cl_prev_kind);
         memcpy(g_cl_prev_att, att, sizeof att);
