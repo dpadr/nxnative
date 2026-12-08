@@ -2510,6 +2510,7 @@ static int g_last_end_relaxed, g_game_barrier;   // the last encoder ended was a
 // Relaxed compute / copy ends order Fragment|Dispatch|Blit; the next draw pass enters "vertex open" and emits a -> Vertex|Object|Mesh barrier only if a draw's vertex-side reads/writes hit W or are unknown.
 enum { SB_W_MAX = 128, SB_GPU_MAX = 32, SB_TEX_MAX = 32 };
 enum { SB_WY_OVER = 1, SB_WY_WILD = 2 };
+enum { SB_WSRC_CG = 0, SB_WSRC_CB = 1, SB_WSRC_BL = 2, SB_WSRC_O = 3 };
 static struct { uint64_t lo, hi; MTLStages st; } g_sb_w[SB_W_MAX];
 static uint64_t g_sb_gpu[SB_GPU_MAX]; static MTLStages g_sb_gpu_st[SB_GPU_MAX];
 static void *g_sb_tex[SB_TEX_MAX]; static MTLStages g_sb_tex_st[SB_TEX_MAX];
@@ -2517,7 +2518,7 @@ static int g_sb_wn, g_sb_gpun, g_sb_texn, g_sb_wild, g_sb_wild_why, g_sb_tex_wil
 static MTLStages g_sb_stages, g_sb_wild_st;
 static int g_sb_check, g_sb_keep, g_sb_last_end_cc, g_sb_last_end_cc_check, g_sb_vopen, g_sb_vopen_draws;
 static uint64_t g_sb_cc_relax, g_sb_vopen_passes, g_sb_draws_tested, g_sb_bar_hit, g_sb_bar_unk, g_sb_bar_vsw, g_sb_bar_ind, g_sb_bar_alias, g_sb_first_draw, g_sb_mid_pass, g_sb_w_over, g_sb_prod_alias;
-static uint64_t g_sb_unk_over, g_sb_unk_wild, g_sb_unk_bl, g_sb_unk_glob;
+static uint64_t g_sb_unk_over, g_sb_unk_wild, g_sb_unk_bl, g_sb_unk_glob, g_sb_wsrc[4];
 static inline void sb_clear(void) {
     g_sb_wn = g_sb_gpun = g_sb_texn = g_sb_wild = g_sb_wild_why = g_sb_tex_wild = 0;
     g_sb_stages = g_sb_wild_st = 0;
@@ -2572,14 +2573,15 @@ static int sb_range_chunked_big(uint64_t lo, uint64_t hi) {
     pthread_mutex_unlock(&g_mu);
     return hit;
 }
-static inline void sb_add_wild(MTLStages st) {
+static inline void sb_add_wild(MTLStages st, int src) {
     if (!stagebar_eval()) return;
     g_sb_stages |= st; g_sb_wild = 1; g_sb_wild_why |= SB_WY_WILD; g_sb_wild_st |= st; g_sb_alias_dirty = 1;
+    g_sb_wsrc[src & 3]++;
 }
 static inline void sb_add_range(uint64_t lo, uint64_t hi, MTLStages st) {
     if (!stagebar_eval()) return;
     g_sb_stages |= st;
-    if ((lo == 0 && hi == ~0ull) || hi <= lo) { g_sb_wild = 1; g_sb_wild_why |= SB_WY_WILD; g_sb_wild_st |= st; g_sb_alias_dirty = 1; return; }
+    if ((lo == 0 && hi == ~0ull) || hi <= lo) { sb_add_wild(st, st == MTLStageBlit ? SB_WSRC_BL : SB_WSRC_O); return; }
     if (!g_sb_alias_dirty && (nvn_sparse_alias(lo, hi) || sb_range_chunked_big(lo, hi))) g_sb_alias_dirty = 1;
     int merged = -1;
     for (int i = 0; i < g_sb_wn; i++) {
@@ -2622,18 +2624,20 @@ static inline void sb_add_tex(id<MTLTexture> t0, MTLStages st) {
     else { g_sb_tex_wild = 1; g_sb_wild_st |= st; g_sb_w_over++; }
 }
 void mtl_barrier_stats(uint64_t *skip, uint64_t *full) { *skip = g_bar_skip; *full = g_bar_full;
-    static uint64_t s_cc, s_vp, s_dr, s_bh, s_bu, s_bv, s_bi, s_ba, s_fd, s_mp, s_wo, s_pa, s_uo, s_uw, s_ub, s_ug;
+    static uint64_t s_cc, s_vp, s_dr, s_bh, s_bu, s_bv, s_bi, s_ba, s_fd, s_mp, s_wo, s_pa, s_uo, s_uw, s_ub, s_ug, s_ws[4];
     if (g_sb_cc_relax != s_cc || g_sb_vopen_passes != s_vp || g_sb_draws_tested != s_dr) {
         uint64_t dbar = (g_sb_bar_hit - s_bh) + (g_sb_bar_unk - s_bu) + (g_sb_bar_vsw - s_bv) + (g_sb_bar_ind - s_bi) + (g_sb_bar_alias - s_ba);
-        MLOG("[stagebar] cc_relax=%llu vopen_passes=%llu draws=%llu bar=%llu (hit=%llu unk=%llu[over=%llu wild=%llu bl=%llu glob=%llu] vsw=%llu ind=%llu alias=%llu; first=%llu mid=%llu) w_over=%llu prod_alias=%llu",
+        MLOG("[stagebar] cc_relax=%llu vopen_passes=%llu draws=%llu bar=%llu (hit=%llu unk=%llu[over=%llu wild=%llu bl=%llu glob=%llu] vsw=%llu ind=%llu alias=%llu; first=%llu mid=%llu) w_over=%llu prod_alias=%llu wsrc[cg=%llu cb=%llu bl=%llu o=%llu]",
              (unsigned long long)(g_sb_cc_relax - s_cc), (unsigned long long)(g_sb_vopen_passes - s_vp), (unsigned long long)(g_sb_draws_tested - s_dr), (unsigned long long)dbar,
              (unsigned long long)(g_sb_bar_hit - s_bh), (unsigned long long)(g_sb_bar_unk - s_bu),
              (unsigned long long)(g_sb_unk_over - s_uo), (unsigned long long)(g_sb_unk_wild - s_uw), (unsigned long long)(g_sb_unk_bl - s_ub), (unsigned long long)(g_sb_unk_glob - s_ug),
              (unsigned long long)(g_sb_bar_vsw - s_bv), (unsigned long long)(g_sb_bar_ind - s_bi), (unsigned long long)(g_sb_bar_alias - s_ba),
-             (unsigned long long)(g_sb_first_draw - s_fd), (unsigned long long)(g_sb_mid_pass - s_mp), (unsigned long long)(g_sb_w_over - s_wo), (unsigned long long)(g_sb_prod_alias - s_pa));
+             (unsigned long long)(g_sb_first_draw - s_fd), (unsigned long long)(g_sb_mid_pass - s_mp), (unsigned long long)(g_sb_w_over - s_wo), (unsigned long long)(g_sb_prod_alias - s_pa),
+             (unsigned long long)(g_sb_wsrc[0] - s_ws[0]), (unsigned long long)(g_sb_wsrc[1] - s_ws[1]), (unsigned long long)(g_sb_wsrc[2] - s_ws[2]), (unsigned long long)(g_sb_wsrc[3] - s_ws[3]));
         s_cc = g_sb_cc_relax; s_vp = g_sb_vopen_passes; s_dr = g_sb_draws_tested; s_bh = g_sb_bar_hit; s_bu = g_sb_bar_unk; s_bv = g_sb_bar_vsw; s_bi = g_sb_bar_ind; s_ba = g_sb_bar_alias;
         s_fd = g_sb_first_draw; s_mp = g_sb_mid_pass; s_wo = g_sb_w_over; s_pa = g_sb_prod_alias;
         s_uo = g_sb_unk_over; s_uw = g_sb_unk_wild; s_ub = g_sb_unk_bl; s_ug = g_sb_unk_glob;
+        for (int i = 0; i < 4; i++) s_ws[i] = g_sb_wsrc[i];
     }
 }
 uint64_t mtl_cut_count(void);
@@ -2956,7 +2960,7 @@ static id<MTL4ComputeCommandEncoder> blit(void) {
     id<MTL4ComputeCommandEncoder> e = blit_raw();
     if (g_blit_ops) blit_barrier();
     g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_blit_ops = 1;   // record as "everything written": the next operation always gets a barrier
-    sb_add_wild(MTLStageBlit);
+    sb_add_wild(MTLStageBlit, SB_WSRC_BL);
     return e;
 }
 
@@ -25042,7 +25046,7 @@ static id<MTL4ComputeCommandEncoder> dispatch_enc(void) {
     id<MTL4ComputeCommandEncoder> e = blit_open(); g_gp_disp++;
     if (g_blit_ops) blit_barrier();
     g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_blit_ops = 1;   // recorded as "everything written": the next copy or dispatch gets a barrier
-    sb_add_wild(MTLStageDispatch);
+    sb_add_wild(MTLStageDispatch, SB_WSRC_O);
     if (!g_blit_ct) { [e setArgumentTable:g_ct]; g_blit_ct = 1; }
     args_dirty_all();
     return e;
@@ -25126,7 +25130,16 @@ static id<MTL4ComputeCommandEncoder> dispatch_enc_cs(NvShader *cs, uint64_t ind)
         if (g_blit_ops && (g_dsp_game_bar || g_bw_n || g_br_n)) { g_dbar_unknown++; blit_barrier(); } else g_dbar_ufree++;   // after the game's barrier or a copy: as before
         g_dsp_game_bar = 0;
         g_dw_lo[0] = 0; g_dw_hi[0] = ~0ull; g_dw_n = 1; g_dr_lo[0] = 0; g_dr_hi[0] = ~0ull; g_dr_n = 1;   // read and written everything, for the copies after it (blit_buf, blit)
-        sb_add_wild(MTLStageDispatch);
+        int wsrc = SB_WSRC_O;
+        if (stagebar_eval()) {
+            for (int i = 0; i < cs->rf.nb; i++) {
+                int k = cs->rf.b[i].kind;
+                if (k == NVN_RB_GMEM) { wsrc = SB_WSRC_CG; break; }
+                if (k == NVN_RB_IMG || k == NVN_RB_IMGU || k == NVN_RB_IMGP || k == NVN_RB_TEX || k == NVN_RB_TEXU || k == NVN_RB_TEXP || k == NVN_RB_TEXA || k == NVN_RB_SBUFU || k == NVN_RB_SBUFQ)
+                    wsrc = SB_WSRC_CB;
+            }
+        }
+        sb_add_wild(MTLStageDispatch, wsrc);
         g_blit_ops++;
         if (!g_blit_ct) { [e setArgumentTable:g_ct]; g_blit_ct = 1; }
         args_dirty_all();
