@@ -24299,17 +24299,13 @@ static void sb_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
             case NVN_RB_TEX: {
                 if (b->reg >= NTEX) { why = SB_UNK; unk_kind = SB_UK_BL; hit_st = g_sb_stages; break; }
                 if (g_sb_tex_wild) { why = SB_ALIAS; hit_st = g_sb_wild_st ? g_sb_wild_st : g_sb_stages; break; }
-                if (!g_sb_texn && !g_ad_n && !g_ad_all) break;
+                if (!g_sb_texn) break;
                 int tid = bound_tex_id(bound_tex(st, b->reg)); if (tid < 0) break;
                 os_unfair_lock_lock(&g_rmu); void *tv = (tid < g_ntreg && g_treg[tid].ok) ? g_treg[tid].view : NULL; id<MTLTexture> t = (__bridge id<MTLTexture>)tv; os_unfair_lock_unlock(&g_rmu);
                 id<MTLTexture> root = t; while (root.parentTexture) root = root.parentTexture;
                 void *rptr = (__bridge void *)root;
                 for (int j = 0; j < g_sb_texn; j++) if (g_sb_tex[j] == rptr) { why = SB_HIT; hit_st |= g_sb_tex_st[j]; break; }
-                if (why == SB_NONE && (g_ad_all || g_ad_n)) {
-                    if (g_ad_all) { why = SB_ALIAS; hit_st = g_sb_stages; }
-                    else { void *base = NULL, *o = ad_owner(t, &base);
-                        for (int j = 0; o && j < g_ad_n; j++) if (g_ad[j].owner == o && g_ad[j].tex != base) { why = SB_ALIAS; hit_st = g_sb_stages; break; } }
-                }
+                if (why == SB_NONE && root && (root.heap || root.buffer != nil || root.isSparse)) { why = SB_ALIAS; hit_st = g_sb_stages; }
                 break; }
             case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPU: case NVN_RB_SAMPI: case NVN_RB_SAMPD: case NVN_RB_SAMPA:
             case NVN_RB_SAMPP: case NVN_RB_SAMPH: case NVN_RB_BORDER: case NVN_RB_PUSH:
