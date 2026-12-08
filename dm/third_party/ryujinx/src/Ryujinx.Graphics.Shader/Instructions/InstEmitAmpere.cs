@@ -38,14 +38,16 @@ namespace Ryujinx.Graphics.Shader.Instructions
             public readonly InstProps Props;
             public readonly bool UniformGuard;   // a uniform-datapath instruction: its guard (12..15) names a uniform predicate
             public readonly bool WritesRd;
+            public readonly bool PureSelect;
 
-            public Entry(InstName name, InstEmitter emitter, InstProps props, bool uniformGuard, bool writesRd)
+            public Entry(InstName name, InstEmitter emitter, InstProps props, bool uniformGuard, bool writesRd, bool pureSelect)
             {
                 Name = name;
                 Emitter = emitter;
                 Props = props;
                 UniformGuard = uniformGuard;
                 WritesRd = writesRd;
+                PureSelect = pureSelect;
             }
         }
 
@@ -87,14 +89,14 @@ namespace Ryujinx.Graphics.Shader.Instructions
             InstEmit.RegisterAmpereGeometry(Alu, X);
         }
 
-        private static void X(int opcode, InstName name, InstEmitter emitter, InstProps props, bool uniform = false, bool writesRd = true)
+        private static void X(int opcode, InstName name, InstEmitter emitter, InstProps props, bool uniform = false, bool writesRd = true, bool pureSelect = false)
         {
-            _exact[opcode] = new Entry(name, emitter, props, uniform, writesRd);
+            _exact[opcode] = new Entry(name, emitter, props, uniform, writesRd, pureSelect);
         }
 
-        private static void Alu(int op9, InstName name, InstEmitter emitter, bool uniform = false, bool writesRd = true)
+        private static void Alu(int op9, InstName name, InstEmitter emitter, bool uniform = false, bool writesRd = true, bool pureSelect = false)
         {
-            _alu[op9] = new Entry(name, emitter, InstProps.None, uniform, writesRd);
+            _alu[op9] = new Entry(name, emitter, InstProps.None, uniform, writesRd, pureSelect);
         }
 
         private static bool TryGet(int opcode, out Entry entry)
@@ -128,6 +130,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
         }
 
         public static bool WritesRd(int opcode) => !TryGet(opcode, out Entry e) || e.WritesRd;
+
+        public static bool CanSelectPredicated(int opcode) => TryGet(opcode, out Entry e) && e.PureSelect;
     }
 
     // An ALU source operand: a register, a uniform register, a 32-bit immediate or a constant buffer word, with the float or integer modifiers it carries.

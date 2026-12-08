@@ -391,11 +391,8 @@ namespace Ryujinx.Graphics.Shader.Translation
                     {
                         if (guard != null)
                         {
-                            Operand skip = Label();
-
-                            context.BranchIfFalse(skip, context.ICompareNotEqual(guard, Const(0)));
-                            context.Copy(Register(reg), value);
-                            context.MarkLabel(skip);
+                            Operand cond = context.ICompareNotEqual(guard, Const(0));
+                            context.Add(new Operation(Instruction.ConditionalSelect, Register(reg), cond, value, Register(reg)));
                             freeShadows.Push(guard.GetRegister().Index);
                         }
                         else
@@ -452,35 +449,40 @@ namespace Ryujinx.Graphics.Shader.Translation
 
                 Operand predSkipLbl = null;
                 Operand guardPred = null;
+                bool useSelect = false;
 
                 if (a.Pred != RegisterConsts.PredicateTrueIndex && a.Opcode != Instructions.AmpereOpcodes.Bra)
                 {
-                    Operand label;
-
-                    // The next block only when nothing waits for the end of this one's commits
-                    if (opIndex == block.OpCodes.Count - 1 && block.HasNext() && writeBarrier >= 6 && Array.TrueForAll(pending, list => list == null || list.Count == 0))
-                    {
-                        label = context.GetLabel(block.Successors[0].Address);
-                    }
-                    else
-                    {
-                        label = Label();
-
-                        predSkipLbl = label;
-                    }
-
                     RegisterType predType = Instructions.AmpereTable.HasUniformGuard(a.Opcode) ? RegisterType.UniformPredicate : RegisterType.Predicate;
                     Operand pred = Register(a.Pred, predType);
 
                     guardPred = pred;
+                    useSelect = Instructions.AmpereTable.CanSelectPredicated(a.Opcode);
 
-                    if (a.PredInv)
+                    if (!useSelect)
                     {
-                        context.BranchIfTrue(label, pred);
-                    }
-                    else
-                    {
-                        context.BranchIfFalse(label, pred);
+                        Operand label;
+
+                        // The next block only when nothing waits for the end of this one's commits
+                        if (opIndex == block.OpCodes.Count - 1 && block.HasNext() && writeBarrier >= 6 && Array.TrueForAll(pending, list => list == null || list.Count == 0))
+                        {
+                            label = context.GetLabel(block.Successors[0].Address);
+                        }
+                        else
+                        {
+                            label = Label();
+
+                            predSkipLbl = label;
+                        }
+
+                        if (a.PredInv)
+                        {
+                            context.BranchIfTrue(label, pred);
+                        }
+                        else
+                        {
+                            context.BranchIfFalse(label, pred);
+                        }
                     }
                 }
 
@@ -497,9 +499,168 @@ namespace Ryujinx.Graphics.Shader.Translation
                 {
                     DeferAmpereWrites(context, opStart, pending, writeBarrier, ref shadows, freeShadows, guardPred, a.PredInv);
                 }
+                else if (useSelect && guardPred != null)
+                {
+                    SelectAmpereWrites(context, opStart, ref shadows, freeShadows, guardPred, a.PredInv);
+                }
             }
 
             CommitAll();
+        }
+
+        private static bool IsImpureForSelect(Instruction inst)
+        {
+            inst &= Instruction.Mask;
+
+            if (inst.IsAtomic() || inst.IsImage() || inst.IsTextureQuery())
+            {
+                return true;
+            }
+
+            return inst is
+                Instruction.Branch or
+                Instruction.BranchIfFalse or
+                Instruction.BranchIfTrue or
+                Instruction.MarkLabel or
+                Instruction.Store or
+                Instruction.Barrier or
+                Instruction.GroupMemoryBarrier or
+                Instruction.MemoryBarrier or
+                Instruction.SubgroupBarrier or
+                Instruction.Discard or
+                Instruction.Return or
+                Instruction.Call or
+                Instruction.EmitVertex or
+                Instruction.EndPrimitive or
+                Instruction.TextureSample or
+                Instruction.Ddx or
+                Instruction.Ddy or
+                Instruction.LoopBreak or
+                Instruction.LoopContinue or
+                Instruction.FSIBegin or
+                Instruction.FSIEnd or
+                Instruction.RayQueryTrace or
+                Instruction.MatrixMultiplyAdd or
+                Instruction.MatrixLoad or
+                Instruction.MatrixMove or
+                Instruction.Ballot or
+                Instruction.Shuffle or
+                Instruction.ShuffleDown or
+                Instruction.ShuffleUp or
+                Instruction.ShuffleXor or
+                Instruction.SwizzleAdd or
+                Instruction.VoteAll or
+                Instruction.VoteAllEqual or
+                Instruction.VoteAny;
+        }
+
+        // Lowers a predicated fixed-latency pure Ampere instruction to branchless ConditionalSelects on its written registers.
+        // Uses Shadow registers (not Local()) because Ssa.Rename only renames Register operands; locals initialized via Copy
+        // and then written by the op would violate SSA single-assignment.
+        private static void SelectAmpereWrites(
+            EmitterContext context,
+            int opStart,
+            ref int shadows,
+            Stack<int> freeShadows,
+            Operand guardPred,
+            bool guardInv)
+        {
+            int end = context.OperationsCount;
+
+            for (int i = opStart; i < end; i++)
+            {
+                if (IsImpureForSelect(context.GetOperation(i).Inst))
+                {
+                    Operand skip = Label();
+                    context.InsertOperation(opStart, new Operation(guardInv ? Instruction.BranchIfTrue : Instruction.BranchIfFalse, skip, guardPred));
+                    context.MarkLabel(skip);
+                    return;
+                }
+            }
+
+            Dictionary<Register, Operand> locals = new();
+
+            for (int i = opStart; i < end; i++)
+            {
+                Operation operation = context.GetOperation(i);
+
+                for (int d = 0; d < operation.DestsCount; d++)
+                {
+                    Operand dest = operation.GetDest(d);
+
+                    if (dest == null || dest.Type != OperandType.Register)
+                    {
+                        continue;
+                    }
+
+                    Register reg = dest.GetRegister();
+
+                    if ((reg.Type == RegisterType.Gpr && reg.Index == RegisterConsts.RegisterZeroIndex) ||
+                        (reg.Type == RegisterType.Uniform && reg.Index == RegisterConsts.UniformZeroIndex) ||
+                        ((reg.Type == RegisterType.Predicate || reg.Type == RegisterType.UniformPredicate) && reg.Index == RegisterConsts.PredicateTrueIndex))
+                    {
+                        continue;
+                    }
+
+                    if (!locals.ContainsKey(reg))
+                    {
+                        locals[reg] = Register(freeShadows.Count != 0 ? freeShadows.Pop() : shadows++, RegisterType.Shadow);
+                    }
+                }
+            }
+
+            if (locals.Count == 0)
+            {
+                return;
+            }
+
+            for (int i = opStart; i < end; i++)
+            {
+                Operation operation = context.GetOperation(i);
+
+                for (int d = 0; d < operation.DestsCount; d++)
+                {
+                    Operand dest = operation.GetDest(d);
+
+                    if (dest != null && dest.Type == OperandType.Register && locals.TryGetValue(dest.GetRegister(), out Operand local))
+                    {
+                        operation.SetDest(d, local);
+                    }
+                }
+
+                for (int s = 0; s < operation.SourcesCount; s++)
+                {
+                    Operand src = operation.GetSource(s);
+
+                    if (src != null && src.Type == OperandType.Register && locals.TryGetValue(src.GetRegister(), out Operand local))
+                    {
+                        operation.SetSource(s, local);
+                    }
+                }
+            }
+
+            int at = opStart;
+
+            foreach ((Register reg, Operand local) in locals)
+            {
+                context.InsertOperation(at++, new Operation(Instruction.Copy, local, Register(reg)));
+            }
+
+            Operand cond = guardPred;
+
+            if (locals.ContainsKey(guardPred.GetRegister()))
+            {
+                cond = Local();
+                context.Copy(cond, guardPred);
+            }
+
+            foreach ((Register reg, Operand local) in locals)
+            {
+                Operand trueVal = guardInv ? Register(reg) : local;
+                Operand falseVal = guardInv ? local : Register(reg);
+                context.Add(new Operation(Instruction.ConditionalSelect, Register(reg), cond, trueVal, falseVal));
+                freeShadows.Push(local.GetRegister().Index);
+            }
         }
 
         // The registers written by the operations from opStart on become shadow registers (every use in the range too), each first set to the register's value
