@@ -467,7 +467,8 @@ typedef struct { cl_row *ch[CL_CHUNKS]; char *ar[CL_ARCHN]; uint32_t n, drop, an
 static cl_slot g_cl_slot[CL_SLOTS]; static _Atomic int g_cl_nslot; static _Atomic uint64_t g_cl_lost, g_cl_cbser, g_ce_lost, g_ce_nots, g_ce_nowork;   // ce: encoders left unstamped (ring full) / with work but a stamp read 0 / no work and a stamp read 0 (an empty pass never passes its stamp points)
 // T-301 step 3B: pre=<frames> opens the capture that many frames early with rows discarded (g_cl_pre), so the texture writer map (cl_sw_set) and the eids hold the writers of
 // textures that are drawn before the window and read in it (a writer eid with no enc_begin row in the file = written before the window); buf=on logs buffer ranges (CL_BUF)
-static int g_cl_pre, g_cl_buf; static uint64_t g_cl_npre, g_cl_clr_batch;   // clr_batch: batched texture clears, whose textures are not followed as writers
+static int g_cl_pre, g_cl_buf; static uint64_t g_cl_npre, g_cl_clr_batch, g_cl_up_n, g_cl_up_off;   // up: CPU uploads followed as texture writers (step 3B2), and those off the submit thread (not followed);
+// clr_batch: batched texture clears, whose textures are not followed as writers
 int g_dm_cl_on; static volatile int g_cl_tail; static int g_cl_state = -1; static uint64_t g_cl_f0, g_cl_nf, g_cl_fon; static char g_cl_path[1024];
 static __thread cl_slot *t_cl; static __thread int t_cl_none;
 static _Atomic uint64_t g_cur_frame;
@@ -660,6 +661,8 @@ static void *cl_dump(void *unused) {
                "#   prog: cb = draws or dispatches of one program in the encoder, enc = v<vs>/f<fs> or c<cs> (+over: fence 1); tread: q = 0 sampled 1 image 2 image written 3 overflow (cb) / bindless (fence), cb = texture serial,\n"
                "#   fence = eid that last wrote it; nq_prod: q = mode, cb = word, fence = value, arg = producer kind | eid << 8; store: cb = S4 slots stored (bit c0-7, 8 depth, 9 stencil), fence = not stored;\n"
                "#   buf (buf=on): q = kind << 4 | access (kind 1 uniform 2 storage 3 vertex 4 index 5 indirect 6 command; access 1 r 2 w 3 rw, +8 merged), cb = guest address, fence = bytes, arg = kind | eid << 8 | dispatch ordinal in the encoder << 48; q 0: cb = merges, fence = storage addresses from memory (unresolved); tread writers include copies and clears into textures; pre=<n>: writer eids before the window have no enc_begin row\n"
+               "#   buf kind 7 (buf=on, 3B2): a step's textures, cb = texture serial (lo), fence = count of consecutive serials, access 1 read 2 written 3 both (images: reflection rw / img_rd; copies and clears: 2); per dispatch like the buffers\n"
+               "#   tread fence with bit 63: no GPU writer seen; bit 62 set: a CPU upload (pkg_upload / movie frame) at frame = low 32 bits; else the texture's kind when read: 1 uploaded from guest memory (NvPkg) 2 GPU-owned (render target / shader write) 3 other host texture 4 no live entry 5 other object\n"
                "#   barrier enc adds gbits=<guest NVN barrier bits since the last draw pass>; B labels end :c<copies>d<dispatches>\n");
     fprintf(f, "# enc_ts_lost %llu (ring full) enc_ts_missing %llu (a stamp not written on an encoder with work) enc_ts_nowork %llu (a stamp not written, no draw, dispatch or copy)\n",
             (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork));
@@ -669,7 +672,8 @@ static void *cl_dump(void *unused) {
                 (unsigned long long)r->cb, r->lbl ? cl_lbl(s, r->lbl) : "", (unsigned long long)r->fence, (unsigned long long)r->arg); }
     fclose(f); free(ix);
     if (!k) MLOG("[RED] DM_NVN_CMDLOG: 0 rows in frames %llu-%llu (window never opened, or no thread recorded): the capture %s is empty", (unsigned long long)g_cl_fon, (unsigned long long)(g_cl_fon + g_cl_nf - 1), g_cl_path);
-    MLOG("[cmdlog] clear batches not followed as texture writers: %llu", (unsigned long long)g_cl_clr_batch);
+    MLOG("[cmdlog] clear batches not followed as texture writers: %llu; CPU uploads followed as writers %llu, off the submit thread (not followed) %llu", (unsigned long long)g_cl_clr_batch,
+         (unsigned long long)g_cl_up_n, (unsigned long long)g_cl_up_off);
     MLOG("[cmdlog] wrote %llu rows (%d threads, dropped %llu + %llu, labels lost %llu, enc_ts_lost %llu missing %llu nowork %llu) for frames %llu-%llu to %s", (unsigned long long)k, ns, (unsigned long long)drop, (unsigned long long)atomic_load(&g_cl_lost), (unsigned long long)lbl_lost,
          (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork),
          (unsigned long long)g_cl_fon, (unsigned long long)(g_cl_fon + g_cl_nf - 1), g_cl_path);
@@ -5545,11 +5549,13 @@ static uint64_t g_up_cpu_count;   // CPU fallback uploads in pkg_upload_ (for DM
 // second texture and a copy of every level for each re-upload, and its spare (of other usage) was never reused
 // prev: the texture this upload replaces, made of the same storage as it was at stamp `since` (span: its tracked range). Only the images written since are read from guest memory
 // (pkg_written); the others are copied from prev on the GPU, *taken of them (0: read whole)
+static void cl_tex_uploaded(const tex_t *t);   // T-301 step 3B2: an upload from guest memory is the texture's writer (tread)
 static id<MTLTexture> pkg_upload(const tex_t *t, uint64_t *stamp, id<MTLTexture> reuse, MTLTextureUsage keep, id<MTLTexture> prev, const void *span, uint64_t since, unsigned *taken) {
     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
     if (taken) *taken = 0;
     b2b_before_texture_upload(t);
     id<MTLTexture> r = pkg_upload_(t, stamp, reuse, keep, prev, span, since, taken);
+    if (__builtin_expect(g_dm_cl_on, 0) && r) cl_tex_uploaded(t);
     clock_gettime(CLOCK_MONOTONIC, &b); uint64_t d_ = (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + b.tv_nsec - a.tv_nsec);
     atomic_fetch_add(&g_upload_ns, d_); g_up_total_ns += d_;
     return r;
@@ -7458,6 +7464,7 @@ static int movie_tex_resolve(const tex_t *t, int off, id<MTLTexture> __strong *o
         }
     }
     id<MTLTexture> nt = movie_upload_slot(t, lease, reuse, keep);
+    if (__builtin_expect(g_dm_cl_on, 0) && nt) cl_tex_uploaded(t);   // T-301 step 3B2
     if (!nt) { *out = pk ? tex_mtl_result(pk->tex, owned) : NULL; return 1; }
     if (pk) {
         id<MTLTexture> old = pk->tex;
@@ -8606,12 +8613,30 @@ static int cl_note_prog(const void *pr, const char *k1, const char *k2) {   // 1
     if (k2) snprintf(g_cl_pg[g_cl_npg].key, sizeof g_cl_pg[0].key, "v%.8s/f%.8s", k1 ? k1 : "-", k2); else snprintf(g_cl_pg[g_cl_npg].key, sizeof g_cl_pg[0].key, "c%.8s", k1 ? k1 : "-");
     g_cl_npg++; return 1;
 }
-static void cl_tex_written(const tex_t *t) { if (t && g_ce_e) cl_sw_set(t->serial, g_ce_cur); }   // a copy or clear into a texture, after it ran: its encoder is the writer
+static void cl_tex_written(const tex_t *t) { if (t && g_ce_e) { cl_sw_set(t->serial, g_ce_cur); if (g_cl_buf) cl_note_buf(7, 2, t->serial, 1); } }   // a copy or clear into a texture, after it ran: its encoder (and step) is the writer
+// T-301 step 3B2: texture writers outside the GPU's encoders. An upload from guest memory (pkg_upload: first upload, re-upload after a CPU write, initial content of a GPU
+// texture; a movie frame) writes 3 << 62 | frame as the texture's writer, so a read after it is attributed to the CPU (bit 62) with the frame it landed in (before the window: the
+// pre-roll saw it). Uploads made on another thread than the submit thread are counted, not recorded (the writer table belongs to the replay thread). A read whose texture has no
+// writer at all is classified by what the serial holds then (cl_tex_kind): bit 63 | 1 an NvPkg (its bytes came from guest memory before the capture opened: static), 2 a texture the
+// GPU owns (render target or shader write: its writer ran before the capture opened, or a path not followed), 3 another host texture, 4 nothing live, 5 another object
+static void cl_tex_uploaded(const tex_t *t) {
+    if (!t || !t->serial) return;
+    if (!on_sub_thread()) { g_cl_up_off++; return; }
+    g_cl_up_n++; cl_sw_set(t->serial, 3ull << 62 | (atomic_load_explicit(&g_cur_frame, memory_order_relaxed) & 0xffffffffull));
+}
+static uint64_t cl_tex_kind(uint64_t ser) {
+    __unsafe_unretained id o = serial_get(ser);
+    if (!o) return 1ull << 63 | 4;
+    if ([o isKindOfClass:[NvPkg class]]) return 1ull << 63 | 1;
+    if (obj_is_tex(o)) return 1ull << 63 | ((((id<MTLTexture>)o).usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite)) ? 2 : 3);
+    return 1ull << 63 | 5;
+}
 static void cl_note_tex(uint64_t ser, int img) {
     if (!ser || !g_ce_e) return;
     unsigned h = cl_h(ser, CL_TRH);
     for (; g_cl_trh[h]; h = (h + 1) & (CL_TRH - 1)) { int i = g_cl_trh[h] - 1; if (g_cl_tr[i].ser == ser) { if (img > g_cl_tr[i].img) g_cl_tr[i].img = (uint8_t)img; goto wr; } }
-    if (g_cl_ntr >= CL_TR) g_cl_tr_over++; else g_cl_trh[h] = (uint16_t)(g_cl_ntr + 1), g_cl_tr[g_cl_ntr++] = (__typeof__(g_cl_tr[0])){ser, cl_sw_get(ser), (uint8_t)img};
+    if (g_cl_ntr >= CL_TR) g_cl_tr_over++;
+    else { uint64_t w = cl_sw_get(ser); if (!w) w = cl_tex_kind(ser); g_cl_trh[h] = (uint16_t)(g_cl_ntr + 1), g_cl_tr[g_cl_ntr++] = (__typeof__(g_cl_tr[0])){ser, w, (uint8_t)img}; }
 wr: if (img == 2) cl_sw_set(ser, g_ce_cur);
 }
 static void ce_begin(id e, char kind) {
@@ -21361,6 +21386,19 @@ static __attribute__((noinline)) void cl_shader_reads(NvShader *sh, int st, int 
     }
 }
 static void cl_shader_bufs(NvShader *sh, int st, int first);
+// T-301 step 3B2 (buf=on): the same textures again as buf rows of kind 7 (cb = serial), in the dispatch's step, so texture and image hazards between two dispatches of one copy
+// encoder separate like their buffers (tread stays per encoder). Access: sampled 1; image 1, 2 when the translator's reflection has it written (rw / atomics: the shader's store
+// set, so known per shader, not per invocation), 3 when it also reads it (img_rd). Whole textures: the image's level and layer are not kept (an upper bound on overlap)
+static __attribute__((noinline)) void cl_shader_tsteps(NvShader *sh, int st) {
+    const uint8_t *l; int n = sh_tex_list(sh, &l);
+    for (int k = 0; k < n; k++) {
+        const nvn_rbind *b = &sh->rf.b[l[k]]; uint64_t h; int acc = 1;
+        if (b->kind == NVN_RB_TEX && b->reg < NTEX) h = bound_tex(st, b->reg);
+        else if (b->kind == NVN_RB_IMG && b->reg < 32) { h = bound_img(st, b->reg); if (b->rw || b->atom) acc = b->img_rd || b->atom ? 3 : 2; }
+        else continue;
+        uint64_t ser = tid_ser(bound_tex_id(h)); if (ser) cl_note_buf(7, acc, ser, 1);
+    }
+}
 static __attribute__((noinline)) void cl_draw_note(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     if (!g_ce_e || !pr) return;
     int first = cl_note_prog((__bridge const void *)pr, pr->sh[0] ? pr->sh[0]->key : NULL, pr->sh[1] ? pr->sh[1]->key : "-");
@@ -21379,7 +21417,7 @@ static __attribute__((noinline)) void cl_disp(NvShader *cs, const p_dispatch *dp
     char k[12]; snprintf(k, sizeof k, "%.8s", cs->key);
     cl_put_(CL_DISP, 0, 0, dp->ind ? 0 : (uint64_t)(dp->x & 0x1fffff) | (uint64_t)(dp->y & 0x1fffff) << 21 | (uint64_t)(dp->z & 0x1fffff) << 42, flags | (dp->ind ? 1 : 0) | (uint64_t)gbits << 32, a, k);
     if (g_ce_e && !(flags & 4)) { int first = cl_note_prog((__bridge const void *)cs, cs->key, NULL); cl_shader_reads(cs, 5, first);
-        if (g_cl_buf) { cl_buf_flush(a); g_cl_dord++; cl_shader_bufs(cs, 5, first); if (dp->ind) cl_note_buf(5, 1, dp->ind, 12); } }   // T-301 step 3B: one step per dispatch
+        if (g_cl_buf) { cl_buf_flush(a); g_cl_dord++; cl_shader_bufs(cs, 5, first); cl_shader_tsteps(cs, 5); if (dp->ind) cl_note_buf(5, 1, dp->ind, 12); } }   // T-301 step 3B: one step per dispatch
 }
 static inline int sh_buf_list(NvShader *sh, const uint8_t **l) { sh_lists(sh); *l = sh->buf_idx; return sh->buf_n; }
 // The buffers a stage of a draw or dispatch binds, from the reflection: uniform and storage slots (storage access from its "rw"), addresses kept in memory counted once per program
