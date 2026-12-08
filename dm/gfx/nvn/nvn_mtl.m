@@ -2528,16 +2528,18 @@ static void img_fit_upgrade(void); static int g_imfit_npend;   // textures an im
 static int g_last_end_relaxed, g_game_barrier;   // the last encoder ended was a draw pass with the relaxed end barrier (nothing else since); the bits of the game's nvnCommandBufferBarrier calls since the last draw pass began
 // DM_NVN_STAGEBAR=0|1|check|ab (default 0, T-299): stage-scoped barriers at compute / copy boundaries.
 // Relaxed compute / copy ends order Fragment|Dispatch|Blit; the next draw pass enters "vertex open" and emits a -> Vertex|Object|Mesh barrier only if a draw's vertex-side reads/writes hit W or are unknown.
-enum { SB_W_MAX = 16, SB_GPU_MAX = 8, SB_TEX_MAX = 16 };
+enum { SB_W_MAX = 128, SB_GPU_MAX = 32, SB_TEX_MAX = 32 };
+enum { SB_WY_OVER = 1, SB_WY_WILD = 2 };
 static struct { uint64_t lo, hi; MTLStages st; } g_sb_w[SB_W_MAX];
 static uint64_t g_sb_gpu[SB_GPU_MAX]; static MTLStages g_sb_gpu_st[SB_GPU_MAX];
 static void *g_sb_tex[SB_TEX_MAX]; static MTLStages g_sb_tex_st[SB_TEX_MAX];
-static int g_sb_wn, g_sb_gpun, g_sb_texn, g_sb_wild, g_sb_tex_wild, g_sb_alias_dirty;
+static int g_sb_wn, g_sb_gpun, g_sb_texn, g_sb_wild, g_sb_wild_why, g_sb_tex_wild, g_sb_alias_dirty;
 static MTLStages g_sb_stages, g_sb_wild_st;
 static int g_sb_check, g_sb_keep, g_sb_last_end_cc, g_sb_last_end_cc_check, g_sb_vopen, g_sb_vopen_draws;
 static uint64_t g_sb_cc_relax, g_sb_vopen_passes, g_sb_draws_tested, g_sb_bar_hit, g_sb_bar_unk, g_sb_bar_vsw, g_sb_bar_ind, g_sb_bar_alias, g_sb_first_draw, g_sb_mid_pass, g_sb_w_over, g_sb_prod_alias;
+static uint64_t g_sb_unk_over, g_sb_unk_wild, g_sb_unk_bl, g_sb_unk_glob;
 static inline void sb_clear(void) {
-    g_sb_wn = g_sb_gpun = g_sb_texn = g_sb_wild = g_sb_tex_wild = 0;
+    g_sb_wn = g_sb_gpun = g_sb_texn = g_sb_wild = g_sb_wild_why = g_sb_tex_wild = 0;
     g_sb_stages = g_sb_wild_st = 0;
     g_sb_last_end_cc = g_sb_last_end_cc_check = g_sb_vopen = g_sb_vopen_draws = 0;
 }
@@ -2626,30 +2628,54 @@ static int stagebar_mode(void) {
 }
 static inline int stagebar_on(void) { int m = stagebar_mode(); return m && sw_on(m); }
 static inline int stagebar_eval(void) { return stagebar_on() || g_sb_check; }
+int nvn_sparse_alias(uint64_t lo, uint64_t hi);
+static int sb_range_chunked_big(uint64_t lo, uint64_t hi) {
+    if (!atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed)) return 0;
+    pthread_mutex_lock(&g_mu);
+    int hit = 0;
+    for (int i = 0; i < g_nbig; i++) {
+        if (!g_big[i].full && g_big[i].has_chunks && lo < g_big[i].hi && g_big[i].lo < hi) { hit = 1; break; }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return hit;
+}
 static inline void sb_add_wild(MTLStages st) {
     if (!stagebar_eval()) return;
-    g_sb_stages |= st; g_sb_wild = 1; g_sb_wild_st |= st; g_sb_alias_dirty = 1;
+    g_sb_stages |= st; g_sb_wild = 1; g_sb_wild_why |= SB_WY_WILD; g_sb_wild_st |= st; g_sb_alias_dirty = 1;
 }
 static inline void sb_add_range(uint64_t lo, uint64_t hi, MTLStages st) {
     if (!stagebar_eval()) return;
     g_sb_stages |= st;
-    if ((lo == 0 && hi == ~0ull) || hi <= lo) { g_sb_wild = 1; g_sb_wild_st |= st; g_sb_alias_dirty = 1; return; }
+    if ((lo == 0 && hi == ~0ull) || hi <= lo) { g_sb_wild = 1; g_sb_wild_why |= SB_WY_WILD; g_sb_wild_st |= st; g_sb_alias_dirty = 1; return; }
+    if (!g_sb_alias_dirty && (nvn_sparse_alias(lo, hi) || sb_range_chunked_big(lo, hi))) g_sb_alias_dirty = 1;
+    int merged = -1;
     for (int i = 0; i < g_sb_wn; i++) {
+        if (g_sb_w[i].lo == lo && g_sb_w[i].hi == hi) { g_sb_w[i].st |= st; return; }
         if (g_sb_w[i].st == st && lo <= g_sb_w[i].hi && g_sb_w[i].lo <= hi) {
-            if (lo < g_sb_w[i].lo) g_sb_w[i].lo = lo;
-            if (hi > g_sb_w[i].hi) g_sb_w[i].hi = hi;
-            return;
+            if (merged < 0) {
+                if (lo < g_sb_w[i].lo) g_sb_w[i].lo = lo;
+                if (hi > g_sb_w[i].hi) g_sb_w[i].hi = hi;
+                lo = g_sb_w[i].lo; hi = g_sb_w[i].hi;
+                merged = i;
+            } else {
+                if (g_sb_w[i].lo < g_sb_w[merged].lo) g_sb_w[merged].lo = g_sb_w[i].lo;
+                if (g_sb_w[i].hi > g_sb_w[merged].hi) g_sb_w[merged].hi = g_sb_w[i].hi;
+                lo = g_sb_w[merged].lo; hi = g_sb_w[merged].hi;
+                g_sb_w[i] = g_sb_w[--g_sb_wn];
+                i--;
+            }
         }
     }
+    if (merged >= 0) return;
     if (g_sb_wn < SB_W_MAX) { g_sb_w[g_sb_wn].lo = lo; g_sb_w[g_sb_wn].hi = hi; g_sb_w[g_sb_wn].st = st; g_sb_wn++; }
-    else { g_sb_wild = 1; g_sb_wild_st |= st; g_sb_w_over++; }
+    else { g_sb_wild = 1; g_sb_wild_why |= SB_WY_OVER; g_sb_wild_st |= st; g_sb_w_over++; }
 }
 static inline void sb_add_gpu(uint64_t gpu, MTLStages st) {
     if (!stagebar_eval() || !gpu) return;
     g_sb_stages |= st;
     for (int i = 0; i < g_sb_gpun; i++) if (g_sb_gpu[i] == gpu) { g_sb_gpu_st[i] |= st; return; }
     if (g_sb_gpun < SB_GPU_MAX) { g_sb_gpu[g_sb_gpun] = gpu; g_sb_gpu_st[g_sb_gpun] = st; g_sb_gpun++; }
-    else { g_sb_wild = 1; g_sb_wild_st |= st; g_sb_w_over++; }
+    else { g_sb_wild = 1; g_sb_wild_why |= SB_WY_OVER; g_sb_wild_st |= st; g_sb_w_over++; }
 }
 static inline void sb_add_tex(id<MTLTexture> t0, MTLStages st) {
     if (!stagebar_eval() || !t0) return;
@@ -2669,15 +2695,18 @@ void mtl_barrier_stats(uint64_t *skip, uint64_t *full) { *skip = g_bar_skip; *fu
              (unsigned long long)(g_ad_need - pn), (unsigned long long)(g_ad_free - pf), (unsigned long long)(g_ad_skipped - ps), (unsigned long long)(g_ad_mid - pmi), (unsigned long long)(g_ad_mid_bl - pmb), (unsigned long long)(g_ad_wr - pw), (unsigned long long)(g_ad_bufatt - pba),
              (unsigned long long)(g_ad_imgw - pi), (unsigned long long)(g_ad_sbufw - psb), (unsigned long long)(g_ad_gmemw - pgm), (unsigned long long)(g_ad_over - po));
     pn = g_ad_need; pf = g_ad_free; pw = g_ad_wr; pi = g_ad_imgw; po = g_ad_over; ps = g_ad_skipped; psb = g_ad_sbufw; pgm = g_ad_gmemw; pba = g_ad_bufatt; pmi = g_ad_mid; pmb = g_ad_mid_bl;
-    static uint64_t s_cc, s_vp, s_dr, s_bh, s_bu, s_bv, s_bi, s_ba, s_fd, s_mp, s_wo, s_pa;
+    static uint64_t s_cc, s_vp, s_dr, s_bh, s_bu, s_bv, s_bi, s_ba, s_fd, s_mp, s_wo, s_pa, s_uo, s_uw, s_ub, s_ug;
     if (g_sb_cc_relax != s_cc || g_sb_vopen_passes != s_vp || g_sb_draws_tested != s_dr) {
         uint64_t dbar = (g_sb_bar_hit - s_bh) + (g_sb_bar_unk - s_bu) + (g_sb_bar_vsw - s_bv) + (g_sb_bar_ind - s_bi) + (g_sb_bar_alias - s_ba);
-        MLOG("[stagebar] cc_relax=%llu vopen_passes=%llu draws=%llu bar=%llu (hit=%llu unk=%llu vsw=%llu ind=%llu alias=%llu; first=%llu mid=%llu) w_over=%llu prod_alias=%llu",
+        MLOG("[stagebar] cc_relax=%llu vopen_passes=%llu draws=%llu bar=%llu (hit=%llu unk=%llu[over=%llu wild=%llu bl=%llu glob=%llu] vsw=%llu ind=%llu alias=%llu; first=%llu mid=%llu) w_over=%llu prod_alias=%llu",
              (unsigned long long)(g_sb_cc_relax - s_cc), (unsigned long long)(g_sb_vopen_passes - s_vp), (unsigned long long)(g_sb_draws_tested - s_dr), (unsigned long long)dbar,
-             (unsigned long long)(g_sb_bar_hit - s_bh), (unsigned long long)(g_sb_bar_unk - s_bu), (unsigned long long)(g_sb_bar_vsw - s_bv), (unsigned long long)(g_sb_bar_ind - s_bi), (unsigned long long)(g_sb_bar_alias - s_ba),
+             (unsigned long long)(g_sb_bar_hit - s_bh), (unsigned long long)(g_sb_bar_unk - s_bu),
+             (unsigned long long)(g_sb_unk_over - s_uo), (unsigned long long)(g_sb_unk_wild - s_uw), (unsigned long long)(g_sb_unk_bl - s_ub), (unsigned long long)(g_sb_unk_glob - s_ug),
+             (unsigned long long)(g_sb_bar_vsw - s_bv), (unsigned long long)(g_sb_bar_ind - s_bi), (unsigned long long)(g_sb_bar_alias - s_ba),
              (unsigned long long)(g_sb_first_draw - s_fd), (unsigned long long)(g_sb_mid_pass - s_mp), (unsigned long long)(g_sb_w_over - s_wo), (unsigned long long)(g_sb_prod_alias - s_pa));
         s_cc = g_sb_cc_relax; s_vp = g_sb_vopen_passes; s_dr = g_sb_draws_tested; s_bh = g_sb_bar_hit; s_bu = g_sb_bar_unk; s_bv = g_sb_bar_vsw; s_bi = g_sb_bar_ind; s_ba = g_sb_bar_alias;
         s_fd = g_sb_first_draw; s_mp = g_sb_mid_pass; s_wo = g_sb_w_over; s_pa = g_sb_prod_alias;
+        s_uo = g_sb_unk_over; s_uw = g_sb_unk_wild; s_ub = g_sb_unk_bl; s_ug = g_sb_unk_glob;
     }
 }
 uint64_t mtl_cut_count(void);
@@ -2880,7 +2909,7 @@ static void ubd_land_compute(void);
 static inline void m4_end_cc(id e) {
     if (stagebar_eval() && barrier_game() && !(g_game_barrier & GAME_BARRIER_FULL) && !g_tf_enc) {
         g_sb_cc_relax++;
-        int need_alias = g_sb_alias_dirty || (e == g_blit && g_blit_alias) || atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed) != 0;
+        int need_alias = g_sb_alias_dirty;
         if (need_alias) g_sb_prod_alias++;
         if (stagebar_on()) {
             gp_end(e);
@@ -25771,9 +25800,13 @@ static void sb_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     if (!g_sb_vopen || !pr || !g_enc) return;
     g_sb_draws_tested++;
     enum { SB_NONE = 0, SB_HIT = 1, SB_UNK = 2, SB_VSW = 3, SB_IND = 4, SB_ALIAS = 5 };
-    int why = SB_NONE;
+    enum { SB_UK_NONE = 0, SB_UK_OVER = 1, SB_UK_WILD = 2, SB_UK_BL = 3, SB_UK_GLOB = 4 };
+    int why = SB_NONE, unk_kind = SB_UK_NONE;
     MTLStages hit_st = 0;
-    if (g_sb_wild) { why = SB_UNK; hit_st = g_sb_wild_st ? g_sb_wild_st : g_sb_stages; }
+    if (g_sb_wild) {
+        why = SB_UNK; hit_st = g_sb_wild_st ? g_sb_wild_st : g_sb_stages;
+        unk_kind = (g_sb_wild_why & SB_WY_WILD) ? SB_UK_WILD : SB_UK_OVER;
+    }
     // Check vertex-side shader bindings (VS=0, GS=2, TCS=3, TES=4, plus task/mesh/lean-geometry)
     NvShader *vsh[7] = { pr->sh[0], pr->sh[2], pr->sh[3], pr->sh[4], g_mtk.on ? g_mtk.ts : nil, g_mtk.on ? g_mtk.ms : nil, g_geo_mesh.on ? g_geo_mesh.lean : nil };
     int vst[7] = { 0, 2, 3, 4, 3, 0, 0 };
@@ -25790,14 +25823,14 @@ static void sb_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
             }
             switch (k) {
             case NVN_RB_CBUF: case NVN_RB_UBOP: case NVN_RB_SBUFP: {
-                if (b->reg >= 16) { why = SB_UNK; hit_st = g_sb_stages; break; }
+                if (b->reg >= 16) { why = SB_UNK; unk_kind = SB_UK_GLOB; hit_st = g_sb_stages; break; }
                 const p_bind_buf *u = k == NVN_RB_SBUFP ? &S.ssbo[st][b->reg] : &S.ubo[st][b->reg];
                 uint64_t len = k == NVN_RB_CBUF ? cb_len(sh, b->reg, u->size) : u->size;
                 MTLStages h = sb_w_hit(u->addr, len && u->addr <= UINT64_MAX - len ? u->addr + len : u->addr + 1);
                 if (h) { why = SB_HIT; hit_st |= h; }
                 break; }
             case NVN_RB_TEX: {
-                if (b->reg >= NTEX) { why = SB_UNK; hit_st = g_sb_stages; break; }
+                if (b->reg >= NTEX) { why = SB_UNK; unk_kind = SB_UK_BL; hit_st = g_sb_stages; break; }
                 if (g_sb_tex_wild) { why = SB_ALIAS; hit_st = g_sb_wild_st ? g_sb_wild_st : g_sb_stages; break; }
                 if (!g_sb_texn && !g_ad_n && !g_ad_all) break;
                 int tid = bound_tex_id(bound_tex(st, b->reg)); if (tid < 0) break;
@@ -25811,10 +25844,16 @@ static void sb_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
                         for (int j = 0; o && j < g_ad_n; j++) if (g_ad[j].owner == o && g_ad[j].tex != base) { why = SB_ALIAS; hit_st = g_sb_stages; break; } }
                 }
                 break; }
+            case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPU: case NVN_RB_SAMPI: case NVN_RB_SAMPD: case NVN_RB_SAMPA:
+            case NVN_RB_SAMPP: case NVN_RB_SAMPH: case NVN_RB_BORDER: case NVN_RB_PUSH:
             case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_DRV0: case NVN_RB_DRV2: case NVN_RB_CBSIZE: case NVN_RB_TBIAS: case NVN_RB_SBLEN:
                 break;
+            case NVN_RB_TEXU: case NVN_RB_TEXD: case NVN_RB_TEXA: case NVN_RB_TEXP: case NVN_RB_TEXH:
+            case NVN_RB_IMG: case NVN_RB_IMGU: case NVN_RB_IMGP: case NVN_RB_TBUF: case NVN_RB_TBUFU:
+            case NVN_RB_SBUFU: case NVN_RB_SBUFQ: case NVN_RB_TEXQUERY:
+                why = SB_UNK; unk_kind = SB_UK_BL; hit_st = g_sb_stages; break;
             default:
-                why = SB_UNK; hit_st = g_sb_stages; break;
+                why = SB_UNK; unk_kind = SB_UK_GLOB; hit_st = g_sb_stages; break;
             }
         }
     }
@@ -25865,7 +25904,13 @@ static void sb_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     if (why != SB_NONE) {
         if (!hit_st) hit_st = g_sb_stages ? g_sb_stages : (MTLStageDispatch | MTLStageBlit);
         if (why == SB_HIT) g_sb_bar_hit++;
-        else if (why == SB_UNK) g_sb_bar_unk++;
+        else if (why == SB_UNK) {
+            g_sb_bar_unk++;
+            if (unk_kind == SB_UK_OVER) g_sb_unk_over++;
+            else if (unk_kind == SB_UK_WILD) g_sb_unk_wild++;
+            else if (unk_kind == SB_UK_BL) g_sb_unk_bl++;
+            else g_sb_unk_glob++;
+        }
         else if (why == SB_VSW) g_sb_bar_vsw++;
         else if (why == SB_IND) g_sb_bar_ind++;
         else g_sb_bar_alias++;
