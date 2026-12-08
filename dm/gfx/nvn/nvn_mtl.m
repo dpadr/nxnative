@@ -668,6 +668,7 @@ static void *cl_dump(void *unused) {
         fprintf(f, "%llu\t%llu\t%s\t%u\t%s\t%u\t%llu\t%s\t%llu\t%llu\n", (unsigned long long)r->t, (unsigned long long)s->tid, s->name, r->frame, r->op < CL_NOPS ? cl_op_name[r->op] : "?", r->q,
                 (unsigned long long)r->cb, r->lbl ? cl_lbl(s, r->lbl) : "", (unsigned long long)r->fence, (unsigned long long)r->arg); }
     fclose(f); free(ix);
+    if (!k) MLOG("[RED] DM_NVN_CMDLOG: 0 rows in frames %llu-%llu (window never opened, or no thread recorded): the capture %s is empty", (unsigned long long)g_cl_fon, (unsigned long long)(g_cl_fon + g_cl_nf - 1), g_cl_path);
     MLOG("[cmdlog] clear batches not followed as texture writers: %llu", (unsigned long long)g_cl_clr_batch);
     MLOG("[cmdlog] wrote %llu rows (%d threads, dropped %llu + %llu, labels lost %llu, enc_ts_lost %llu missing %llu nowork %llu) for frames %llu-%llu to %s", (unsigned long long)k, ns, (unsigned long long)drop, (unsigned long long)atomic_load(&g_cl_lost), (unsigned long long)lbl_lost,
          (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork),
@@ -698,7 +699,7 @@ static void cl_frame(uint64_t f) {   // the frame boundary (mtl_set_frame)
     if (!g_dm_cl_on && f + 1 >= g_cl_f0 && !g_cl_slot[0].ch[0]) for (int i = 0; i < CL_PRE; i++) cl_alloc(&g_cl_slot[i]);
     if (!g_dm_cl_on && f + g_cl_npre >= g_cl_f0) { ce_heap(); g_cl_pre = f < g_cl_f0; g_cl_fon = f; g_cl_tail = !g_cl_pre; g_cl_rpend = NULL; g_cl_rfirst = 0; g_cl_rhs = g_cl_rhp = CL_H0; g_cl_rn = 0; g_dm_cl_on = 1; if (!g_cl_pre) cl_cond(); return; }
     if (g_dm_cl_on && g_cl_pre && f >= g_cl_f0) { g_cl_fon = f; g_cl_rpend = NULL; g_cl_rfirst = 0; g_cl_rhs = g_cl_rhp = CL_H0; g_cl_rn = 0; g_cl_pre = 0; g_cl_tail = 1; cl_cond(); return; }
-    if (g_dm_cl_on && f >= g_cl_fon + g_cl_nf) {
+    if (g_dm_cl_on && !g_cl_pre && f >= g_cl_fon + g_cl_nf) {   // the window counts from its first kept frame (g_cl_fon is reset at f0), never from the pre-roll start
         g_dm_cl_on = 0; g_cl_state = 0;
         pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
         if (pthread_create(&th, &at, cl_dump, NULL)) MLOG("[RED] DM_NVN_CMDLOG: no thread to write %s", g_cl_path);
