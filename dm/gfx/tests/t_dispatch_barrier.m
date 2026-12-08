@@ -12,10 +12,10 @@ static int checks, failed;
 #define CHECK(c, label) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s\n", label); } } while (0)
 #define EXPECT(label, want, got) do { checks++; long long w_ = (long long)(want), g_ = (long long)(got); if (w_ != g_) { failed++; fprintf(stderr, "FAIL: %s: expected %lld, got %lld\n", label, w_, g_); } } while (0)
 enum { N = 64 };
-static NvShader *kernel(id<MTLLibrary> lib, NSString *name) {
+static NvShader *kernel(id<MTLLibrary> lib, NSString *name, int rangeless) {
     NvShader *cs = [NvShader new]; cs->stage = 5; cs->fn = [lib newFunctionWithName:name]; cs->ae = [cs->fn newArgumentEncoderWithBufferIndex:0];
     cs->rf.tg[0] = cs->rf.tg[1] = cs->rf.tg[2] = 1; cs->rf.nb = 2; cs->rf.drv_read[0] = 1;
-    cs->rf.b[0] = (nvn_rbind){.kind=NVN_RB_SBUFP, .rw=1, .reg=0, .aid=0};
+    cs->rf.b[0] = rangeless ? (nvn_rbind){.kind=NVN_RB_SBUFQ, .rw=1, .off=0, .aid=0} : (nvn_rbind){.kind=NVN_RB_SBUFP, .rw=1, .reg=0, .aid=0};
     cs->rf.b[1] = (nvn_rbind){.kind=NVN_RB_DRV0, .aid=1};
     return cs;
 }
@@ -31,9 +31,11 @@ int main(void) { @autoreleasepool {
         "kernel void chain(constant Args &a [[buffer(0)]], uint3 p [[thread_position_in_grid]]) { if (!any(p != uint3(0))) a.buf[0] = a.buf[0] * 3u + 1u; }\n"
         "kernel void slot(constant Args &a [[buffer(0)]], uint3 p [[thread_position_in_grid]]) { if (!any(p != uint3(0))) a.buf[0] = a.buf[1] + 1u; }\n" options:nil error:&error];
     CHECK(lib != nil, "synthetic compute shaders compile"); if (!lib) return 1;
-    prog_t pc = {.serial=970001}, ps = {.serial=970002};
-    NvProg *chain = [NvProg new], *slot = [NvProg new]; chain->sh[5] = kernel(lib, @"chain"); slot->sh[5] = kernel(lib, @"slot");
-    serial_put(pc.serial, chain); serial_put(ps.serial, slot);
+    prog_t pc = {.serial=970001}, ps = {.serial=970002}, pcr = {.serial=970003}, psr = {.serial=970004};
+    NvProg *chain = [NvProg new], *slot = [NvProg new], *rchain = [NvProg new], *rslot = [NvProg new];
+    chain->sh[5] = kernel(lib, @"chain", 0); slot->sh[5] = kernel(lib, @"slot", 0);
+    rchain->sh[5] = kernel(lib, @"chain", 1); rslot->sh[5] = kernel(lib, @"slot", 1);
+    serial_put(pc.serial, chain); serial_put(ps.serial, slot); serial_put(pcr.serial, rchain); serial_put(psr.serial, rslot);
     size_t page = (size_t)getpagesize(), size = 4 * page;
     uint8_t *mem = NULL, *commands = NULL;
     if (posix_memalign((void **)&mem, page, size) || posix_memalign((void **)&commands, page, size)) return 1;
@@ -81,20 +83,25 @@ int main(void) { @autoreleasepool {
       EXPECT("a barrier between a dispatch and the copy that reads what it wrote", 1, mtl_blit_barriers() - b0);
       end("the dispatch and its copy complete"); EXPECT("the copy sees the dispatch", 2 * 3 + 1, word[512]); }
 
-    // 5. A binding whose reach is no range (no size). With the game's barriers between them, a chain runs in order in every mode; the full order (full mode, or
+    // 5. A binding whose reach is no range (NVN_RB_SBUFQ: pushed buffer address, no size). With the game's barriers between them, a chain runs in order in every mode; the full order (full mode, or
     // DM_NVN_DISPATCH_RANGELESS=0) puts a barrier between each, dispatch_enc_cs only where the game asked
     int unk = game && dbar_unknown_game();
     { word[0] = 1; int32_t bits = NVN_BARRIER_ORDER_PRIMITIVES_BIT;
       EMIT(OP_DISPATCH, one); EMIT(OP_BARRIER, bits); EMIT(OP_DISPATCH, one); EMIT(OP_BARRIER, bits); EMIT(OP_DISPATCH, one);
-      begin(); S.cprog = &pc; S.ssbo[5][0] = (p_bind_buf){.addr=(uint64_t)mem, .size=0};
+      begin(); S.cprog = &pcr; uint64_t addr = (uint64_t)mem; memcpy(S.push[1], &addr, 8);
       uint64_t b0 = mtl_blit_barriers(); RUN();
       EXPECT("a barrier before each rangeless dispatch the game ordered", 2, mtl_blit_barriers() - b0);
       end("the rangeless chain completes"); EXPECT("the chain runs in order", ((1 * 3 + 1) * 3 + 1) * 3 + 1, word[0]); }
 
     // 6. Rangeless dispatches into slots of their own, with no game barrier, then a dispatch with a range: none between them unless in the full order
     { for (int i = 0; i < 8; i++) { word[16 * i] = 0; word[16 * i + 1] = (uint32_t)i; }
-      begin(); S.cprog = &ps; uint64_t b0 = mtl_blit_barriers(), f0 = g_dbar_ufree;
-      for (int i = 0; i < 8; i++) { S.ssbo[5][0] = (p_bind_buf){.addr=(uint64_t)(mem + 64 * i), .size=i < 7 ? 0 : 64}; dispatch(&one); }
+      begin(); uint64_t b0 = mtl_blit_barriers(), f0 = g_dbar_ufree;
+      for (int i = 0; i < 8; i++) {
+          uint64_t addr = (uint64_t)(mem + 64 * i);
+          if (i < 7) { S.cprog = &psr; memcpy(S.push[1], &addr, 8); }
+          else { S.cprog = &ps; S.ssbo[5][0] = (p_bind_buf){.addr=addr, .size=64}; }
+          dispatch(&one);
+      }
       EXPECT("barriers between rangeless dispatches the game did not order", unk ? 0 : 7, mtl_blit_barriers() - b0);
       if (unk) EXPECT("counted as none", 7, g_dbar_ufree - f0);
       end("the rangeless slots complete"); int ok = 1; for (int i = 0; i < 8; i++) ok &= word[16 * i] == (uint32_t)i + 1;
@@ -103,7 +110,7 @@ int main(void) { @autoreleasepool {
     // 7. A fill, then a rangeless dispatch that reads it, then a copy of what it wrote: both ordered in every mode
     { word[0] = 0; word[512] = 0;
       struct { uint64_t source, destination, bytes; } copy = {(uint64_t)mem, (uint64_t)(mem + 2048), 4};
-      begin(); S.cprog = &pc; S.ssbo[5][0] = (p_bind_buf){.addr=(uint64_t)mem, .size=0};
+      begin(); S.cprog = &pcr; uint64_t addr = (uint64_t)mem; memcpy(S.push[1], &addr, 8);
       uint64_t b0 = mtl_blit_barriers();
       mtl_sub_fill((uint64_t)mem, 4, 4); dispatch(&one);
       EMIT(OP_COPY_B2B, copy); RUN();
