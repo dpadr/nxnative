@@ -659,7 +659,7 @@ static void *cl_dump(void *unused) {
     fprintf(f, "# T-301 step 2b: disp: a game dispatch, cb = x | y << 21 | z << 42 (0 indirect), fence = flags (1 indirect 2 game barrier 4 host engine 8 built-in) | guest barrier bits << 32, arg = kind | eid << 8, enc = compute key;\n"
                "#   prog: cb = draws or dispatches of one program in the encoder, enc = v<vs>/f<fs> or c<cs> (+over: fence 1); tread: q = 0 sampled 1 image 2 image written 3 overflow (cb) / bindless (fence), cb = texture serial,\n"
                "#   fence = eid that last wrote it; nq_prod: q = mode, cb = word, fence = value, arg = producer kind | eid << 8; store: cb = S4 slots stored (bit c0-7, 8 depth, 9 stencil), fence = not stored;\n"
-               "#   buf (buf=on): q = kind << 4 | access (kind 1 uniform 2 storage 3 vertex 4 index 5 indirect 6 command; access 1 r 2 w 3 rw, +8 merged), cb = guest address, fence = bytes, arg = kind | eid << 8; q 0: cb = merges, fence = storage addresses from memory (unresolved); tread writers include copies and clears into textures; pre=<n>: writer eids before the window have no enc_begin row\n"
+               "#   buf (buf=on): q = kind << 4 | access (kind 1 uniform 2 storage 3 vertex 4 index 5 indirect 6 command; access 1 r 2 w 3 rw, +8 merged), cb = guest address, fence = bytes, arg = kind | eid << 8 | dispatch ordinal in the encoder << 48; q 0: cb = merges, fence = storage addresses from memory (unresolved); tread writers include copies and clears into textures; pre=<n>: writer eids before the window have no enc_begin row\n"
                "#   barrier enc adds gbits=<guest NVN barrier bits since the last draw pass>; B labels end :c<copies>d<dispatches>\n");
     fprintf(f, "# enc_ts_lost %llu (ring full) enc_ts_missing %llu (a stamp not written on an encoder with work) enc_ts_nowork %llu (a stamp not written, no draw, dispatch or copy)\n",
             (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork));
@@ -8567,7 +8567,10 @@ static void cl_sw_set(uint64_t ser, uint64_t eid) { if (ser && eid) { unsigned i
 // update, counter report; noted after the command ran, against the encoder open then). Adjacent or overlapping ranges of one kind and access merge (per-draw uniform rings become
 // one row). A shader's addresses from memory (SBUFU, GMEM, SBUFQ) are counted in one row a encoder, q 0: cb = ranges merged on overflow, fence = such bindings, not resolved
 enum { CL_BF = 512 };
-static struct { uint64_t lo, hi; uint8_t q; } g_cl_bf[CL_BF]; static int g_cl_nbf; static uint32_t g_cl_bf_over, g_cl_bf_mem;
+static struct { uint64_t lo, hi; uint8_t q; } g_cl_bf[CL_BF]; static int g_cl_nbf; static uint32_t g_cl_bf_over, g_cl_bf_mem; static uint64_t g_cl_dord;
+// Game dispatches share a copy encoder (Ocarina of Time: ~6.5 a copy encoder), so a dispatch's ranges are flushed at the next one: arg bits 48-63 = the dispatch's ordinal in the
+// encoder (1 = its first; 0 = ranges before any dispatch, and draws), so dispatch-to-dispatch hazards inside one encoder are separable (texture reads stay per encoder)
+static void cl_buf_flush(uint64_t a) { for (int i = 0; i < g_cl_nbf; i++) cl_put_(CL_BUF, g_cl_bf[i].q, 0, g_cl_bf[i].lo, g_cl_bf[i].hi - g_cl_bf[i].lo, a | g_cl_dord << 48, NULL); g_cl_nbf = 0; }
 static void cl_note_buf(int kind, int acc, uint64_t lo, uint64_t n) {
     if (!g_ce_e || !lo || !n || n > (1ull << 40)) return;
     uint8_t q = (uint8_t)(kind << 4 | acc); uint64_t hi = lo + n;
@@ -8581,7 +8584,7 @@ static void cl_note_buf(int kind, int acc, uint64_t lo, uint64_t n) {
     if (lo < g_cl_bf[b].lo) g_cl_bf[b].lo = lo; if (hi > g_cl_bf[b].hi) g_cl_bf[b].hi = hi; g_cl_bf[b].q |= 8;
 }
 static void cl_acc_reset(void) {
-    g_cl_nbf = 0; g_cl_bf_over = g_cl_bf_mem = 0;
+    g_cl_nbf = 0; g_cl_bf_over = g_cl_bf_mem = 0; g_cl_dord = 0;
     for (int i = 0; i < g_cl_npg; i++) for (unsigned h = cl_h((uint64_t)(uintptr_t)g_cl_pg[i].pr, CL_PGH); g_cl_pgh[h]; h = (h + 1) & (CL_PGH - 1)) g_cl_pgh[h] = 0;
     for (int i = 0; i < g_cl_ntr; i++) for (unsigned h = cl_h(g_cl_tr[i].ser, CL_TRH); g_cl_trh[h]; h = (h + 1) & (CL_TRH - 1)) g_cl_trh[h] = 0;
     g_cl_npg = g_cl_ntr = 0; g_cl_pg_over = g_cl_tr_over = g_cl_tr_bindless = 0; }
@@ -8590,7 +8593,7 @@ static void cl_acc_flush(uint64_t a) {   // prog: cb = draws / dispatches, enc =
     if (g_cl_pg_over) cl_put_(CL_PROG, 0, 0, g_cl_pg_over, 1, a, "+over");
     for (int i = 0; i < g_cl_ntr; i++) cl_put_(CL_TREAD, g_cl_tr[i].img, 0, g_cl_tr[i].ser, g_cl_tr[i].w, a, NULL);
     if (g_cl_tr_over || g_cl_tr_bindless) cl_put_(CL_TREAD, 3, 0, g_cl_tr_over, g_cl_tr_bindless, a, "over;bindless");   // fence = bindless bindings (handles in memory) of its programs, unresolved
-    for (int i = 0; i < g_cl_nbf; i++) cl_put_(CL_BUF, g_cl_bf[i].q, 0, g_cl_bf[i].lo, g_cl_bf[i].hi - g_cl_bf[i].lo, a, NULL);
+    cl_buf_flush(a);
     if (g_cl_bf_over || g_cl_bf_mem) cl_put_(CL_BUF, 0, 0, g_cl_bf_over, g_cl_bf_mem, a, "over;mem");
     cl_acc_reset();
 }
@@ -21375,7 +21378,7 @@ static __attribute__((noinline)) void cl_disp(NvShader *cs, const p_dispatch *dp
     char k[12]; snprintf(k, sizeof k, "%.8s", cs->key);
     cl_put_(CL_DISP, 0, 0, dp->ind ? 0 : (uint64_t)(dp->x & 0x1fffff) | (uint64_t)(dp->y & 0x1fffff) << 21 | (uint64_t)(dp->z & 0x1fffff) << 42, flags | (dp->ind ? 1 : 0) | (uint64_t)gbits << 32, a, k);
     if (g_ce_e && !(flags & 4)) { int first = cl_note_prog((__bridge const void *)cs, cs->key, NULL); cl_shader_reads(cs, 5, first);
-        if (g_cl_buf) { cl_shader_bufs(cs, 5, first); if (dp->ind) cl_note_buf(5, 1, dp->ind, 12); } }   // T-301 step 3B
+        if (g_cl_buf) { cl_buf_flush(a); g_cl_dord++; cl_shader_bufs(cs, 5, first); if (dp->ind) cl_note_buf(5, 1, dp->ind, 12); } }   // T-301 step 3B: one step per dispatch
 }
 static inline int sh_buf_list(NvShader *sh, const uint8_t **l) { sh_lists(sh); *l = sh->buf_idx; return sh->buf_n; }
 // The buffers a stage of a draw or dispatch binds, from the reflection: uniform and storage slots (storage access from its "rw"), addresses kept in memory counted once per program
