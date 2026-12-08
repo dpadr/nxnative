@@ -454,9 +454,9 @@ static void commit_thread_name(char *th, size_t n) {
 // the window and a detached thread merges the rows by time after the window's last completions (150 ms). Off: one flag read per hook. In the window encoder labels are forced on
 // (enc_label_on) and each Metal 4 commit gets labels f<frame>.c<serial> and a feedback handler for its done row. Row meanings are in the file's header
 enum { CL_ENC_B, CL_ENC_E, CL_COMMIT, CL_DONE, CL_WAIT_EV, CL_SIGNAL_EV, CL_FWAIT_B, CL_FWAIT_E, CL_SYNC_B, CL_SYNC_E, CL_PRESENT, CL_RES_COMMIT, CL_GPU_ENC, CL_CB_DONE, CL_SUBMIT, CL_FLUSH,
-       CL_PASS, CL_BARRIER, CL_NQ_SIG, CL_NQ_WAIT, CL_GATE_SIG, CL_GATE_WAKE, CL_GATE_EXEC, CL_CPU_ENC, CL_COND, CL_GPU_MID, CL_RKEY, CL_DISP, CL_PROG, CL_TREAD, CL_NQ_PROD, CL_STORE, CL_NOPS };   // T-301: the one capture's rows
+       CL_PASS, CL_BARRIER, CL_NQ_SIG, CL_NQ_WAIT, CL_GATE_SIG, CL_GATE_WAKE, CL_GATE_EXEC, CL_CPU_ENC, CL_COND, CL_GPU_MID, CL_RKEY, CL_DISP, CL_PROG, CL_TREAD, CL_NQ_PROD, CL_STORE, CL_BUF, CL_NOPS };   // T-301: the one capture's rows
 static const char *const cl_op_name[CL_NOPS] = { "enc_begin", "enc_end", "commit", "done", "wait_ev", "signal_ev", "fence_wait_b", "fence_wait_e", "syncwait_b", "syncwait_e", "present", "res_commit", "gpu_enc", "cb_done", "submit", "flush",
-    "pass", "barrier", "nq_sig", "nq_wait", "gate_sig", "gate_wake", "gate_exec", "cpu_enc", "cond", "gpu_mid", "rkey", "disp", "prog", "tread", "nq_prod", "store" };
+    "pass", "barrier", "nq_sig", "nq_wait", "gate_sig", "gate_wake", "gate_exec", "cpu_enc", "cond", "gpu_mid", "rkey", "disp", "prog", "tread", "nq_prod", "store", "buf" };
 typedef struct { uint64_t t, cb, fence, arg; uint32_t frame, lbl; uint8_t op, q; uint16_t pad; } cl_row;   // 48 bytes
 // Rows per thread grow in chunks of CL_CHROWS (3 MB), the next allocated when a thread's row count reaches it, so a window never drops rows (fixed sizes did: 1024 rows a frame
 // filled the replay thread by frame 129 of 300 at Castle Town, 217 at Donkey Kong Bananza; that thread writes about 2,400 rows a frame at Castle Town and Kokiri, more with
@@ -465,6 +465,9 @@ typedef struct { uint64_t t, cb, fence, arg; uint32_t frame, lbl; uint8_t op, q;
 enum { CL_CHROWS = 1 << 16, CL_CHUNKS = 512, CL_SLOTS = 16, CL_PRE = 8, CL_ARCH = 1 << 20, CL_ARCHN = 64, CL_HASH = 1 << 15, CL_PROBE = 64 };
 typedef struct { cl_row *ch[CL_CHUNKS]; char *ar[CL_ARCHN]; uint32_t n, drop, an, nar, lbl_lost; uint64_t tid; char name[64]; uint32_t hash[CL_HASH]; } cl_slot;
 static cl_slot g_cl_slot[CL_SLOTS]; static _Atomic int g_cl_nslot; static _Atomic uint64_t g_cl_lost, g_cl_cbser, g_ce_lost, g_ce_nots, g_ce_nowork;   // ce: encoders left unstamped (ring full) / with work but a stamp read 0 / no work and a stamp read 0 (an empty pass never passes its stamp points)
+// T-301 step 3B: pre=<frames> opens the capture that many frames early with rows discarded (g_cl_pre), so the texture writer map (cl_sw_set) and the eids hold the writers of
+// textures that are drawn before the window and read in it (a writer eid with no enc_begin row in the file = written before the window); buf=on logs buffer ranges (CL_BUF)
+static int g_cl_pre, g_cl_buf; static uint64_t g_cl_npre, g_cl_clr_batch;   // clr_batch: batched texture clears, whose textures are not followed as writers
 int g_dm_cl_on; static volatile int g_cl_tail; static int g_cl_state = -1; static uint64_t g_cl_f0, g_cl_nf, g_cl_fon; static char g_cl_path[1024];
 static __thread cl_slot *t_cl; static __thread int t_cl_none;
 static _Atomic uint64_t g_cur_frame;
@@ -487,6 +490,7 @@ static uint32_t cl_intern(cl_slot *s, const char *str) {   // a label's place + 
     return v;
 }
 static void cl_put_(int op, int q, uint64_t t, uint64_t cb, uint64_t fence, uint64_t arg, const char *lbl) {
+    if (__builtin_expect(g_cl_pre, 0)) return;   // pre-roll: writers are tracked, rows are not kept
     cl_slot *s = t_cl;
     if (__builtin_expect(!s, 0)) {
         if (t_cl_none) { atomic_fetch_add_explicit(&g_cl_lost, 1, memory_order_relaxed); return; }
@@ -655,6 +659,7 @@ static void *cl_dump(void *unused) {
     fprintf(f, "# T-301 step 2b: disp: a game dispatch, cb = x | y << 21 | z << 42 (0 indirect), fence = flags (1 indirect 2 game barrier 4 host engine 8 built-in) | guest barrier bits << 32, arg = kind | eid << 8, enc = compute key;\n"
                "#   prog: cb = draws or dispatches of one program in the encoder, enc = v<vs>/f<fs> or c<cs> (+over: fence 1); tread: q = 0 sampled 1 image 2 image written 3 overflow (cb) / bindless (fence), cb = texture serial,\n"
                "#   fence = eid that last wrote it; nq_prod: q = mode, cb = word, fence = value, arg = producer kind | eid << 8; store: cb = S4 slots stored (bit c0-7, 8 depth, 9 stencil), fence = not stored;\n"
+               "#   buf (buf=on): q = kind << 4 | access (kind 1 uniform 2 storage 3 vertex 4 index 5 indirect 6 command; access 1 r 2 w 3 rw, +8 merged), cb = guest address, fence = bytes, arg = kind | eid << 8; q 0: cb = merges, fence = storage addresses from memory (unresolved); tread writers include copies and clears into textures; pre=<n>: writer eids before the window have no enc_begin row\n"
                "#   barrier enc adds gbits=<guest NVN barrier bits since the last draw pass>; B labels end :c<copies>d<dispatches>\n");
     fprintf(f, "# enc_ts_lost %llu (ring full) enc_ts_missing %llu (a stamp not written on an encoder with work) enc_ts_nowork %llu (a stamp not written, no draw, dispatch or copy)\n",
             (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork));
@@ -663,6 +668,7 @@ static void *cl_dump(void *unused) {
         fprintf(f, "%llu\t%llu\t%s\t%u\t%s\t%u\t%llu\t%s\t%llu\t%llu\n", (unsigned long long)r->t, (unsigned long long)s->tid, s->name, r->frame, r->op < CL_NOPS ? cl_op_name[r->op] : "?", r->q,
                 (unsigned long long)r->cb, r->lbl ? cl_lbl(s, r->lbl) : "", (unsigned long long)r->fence, (unsigned long long)r->arg); }
     fclose(f); free(ix);
+    MLOG("[cmdlog] clear batches not followed as texture writers: %llu", (unsigned long long)g_cl_clr_batch);
     MLOG("[cmdlog] wrote %llu rows (%d threads, dropped %llu + %llu, labels lost %llu, enc_ts_lost %llu missing %llu nowork %llu) for frames %llu-%llu to %s", (unsigned long long)k, ns, (unsigned long long)drop, (unsigned long long)atomic_load(&g_cl_lost), (unsigned long long)lbl_lost,
          (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork),
          (unsigned long long)g_cl_fon, (unsigned long long)(g_cl_fon + g_cl_nf - 1), g_cl_path);
@@ -678,14 +684,20 @@ static void cl_frame(uint64_t f) {   // the frame boundary (mtl_set_frame)
         const char *ctl = getenv("DM_CTL");
         if (!strncmp(e + used, ":mid=", 5)) {   // T-301: the render passes' mid stamp, Relaxed (default), Precise or off
             const char *m = e + used + 5; g_cl_mid = !strncmp(m, "precise", 7) ? 2 : !strncmp(m, "off", 3) ? 0 : 1; used += 5 + (int)strcspn(m, ":"); }
+        for (;;) {   // T-301 step 3B options, in any order: pre=<frames>, buf=on|off
+            if (!strncmp(e + used, ":pre=", 5)) { g_cl_npre = strtoull(e + used + 5, NULL, 10); used += 5 + (int)strcspn(e + used + 5, ":"); }
+            else if (!strncmp(e + used, ":buf=", 5)) { g_cl_buf = !strncmp(e + used + 5, "on", 2); used += 5 + (int)strcspn(e + used + 5, ":"); }
+            else break; }
+        if (g_cl_npre > a) g_cl_npre = a;
         if (e[used] == ':' && e[used + 1]) snprintf(g_cl_path, sizeof g_cl_path, "%s", e + used + 1);
         else if (ctl && *ctl) { char d[1024]; snprintf(d, sizeof d, "%s", ctl); snprintf(g_cl_path, sizeof g_cl_path, "%s/cmdlog.tsv", dirname(d)); }
         else snprintf(g_cl_path, sizeof g_cl_path, "/tmp/dmhost-%d-cmdlog.tsv", getpid());
-        g_cl_state = 1; MLOG("DM_NVN_CMDLOG: command-buffer operations from frame %llu for %llu frames to %s (render pass mid stamp %s)", a, b, g_cl_path, g_cl_mid == 2 ? "Precise" : g_cl_mid ? "Relaxed" : "off");
+        g_cl_state = 1; MLOG("DM_NVN_CMDLOG: command-buffer operations from frame %llu for %llu frames to %s (render pass mid stamp %s, writers from %llu frames before, buffer ranges %s)", a, b, g_cl_path, g_cl_mid == 2 ? "Precise" : g_cl_mid ? "Relaxed" : "off", (unsigned long long)g_cl_npre, g_cl_buf ? "on" : "off");
     }
     if (g_cl_state != 1) return;
     if (!g_dm_cl_on && f + 1 >= g_cl_f0 && !g_cl_slot[0].ch[0]) for (int i = 0; i < CL_PRE; i++) cl_alloc(&g_cl_slot[i]);
-    if (!g_dm_cl_on && f >= g_cl_f0) { ce_heap(); g_cl_fon = f; g_cl_tail = 1; g_cl_rpend = NULL; g_cl_rfirst = 0; g_cl_rhs = g_cl_rhp = CL_H0; g_cl_rn = 0; g_dm_cl_on = 1; cl_cond(); return; }
+    if (!g_dm_cl_on && f + g_cl_npre >= g_cl_f0) { ce_heap(); g_cl_pre = f < g_cl_f0; g_cl_fon = f; g_cl_tail = !g_cl_pre; g_cl_rpend = NULL; g_cl_rfirst = 0; g_cl_rhs = g_cl_rhp = CL_H0; g_cl_rn = 0; g_dm_cl_on = 1; if (!g_cl_pre) cl_cond(); return; }
+    if (g_dm_cl_on && g_cl_pre && f >= g_cl_f0) { g_cl_fon = f; g_cl_rpend = NULL; g_cl_rfirst = 0; g_cl_rhs = g_cl_rhp = CL_H0; g_cl_rn = 0; g_cl_pre = 0; g_cl_tail = 1; cl_cond(); return; }
     if (g_dm_cl_on && f >= g_cl_fon + g_cl_nf) {
         g_dm_cl_on = 0; g_cl_state = 0;
         pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
@@ -8549,7 +8561,27 @@ static struct { uint64_t ser, w; uint8_t img; } g_cl_tr[CL_TR]; static int g_cl_
 static struct { uint64_t ser, eid; } g_cl_sw[CL_SW]; static uint64_t g_cl_ngd, g_cl_ngd0;
 static uint64_t cl_sw_get(uint64_t ser) { unsigned i = (unsigned)(ser % CL_SW); return ser && g_cl_sw[i].ser == ser ? g_cl_sw[i].eid : 0; }
 static void cl_sw_set(uint64_t ser, uint64_t eid) { if (ser && eid) { unsigned i = (unsigned)(ser % CL_SW); g_cl_sw[i].ser = ser; g_cl_sw[i].eid = eid; } }
+// T-301 step 3B (buf=on): the buffer ranges an encoder reads and writes, by guest address, flushed at its end as buf rows: q = kind << 4 | access (1 read, 2 write, 3 read-write
+// or storage the reflection does not call read-only; 8: merged on overflow, so the range may span bytes it did not touch), cb = lo, fence = bytes, arg = kind | eid << 8.
+// Kinds: 1 uniform (slot or pointer binding), 2 storage, 3 vertex (every bound stream), 4 index, 5 indirect arguments, 6 a command's own read or write (copy, fill, uniform
+// update, counter report; noted after the command ran, against the encoder open then). Adjacent or overlapping ranges of one kind and access merge (per-draw uniform rings become
+// one row). A shader's addresses from memory (SBUFU, GMEM, SBUFQ) are counted in one row a encoder, q 0: cb = ranges merged on overflow, fence = such bindings, not resolved
+enum { CL_BF = 512 };
+static struct { uint64_t lo, hi; uint8_t q; } g_cl_bf[CL_BF]; static int g_cl_nbf; static uint32_t g_cl_bf_over, g_cl_bf_mem;
+static void cl_note_buf(int kind, int acc, uint64_t lo, uint64_t n) {
+    if (!g_ce_e || !lo || !n || n > (1ull << 40)) return;
+    uint8_t q = (uint8_t)(kind << 4 | acc); uint64_t hi = lo + n;
+    for (int i = g_cl_nbf - 1; i >= 0 && i >= g_cl_nbf - 8; i--) if ((g_cl_bf[i].q & 0xf7) == q && lo <= g_cl_bf[i].hi && hi >= g_cl_bf[i].lo) {
+        if (lo < g_cl_bf[i].lo) g_cl_bf[i].lo = lo; if (hi > g_cl_bf[i].hi) g_cl_bf[i].hi = hi; return; }
+    if (g_cl_nbf < CL_BF) { g_cl_bf[g_cl_nbf].lo = lo; g_cl_bf[g_cl_nbf].hi = hi; g_cl_bf[g_cl_nbf++].q = q; return; }
+    int b = -1; uint64_t bd = UINT64_MAX;   // full: merge into the nearest range of the same kind and access
+    for (int i = 0; i < g_cl_nbf; i++) if ((g_cl_bf[i].q & 0xf7) == q) { uint64_t d = lo > g_cl_bf[i].hi ? lo - g_cl_bf[i].hi : g_cl_bf[i].lo > hi ? g_cl_bf[i].lo - hi : 0; if (d < bd) bd = d, b = i; }
+    g_cl_bf_over++;
+    if (b < 0) b = g_cl_nbf - 1, g_cl_bf[b].q = q;   // no range of its kind: the last one gives way (counted)
+    if (lo < g_cl_bf[b].lo) g_cl_bf[b].lo = lo; if (hi > g_cl_bf[b].hi) g_cl_bf[b].hi = hi; g_cl_bf[b].q |= 8;
+}
 static void cl_acc_reset(void) {
+    g_cl_nbf = 0; g_cl_bf_over = g_cl_bf_mem = 0;
     for (int i = 0; i < g_cl_npg; i++) for (unsigned h = cl_h((uint64_t)(uintptr_t)g_cl_pg[i].pr, CL_PGH); g_cl_pgh[h]; h = (h + 1) & (CL_PGH - 1)) g_cl_pgh[h] = 0;
     for (int i = 0; i < g_cl_ntr; i++) for (unsigned h = cl_h(g_cl_tr[i].ser, CL_TRH); g_cl_trh[h]; h = (h + 1) & (CL_TRH - 1)) g_cl_trh[h] = 0;
     g_cl_npg = g_cl_ntr = 0; g_cl_pg_over = g_cl_tr_over = g_cl_tr_bindless = 0; }
@@ -8558,6 +8590,8 @@ static void cl_acc_flush(uint64_t a) {   // prog: cb = draws / dispatches, enc =
     if (g_cl_pg_over) cl_put_(CL_PROG, 0, 0, g_cl_pg_over, 1, a, "+over");
     for (int i = 0; i < g_cl_ntr; i++) cl_put_(CL_TREAD, g_cl_tr[i].img, 0, g_cl_tr[i].ser, g_cl_tr[i].w, a, NULL);
     if (g_cl_tr_over || g_cl_tr_bindless) cl_put_(CL_TREAD, 3, 0, g_cl_tr_over, g_cl_tr_bindless, a, "over;bindless");   // fence = bindless bindings (handles in memory) of its programs, unresolved
+    for (int i = 0; i < g_cl_nbf; i++) cl_put_(CL_BUF, g_cl_bf[i].q, 0, g_cl_bf[i].lo, g_cl_bf[i].hi - g_cl_bf[i].lo, a, NULL);
+    if (g_cl_bf_over || g_cl_bf_mem) cl_put_(CL_BUF, 0, 0, g_cl_bf_over, g_cl_bf_mem, a, "over;mem");
     cl_acc_reset();
 }
 static int cl_note_prog(const void *pr, const char *k1, const char *k2) {   // 1: first time in this encoder
@@ -8568,6 +8602,7 @@ static int cl_note_prog(const void *pr, const char *k1, const char *k2) {   // 1
     if (k2) snprintf(g_cl_pg[g_cl_npg].key, sizeof g_cl_pg[0].key, "v%.8s/f%.8s", k1 ? k1 : "-", k2); else snprintf(g_cl_pg[g_cl_npg].key, sizeof g_cl_pg[0].key, "c%.8s", k1 ? k1 : "-");
     g_cl_npg++; return 1;
 }
+static void cl_tex_written(const tex_t *t) { if (t && g_ce_e) cl_sw_set(t->serial, g_ce_cur); }   // a copy or clear into a texture, after it ran: its encoder is the writer
 static void cl_note_tex(uint64_t ser, int img) {
     if (!ser || !g_ce_e) return;
     unsigned h = cl_h(ser, CL_TRH);
@@ -21321,10 +21356,16 @@ static __attribute__((noinline)) void cl_shader_reads(NvShader *sh, int st, int 
         cl_note_tex(tid_ser(bound_tex_id(h)), img);
     }
 }
-static __attribute__((noinline)) void cl_draw_note(NvProg *pr) {
+static void cl_shader_bufs(NvShader *sh, int st, int first);
+static __attribute__((noinline)) void cl_draw_note(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     if (!g_ce_e || !pr) return;
     int first = cl_note_prog((__bridge const void *)pr, pr->sh[0] ? pr->sh[0]->key : NULL, pr->sh[1] ? pr->sh[1]->key : "-");
     for (int st = 0; st < 5; st++) if (pr->sh[st]) cl_shader_reads(pr->sh[st], st, first);
+    if (!g_cl_buf) return;   // T-301 step 3B
+    for (int st = 0; st < 5; st++) if (pr->sh[st]) cl_shader_bufs(pr->sh[st], st, first);
+    for (int i = 0; i < 16; i++) if (S.vbuf[i].address && S.vbuf[i].size) cl_note_buf(3, 1, S.vbuf[i].address, S.vbuf[i].size);
+    if (di) { if (!di->ind) cl_note_buf(4, 1, di->ibuf, (uint64_t)di->count * (di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4)); else cl_note_buf(5, 1, di->ind, 20); }
+    else if (dw && dw->ind) cl_note_buf(5, 1, dw->ind, 16);
 }
 // disp (T-301 step 2b): a game dispatch. cb = x | y << 21 | z << 42 (0: indirect), fence = flags (1 indirect, 2 the game's barrier ordered it, 4 a host engine took it over
 // (NDVE / MetalFX), 8 built-in kernel) | guest barrier bits pending << 32, arg = kind | eid << 8 of the encoder it went into (0: none), enc = compute key
@@ -21333,9 +21374,20 @@ static __attribute__((noinline)) void cl_disp(NvShader *cs, const p_dispatch *dp
     uint64_t a = g_ce_e ? (uint64_t)(uint8_t)g_ce[g_ce_cur % CE_ENC].kind | g_ce_cur << 8 : 0;
     char k[12]; snprintf(k, sizeof k, "%.8s", cs->key);
     cl_put_(CL_DISP, 0, 0, dp->ind ? 0 : (uint64_t)(dp->x & 0x1fffff) | (uint64_t)(dp->y & 0x1fffff) << 21 | (uint64_t)(dp->z & 0x1fffff) << 42, flags | (dp->ind ? 1 : 0) | (uint64_t)gbits << 32, a, k);
-    if (g_ce_e && !(flags & 4)) { int first = cl_note_prog((__bridge const void *)cs, cs->key, NULL); cl_shader_reads(cs, 5, first); }
+    if (g_ce_e && !(flags & 4)) { int first = cl_note_prog((__bridge const void *)cs, cs->key, NULL); cl_shader_reads(cs, 5, first);
+        if (g_cl_buf) { cl_shader_bufs(cs, 5, first); if (dp->ind) cl_note_buf(5, 1, dp->ind, 12); } }   // T-301 step 3B
 }
 static inline int sh_buf_list(NvShader *sh, const uint8_t **l) { sh_lists(sh); *l = sh->buf_idx; return sh->buf_n; }
+// The buffers a stage of a draw or dispatch binds, from the reflection: uniform and storage slots (storage access from its "rw"), addresses kept in memory counted once per program
+static __attribute__((noinline)) void cl_shader_bufs(NvShader *sh, int st, int first) {
+    const uint8_t *l; int n = sh_buf_list(sh, &l);
+    for (int k = 0; k < n; k++) {
+        const nvn_rbind *b = &sh->rf.b[l[k]];
+        if ((b->kind == NVN_RB_CBUF || b->kind == NVN_RB_UBOP) && b->reg < 16) cl_note_buf(1, 1, S.ubo[st][b->reg].addr, S.ubo[st][b->reg].size);
+        else if (b->kind == NVN_RB_SBUFP && b->reg < 16) cl_note_buf(2, b->rw ? 3 : 1, S.ssbo[st][b->reg].addr, S.ssbo[st][b->reg].size);
+        else if (first && (b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_GMEM)) g_cl_bf_mem++;
+    }
+}
 // The texture slots (bit per slot 0-255) whose attachment this draw reads from the tile; 0 = none (then g_fb_tfn and the rest are not this draw's)
 // The game's last fragment-ordering barrier in this target sequence had ORDER_FRAGMENTS_TILED without ORDER_FRAGMENTS or ORDER_PRIMITIVES: by NVN's contract, later fragments
 // read earlier results only at their own position, so a sample of an attachment that the chain could not prove is this pixel's ('tiled' fetch calls, for shaders bf_want.tsv lists)
@@ -23619,7 +23671,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
         if (g_enc_vis) { enc_r_visibility(en, MTLVisibilityResultModeDisabled, 0); g_enc_vis = 0; } }
     g_stat_draw++; g_ua_rp_bar = g_fb_bar;
     if (enc_label_on() && !g_el_draws++ && pr->sh[1]) { memcpy(g_el_key, pr->sh[1]->key, 8); g_el_key[8] = 0; }
-    if (__builtin_expect(g_dm_cl_on, 0)) cl_draw_note(pr);   // T-301 prog / tread
+    if (__builtin_expect(g_dm_cl_on, 0)) cl_draw_note(pr, dw, di);   // T-301 prog / tread / buf
     if (__builtin_expect(passdump(), 0)) draw_passdump_cold(pr, dw, di, prim, g_ed.sc, tw, th);
     g_kd_force = 0;
     udc_note_draw(pr, raster_mask);
@@ -26685,6 +26737,7 @@ void mtl_exec(const uint8_t *p) {
                         if (g_enc && !g_enc_has_vis) { PD("M %llu occlusion query counting starts at a report: render pass split here", g_stat_pass); rp_end(); } }
                     nvn_shadow_arm(ad, 16); hw_note(ad); post((post_op){3, NULL, VIS_REPORT, 0, ad, (uint32_t)t, vis_snapshot()}); vis_clear(); vis_need_scan(p + h.size); }   // written at completion, as a counter report
                 else mtl_sub_counter(ad, (uint32_t)t);
+                if (__builtin_expect(g_dm_cl_on && g_cl_buf, 0)) cl_note_buf(6, 2, ad, 16);
                 break; }
             case OP_RENDER_COND: { const p_render_cond *rc = a;   // SetRenderEnable / SetRenderEnableConditional (hle_nvn.c)
                 if (rc->mode >= 2) { g_rc_skip = rc->mode == 3; PD("E %llu render enable %d", g_stat_pass, rc->mode == 2); }
@@ -26701,13 +26754,15 @@ void mtl_exec(const uint8_t *p) {
                     // here, so the continuation is begun with the buffer and its samples are counted (they used not to be: RED "occlusion query counting began in a pass without a visibility buffer")
                     if (g_enc && !g_enc_has_vis) { PD("M %llu occlusion query counting starts: render pass split here", g_stat_pass); rp_end(); } }
                 break; }
-            case OP_CLEAR_BUF: { const p_clear_buf *cb = a; mtl_sub_fill(cb->addr, cb->size, cb->value); break; }
+            case OP_CLEAR_BUF: { const p_clear_buf *cb = a; mtl_sub_fill(cb->addr, cb->size, cb->value); if (__builtin_expect(g_dm_cl_on && g_cl_buf, 0)) cl_note_buf(6, 2, cb->addr, cb->size); break; }
             case OP_COPY_B2B: { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8);
-                PD("Y copy_b2b cmd=%p src=%#llx dst=%#llx bytes=%llu", p, (unsigned long long)s_, (unsigned long long)d, (unsigned long long)n); sub_copy(s_, d, n, 1); break; }
+                PD("Y copy_b2b cmd=%p src=%#llx dst=%#llx bytes=%llu", p, (unsigned long long)s_, (unsigned long long)d, (unsigned long long)n); sub_copy(s_, d, n, 1);
+                if (__builtin_expect(g_dm_cl_on && g_cl_buf, 0)) { cl_note_buf(6, 1, s_, n); cl_note_buf(6, 2, d, n); } break; }
             case OP_UPDATE_UB: { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8);
                 if (p == g_mdx_stop) { g_mdx_epoch++; g_mdx_stop = NULL; }   // it writes a record or count that masked copies were made of (mdx_run)
                 PD("Y update_ub cmd=%p src=%#llx dst=%#llx bytes=%llu f=%g,%g,%g,%g", p, (unsigned long long)((const uint8_t *)a + 16), (unsigned long long)d, (unsigned long long)n,
-                   n >= 4 ? ((const float *)((const uint8_t *)a + 16))[0] : 0.f, n >= 8 ? ((const float *)((const uint8_t *)a + 16))[1] : 0.f, n >= 12 ? ((const float *)((const uint8_t *)a + 16))[2] : 0.f, n >= 16 ? ((const float *)((const uint8_t *)a + 16))[3] : 0.f); mtl_sub_update((const uint8_t *)a + 16, d, n); break; }
+                   n >= 4 ? ((const float *)((const uint8_t *)a + 16))[0] : 0.f, n >= 8 ? ((const float *)((const uint8_t *)a + 16))[1] : 0.f, n >= 12 ? ((const float *)((const uint8_t *)a + 16))[2] : 0.f, n >= 16 ? ((const float *)((const uint8_t *)a + 16))[3] : 0.f); mtl_sub_update((const uint8_t *)a + 16, d, n);
+                if (__builtin_expect(g_dm_cl_on && g_cl_buf, 0)) cl_note_buf(6, 2, d, n); break; }
             case OP_SET_RT: {
                 const p_set_rt *r = a; g_setrt_n++; g_split_resume = 0;   // a split's resume is for its own pass only
                 int pend = R.clear_d || R.clear_s; for (int i = 0; i < 8; i++) pend |= R.clear_c[i];
@@ -26830,15 +26885,15 @@ void mtl_exec(const uint8_t *p) {
                 state_op(h.op, a); tf_state_gpu(b); break; }
             case OP_PRIM_RESTART: state_op(h.op, a); break;
             case OP_RAST_DISCARD: PD("Y rasterizer discard %d", ((const p_rast_discard *)a)->on); state_op(h.op, a); break;
-            case OP_COPY_B2T: g_fb_tiled_bar = 0; copy_b2t(a, h.size); break;
+            case OP_COPY_B2T: g_fb_tiled_bar = 0; copy_b2t(a, h.size); if (__builtin_expect(g_dm_cl_on, 0)) cl_tex_written(((const p_copy_b2t *)a)->tex); break;   // T-301 step 3B: tread writers
             case OP_COPY_T2B: g_fb_tiled_bar = 0; copy_t2b(a, h.size); break;
-            case OP_COPY_T2T: g_fb_tiled_bar = 0; copy_t2t(a); break;
+            case OP_COPY_T2T: g_fb_tiled_bar = 0; copy_t2t(a); if (__builtin_expect(g_dm_cl_on, 0)) cl_tex_written(((const p_copy_t2t *)a)->dst); break;
             case OP_DRAW_TEX: g_fb_tiled_bar = 0; draw_tex(a); break;
             case OP_CLEAR_TEX: {
                 g_fb_tiled_bar = 0;
                 const uint8_t *next = clear_tex_batch(p);
-                if (next != p) { p = next; continue; }
-                clear_tex(a);
+                if (next != p) { if (__builtin_expect(g_dm_cl_on, 0)) g_cl_clr_batch++; p = next; continue; }   // a batch's textures are not followed (counted)
+                clear_tex(a); if (__builtin_expect(g_dm_cl_on, 0)) cl_tex_written(((const p_clear_tex *)a)->tex);
                 break; }
             case OP_DLSS: g_fb_tiled_bar = 0; dlss_eval(a); break;
             case OP_AS_BUILD: as_exec_build(a); break;
