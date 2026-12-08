@@ -16406,14 +16406,17 @@ static void pids_add(pool_ids *l, pool_bits *b, int base, int id_) {   // dead: 
     uint64_t m = 1ull << (at & 63); if (b->w[at >> 6] & m) return;
     b->w[at >> 6] |= m; ids_push(l, id_);
 }
-// trans: on once. Past POOL_IDS_MAX, or twice the list last made, the IDs before keep (those an earlier patch or scan put on) that no longer hold a retired view come off first, by
-// the checks the old way ran at every patch; IDs this patch found are kept as it found them (a list made again whole keeps all: keep 0, as before)
+// trans compaction: the IDs before keep (those an earlier patch or scan put on) that no longer hold a retired view come off, by the checks the old way ran at every patch.
+// A patch runs it once, before its loop, as the old way did (pool_entry's side effects, e.g. an eviction's treg_drop_views, must not take an old ID off mid-patch)
+static void pids_trans_compact(pool_ids *l, pool_bits *b, int base, int *n0, int keep) {
+    int m = 0; for (int k = 0; k < l->n; k++) { int x = l->v[k], at = x - base; if (k >= keep || treg_trans_live(x)) l->v[m++] = x; else if (at >= 0 && at < b->nbits) b->w[at >> 6] &= ~(1ull << (at & 63)); }
+    l->n = m; *n0 = m;
+}
+// trans: on once. Past POOL_IDS_MAX, or twice the list last made, compacted first (a list made again whole keeps all: keep 0, as before). The scan's path; a patch compacts
+// before its loop and adds with pids_add (the list grows, or past POOL_IDS_MAX is dropped and made again whole)
 static void pids_trans_add(pool_ids *l, pool_bits *b, int base, int *n0, int keep, int id_) {
     if (l->n < 0 || id_ - base < 0 || pbits_has(b, id_ - base)) return;
-    if (__builtin_expect(l->n >= POOL_IDS_MAX || l->n > 2 * *n0 + 256, 0)) {
-        int m = 0; for (int k = 0; k < l->n; k++) { int x = l->v[k], at = x - base; if (k >= keep || treg_trans_live(x)) l->v[m++] = x; else if (at >= 0 && at < b->nbits) b->w[at >> 6] &= ~(1ull << (at & 63)); }
-        l->n = m; *n0 = m;
-    }
+    if (__builtin_expect(l->n >= POOL_IDS_MAX || l->n > 2 * *n0 + 256, 0)) pids_trans_compact(l, b, base, n0, keep);
     pids_add(l, b, base, id_);
 }
 
@@ -17191,13 +17194,15 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
             if (chk_cap < POOL_IDS_MAX + (int)nid + 1) { chk_cap = POOL_IDS_MAX + (int)nid + 1; chk_old = realloc_or_die(chk_old, (size_t)chk_cap * sizeof *chk_old, "the pool patch check"); chk_t = realloc_or_die(chk_t, (size_t)chk_cap * sizeof *chk_t, "the pool patch check"); }
             for (int k = 0; k < p->trans.n; k++) if (treg_trans_live(p->trans.v[k])) chk_old[chk_nold++] = p->trans.v[k];
         }
-        int has_sub_trans = stale ? 0 : (p->sub != 0), tkeep = p->trans.n < 0 ? 0 : p->trans.n;
+        // compact the carried list before the loop, on the liveness the old way (and the check above) saw; the loop only adds
+        if (!stale && p->trans.n > 0 && (p->trans.n > POOL_IDS_MAX - (int)nid || p->trans.n > 2 * p->tn0 + 256)) pids_trans_compact(&p->trans, &p->tmem, base, &p->tn0, p->trans.n);
+        int has_sub_trans = stale ? 0 : (p->sub != 0);
         for (size_t k = 0; k < nid; k++) {
             int i = ids[k] - base; if (i < 0 || i >= nn || (samp && !i)) continue;
             uint64_t used = g_walk_spent - spent, limit = used < room ? room - used : 0;   // what this patch made comes off the room
             int d = 0, t = 0; uint64_t r = pool_entry(samp, dtt, dpf, ids[k], limit, &gone, &left, &left_req, &t, &d, NULL); r = r ? r : dummy;
             if (d) pids_add(&p->dead, &p->dmem, base, ids[k]);
-            if (t) { pids_trans_add(&p->trans, &p->tmem, base, &p->tn0, tkeep, ids[k]); if (t == 1) has_sub_trans = 1; if (chk_on) chk_t[chk_nt++] = ids[k]; }
+            if (t) { pids_add(&p->trans, &p->tmem, base, ids[k]); if (t == 1) has_sub_trans = 1; if (chk_on) chk_t[chk_nt++] = ids[k]; }
             if (r == (be ? be[i] : e[i])) continue;
             if (!b) {
                 b = pool_patch_take(p);
