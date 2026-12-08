@@ -2753,11 +2753,12 @@ static id<MTL4ComputeCommandEncoder> blit_raw(void) {
 // Land the deferred inline updates before other GPU work outside the copy encoder (helper compute passes, the end of the submission, a GPU wait)
 static void ubd_land(void) { if (g_nubd && !g_ubd_landing) { rp_end(); g_ubd_landing = 1; ubd_flush(); g_ubd_landing = 0; } }
 static void ubd_land_compute(void) { if (g_nubd && !g_ubd_landing) { ubd_land(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; } } }   // before a compute encoder of its own (no other encoder may be open then)
-static void blit_barrier(void) {
+static void blit_barrier_stages(MTLStages after, MTLStages before) {
     // Only the stages a compute encoder has: MTLStageAll here fails Metal validation (macOS 27: "must be a valid combination of MTLStages for the current encoder type")
-    [g_blit barrierAfterEncoderStages:MTLStageDispatch | MTLStageBlit beforeEncoderStages:MTLStageDispatch | MTLStageBlit visibilityOptions:blit_vis()];
+    [g_blit barrierAfterEncoderStages:after beforeEncoderStages:before visibilityOptions:blit_vis()];
     g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0; g_blit_barriers++;
 }
+static void blit_barrier(void) { blit_barrier_stages(MTLStageDispatch | MTLStageBlit, MTLStageDispatch | MTLStageBlit); }
 uint64_t mtl_blit_barriers(void) { return g_blit_barriers; }
 static int bw_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_bw_n; i++) if (lo < g_bw_hi[i] && g_bw_lo[i] < hi) return 1; return 0; }
 static int br_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_br_n; i++) if (lo < g_br_hi[i] && g_br_lo[i] < hi) return 1; return 0; }
@@ -24794,7 +24795,12 @@ static int dbar_game(void) {
         if (!v) MLOG("DM_NVN_DISPATCH_BARRIER=full: every compute dispatch is ordered after everything before it in its encoder (diagnostic)"); }
     return sw_on(v);
 }
-static geo_access cs_access_of(NvShader *sh, uint64_t ind) {   // the guest memory a dispatch reads and writes through its bindings and its indirect record; unknown when a binding's reach is no range
+static int dbar_narrow(void) {
+    static int mode = -1;
+    if (mode < 0) mode = sw_mode("DM_NVN_DISPATCH_BARRIER_NARROW", 0);
+    return sw_on(mode);
+}
+static geo_access cs_access_of(NvShader *sh, uint64_t ind, int narrow) {   // the guest memory a dispatch reads and writes through its bindings and its indirect record; unknown when a binding's reach is no range
     geo_access a = {0};
     if (ind) geo_access_add(&a, ind, 12, 0);
     for (int i = 0; i < sh->rf.nb && !a.unknown; i++) {
@@ -24806,6 +24812,13 @@ static geo_access cs_access_of(NvShader *sh, uint64_t ind) {   // the guest memo
             geo_access_add(&a, u->addr, b->kind == NVN_RB_CBUF ? cb_len(sh, b->reg, u->size) : u->size, b->kind == NVN_RB_SBUFP && b->rw && !(sh->sb_ro >> b->reg & 1));
             break; }
         case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_DRV0: case NVN_RB_DRV2: case NVN_RB_CBSIZE: case NVN_RB_TBIAS: case NVN_RB_SBLEN: break;
+        case NVN_RB_TEX: case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_TEXU: case NVN_RB_SAMPU: case NVN_RB_SAMPI:
+        case NVN_RB_TEXD: case NVN_RB_SAMPD: case NVN_RB_TEXA: case NVN_RB_SAMPA:
+        case NVN_RB_TEXP: case NVN_RB_SAMPP: case NVN_RB_TEXH: case NVN_RB_SAMPH:
+        case NVN_RB_BORDER: case NVN_RB_IMGP: case NVN_RB_IMG: case NVN_RB_IMGU: case NVN_RB_TEXQUERY:
+            // blit_buf only tracks buffer copies; texture copies go through blit() which unconditionally drains. Keep buffer-backed textures (TBUF/TBUFU) and GMEM/SBUFU/SBUFQ unknown.
+            if (!narrow) a.unknown = 1;
+            break;
         default: a.unknown = 1;
         }
     }
@@ -24824,11 +24837,15 @@ void mtl_dispatch_barrier_stats(uint64_t *game, uint64_t *copy, uint64_t *unknow
     *game = g_dbar_game; *copy = g_dbar_copy; *unknown = g_dbar_unknown; *none = g_dbar_free + g_dbar_ufree; }
 static id<MTL4ComputeCommandEncoder> dispatch_enc_cs(NvShader *cs, uint64_t ind) {
     if (!dbar_game()) { g_dsp_game_bar = 0; return dispatch_enc(); }
-    geo_access a = cs_access_of(cs, ind);
+    int narrow = dbar_narrow();
+    geo_access a = cs_access_of(cs, ind, narrow);
     if (a.unknown && !dbar_unknown_game()) { g_dbar_unknown++; g_dsp_game_bar = 0; return dispatch_enc(); }
     if (a.unknown) {
         id<MTL4ComputeCommandEncoder> e = blit_open(); g_gp_disp++;
-        if (g_blit_ops && (g_dsp_game_bar || g_bw_n || g_br_n)) { g_dbar_unknown++; blit_barrier(); } else g_dbar_ufree++;   // after the game's barrier or a copy: as before
+        if (g_blit_ops && (g_dsp_game_bar || g_bw_n || g_br_n)) {
+            if (g_dsp_game_bar) g_dbar_game++; else g_dbar_copy++;
+            if (narrow && !g_bw_n && !g_br_n) blit_barrier_stages(MTLStageDispatch, MTLStageDispatch); else blit_barrier();
+        } else g_dbar_ufree++;
         g_dsp_game_bar = 0;
         g_dw_lo[0] = 0; g_dw_hi[0] = ~0ull; g_dw_n = 1; g_dr_lo[0] = 0; g_dr_hi[0] = ~0ull; g_dr_n = 1;   // read and written everything, for the copies after it (blit_buf, blit)
         g_blit_ops++;
@@ -24839,7 +24856,10 @@ static id<MTL4ComputeCommandEncoder> dispatch_enc_cs(NvShader *cs, uint64_t ind)
     id<MTL4ComputeCommandEncoder> e = blit_open(); g_gp_disp++;
     int copy = g_dr_n + a.n > DW_MAX || g_dw_n + a.n > DW_MAX;
     for (int i = 0; i < a.n && !copy; i++) copy = bw_hit(a.r[i].lo, a.r[i].hi) || (a.r[i].write && br_hit(a.r[i].lo, a.r[i].hi));
-    if (g_blit_ops && (g_dsp_game_bar || copy)) { if (g_dsp_game_bar) g_dbar_game++; else g_dbar_copy++; blit_barrier(); } else g_dbar_free++;
+    if (g_blit_ops && (g_dsp_game_bar || copy)) {
+        if (g_dsp_game_bar) g_dbar_game++; else g_dbar_copy++;
+        if (narrow && !g_bw_n && !g_br_n) blit_barrier_stages(MTLStageDispatch, MTLStageDispatch); else blit_barrier();
+    } else g_dbar_free++;
     g_dsp_game_bar = 0;
     for (int i = 0; i < a.n; i++) {   // a range already in its set is not added again: the systems share their tables
         uint64_t *lo = a.r[i].write ? g_dw_lo : g_dr_lo, *hi = a.r[i].write ? g_dw_hi : g_dr_hi; int *n = a.r[i].write ? &g_dw_n : &g_dr_n, have = 0;
@@ -27884,7 +27904,8 @@ void mtl_exec(const uint8_t *p) {
                 // Pure ordering / descriptor / zcull barriers (e.g. 0x3 ORDER_PRIMITIVES | ORDER_FRAGMENTS) do not invalidate texture or shader caches;
                 // advance g_fb_bar only on cache-invalidating, tiled-feedback, or unknown higher barrier bits.
                 enum { FB_BAR_NON_CACHE = NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_INDIRECT_DATA_BIT | NVN_BARRIER_INVALIDATE_TEXTURE_DESCRIPTOR_BIT | NVN_BARRIER_INVALIDATE_ZCULL_BIT };
-                if (bits) { g_game_barrier |= bits; if (bits & ~FB_BAR_NON_CACHE) g_fb_bar++; g_dsp_game_bar = 1; } break; }   // g_fb_bar: snapshots taken before a cache-invalidating barrier are stale (see fb_prepare)
+                enum { DSP_BAR_NON_COMPUTE = NVN_BARRIER_INVALIDATE_ZCULL_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT };
+                if (bits) { g_game_barrier |= bits; if (bits & ~FB_BAR_NON_CACHE) g_fb_bar++; if (!dbar_narrow() || (bits & ~DSP_BAR_NON_COMPUTE)) g_dsp_game_bar = 1; } break; }   // g_fb_bar: snapshots taken before a cache-invalidating barrier are stale (see fb_prepare)
             case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: state_op(h.op, a); break;
             default: break;
         }
