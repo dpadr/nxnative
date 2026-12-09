@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for dm/tools/census_lib.py."""
+"""Unit tests for research/census/census_lib.py."""
 from __future__ import annotations
 
 import contextlib
@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / 'research/census'))
 sys.path.insert(0, str(REPO / 'dm/tools'))
 sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
 import census_lib
