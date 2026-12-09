@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seedds <seedds@gmail.com>
+Date: Mon, 7 Dec 2026 03:07:44 -0800
+Subject: [PATCH 10/18] gfx/nvn: DM_NVN_CMDLOG: 4096 rows a frame per thread
+ (Donkey Kong Bananza's replay thread filled 1024 by the window's 217th frame;
+ T-301, logging only, local test branch)
+
+---
+ dm/gfx/nvn/nvn_mtl.m | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index e50437da6..1d87a848a 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -459,7 +459,8 @@ static const char *const cl_op_name[CL_NOPS] = { "enc_begin", "enc_end", "commit
+     "pass", "barrier", "nq_sig", "nq_wait", "gate_sig", "gate_wake", "gate_exec", "cpu_enc", "cond", "gpu_mid", "rkey", "disp", "prog", "tread", "nq_prod", "store" };
+ typedef struct { uint64_t t, cb, fence, arg; uint32_t frame, lbl; uint8_t op, q; uint16_t pad; } cl_row;   // 48 bytes
+ enum { CL_PREROWS = 65536, CL_SLOTS = 16, CL_PRE = 8, CL_ARENA = 1 << 18, CL_HASH = 4096 };
+-static uint32_t g_cl_rows;   // rows per thread: 1024 a frame of the window (Kokiri's replay thread writes about 365), only the first CL_PREROWS touched ahead
++static uint32_t g_cl_rows;   // rows per thread: 4096 a frame of the window (Kokiri's replay thread writes about 365, Donkey Kong Bananza's about 1,420: 1024 filled it by the window's
++                              // 217th frame), at most 1 << 22; malloc'd, so only the rows a thread writes take memory; only the first CL_PREROWS touched ahead
+ typedef struct { cl_row *r; char *arena; uint32_t n, drop, an; uint64_t tid; char name[64]; uint32_t hash[CL_HASH]; } cl_slot;
+ static cl_slot g_cl_slot[CL_SLOTS]; static _Atomic int g_cl_nslot; static _Atomic uint64_t g_cl_lost, g_cl_cbser, g_ce_lost, g_ce_nots, g_ce_nowork;   // ce: encoders left unstamped (ring full) / with work but a stamp read 0 / no work and a stamp read 0 (an empty pass never passes its stamp points)
+ int g_dm_cl_on; static volatile int g_cl_tail; static int g_cl_state = -1; static uint64_t g_cl_f0, g_cl_nf, g_cl_fon; static char g_cl_path[1024];
+@@ -662,7 +663,7 @@ static void cl_frame(uint64_t f) {   // the frame boundary (mtl_set_frame)
+         const char *e = getenv("DM_NVN_CMDLOG"); unsigned long long a = 0, b = 0; int used = 0; g_cl_state = 0;
+         if (!e || !*e) return;
+         if (sscanf(e, "%llu:%llu%n", &a, &b, &used) < 2 || !b) { MLOG("[RED] DM_NVN_CMDLOG=%s: expected <start frame>:<frames>[:<file>]; off", e); return; }
+-        g_cl_f0 = a; g_cl_nf = b; g_cl_rows = b > 4096 ? 1u << 22 : (uint32_t)b * 1024 < CL_PREROWS ? CL_PREROWS : (uint32_t)b * 1024;
++        g_cl_f0 = a; g_cl_nf = b; g_cl_rows = b >= 1024 ? 1u << 22 : (uint32_t)b * 4096 < CL_PREROWS ? CL_PREROWS : (uint32_t)b * 4096;
+         const char *ctl = getenv("DM_CTL");
+         if (!strncmp(e + used, ":mid=", 5)) {   // T-301: the render passes' mid stamp, Relaxed (default), Precise or off
+             const char *m = e + used + 5; g_cl_mid = !strncmp(m, "precise", 7) ? 2 : !strncmp(m, "off", 3) ? 0 : 1; used += 5 + (int)strcspn(m, ":"); }
+-- 
+2.56.0
+

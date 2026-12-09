@@ -1,0 +1,154 @@
+# Frame capture (DM_NVN_CMDLOG + joiners)
+
+One capture of a game's frame on the Mac host: every command-buffer operation of a frame window, GPU timestamps per
+encoder, barriers, NVN queue and gate sync, CPU encode and submit cost, on one clock (`CLOCK_UPTIME_RAW` ns, the clock
+of the host's `frames.tsv`), joined per encoder on `(frame, eid)` and swept into stages so every GPU nanosecond of a
+frame lands in exactly one bucket. Optional: GPU counters and the shader profiler from an Instruments trace attached
+inside the same window, and buffer / texture hazards between dispatches. Task T-301 (frame-capture).
+
+Status: research tooling. The host side (`DM_NVN_CMDLOG`) is not on upstream `main`; it ships here as patches.
+
+## Files
+
+| File | What it does |
+|---|---|
+| `patches/0001..0018-*.patch` | Host instrumentation, `git format-patch` of the capture branch (`dm/gfx/nvn/nvn_mtl.m`, `hle_nvn.c`, `nvn_queue.inc`, `nvn_rec.h`, `docs/env_switches.tsv`). Logging only: off unless `DM_NVN_CMDLOG` is set. |
+| `frame_capture.py <run>` | The joiner (v7). Reads `<run>/cmdlog.tsv` (+ `frames.tsv`), writes `passes.tsv`, `frames_cap.tsv`, `frames_attr.tsv`, `timeline.tsv`, `edges.tsv`, `dispatches.tsv`, `progs.tsv`, `reads.tsv`, `waits.tsv`, `layer1_passes.tsv` beside it and prints the join report and gates. Its docstring lists every output column and version. |
+| `cmdlog_check.py <run> <f0> <n>` | Window frame times, rows per op, commit -> done join, SyncWait total vs `frames.tsv`. Prints `WINROWS` and a `ROW` line. |
+| `buf_edges.py <run>` | With `buf=on`: `buf_edges.tsv` (raw / waw / war between encoders and dispatches) and `dd_pairs.tsv` (adjacent game dispatches: `serial` vs `free`). |
+| `loadstore_table.py <run> [f0] [n]` | Attachment load / store census per render target (uses the `t<id>` texture ids on `pass` rows). |
+| `capture_e.sh` | Runner: one Relaxed capture with a counter + shader-profiler `xctrace` attach inside the window, export, overlap guard, joins. |
+| `cnt_export.sh <run> [trace] [out]` | Exports the counter / shader-profiler / GPU-interval tables of an Instruments trace to TSV (via `mst_parse.py`). |
+| `mst_parse.py <xml> <tsv>` | One `xctrace export` table (XML) to TSV. |
+| `mst_join.py <metal-gpu-intervals.tsv> <cmdlog.tsv>` | Joins Instruments' GPU intervals to the capture's `gpu_enc` rows by encoder label: clock offset and labeled frames in the window. |
+| `counters_join.py join <run> [cnt dir]` | Splits GPU-wide counter samples and shader-profiler time over the capture's `timeline.tsv`: `counters_pass.tsv`, `counters_slices.tsv`, `programs.tsv`, `cnt_summary.txt`. Env `STALL_TH` (30), `BW_PEAK` (100 GB/s), `BW_SCALE` (1), `SHADER_PROF_REQ` (0). |
+| `counters_join.py aa <runA> <runB> [out]`, `ratio <cnt run> <plain run>` | Counter A/A spread on the top passes; perturbation of a counter run vs an uninstrumented capture. |
+| `join_counters.sh <runA> <runB> [run ...]` | Joins several counter runs, A/A of the first two, overlap / coverage gate. |
+| `p43/` | Phase 4.3 analyses of the `gpu_pre` stamp: `split.py` (pre vs prior end vs after-vertex, by class), `item3_where.py`, `item3_count.py` (late stamps); results in `p43/README.md` and `notes/`. |
+| `tests/test_frame_capture.py` | Cheap checks: compile, shell parse, CLI usage, `capture_e.sh` path guards, no local paths. |
+
+## Host patches
+
+Base: `4c43035fa531bd98c3f98968710de8b1a547c765` (upstream `main`, 2026-12-03). 18 commits; the last is
+`7609d15d2` (phase 4: `gpu_pre`).
+
+```sh
+git checkout -b frame-capture 4c43035fa531bd98c3f98968710de8b1a547c765
+git am research/frame-capture/patches/*.patch      # from a copy of the toolkit outside this checkout
+make -C dm/host GAME=<title id>
+```
+
+On a newer `main` they need a rebase (they touch `nvn_mtl.m` in many places).
+
+## What the capture records
+
+```text
+DM_NVN_CMDLOG=<start>:<frames>[:mid=relaxed|precise|off][:pre=<frames>][:buf=on][:tpre=off][:<file>]
+```
+
+- `<start>:<frames>`: the frame window (e.g. `1800:300`). `<file>`: output, `cmdlog.tsv`.
+- `mid=` (default `relaxed`): the after-vertex GPU stamp `gpu_mid`, which splits a render pass into vertex and fragment.
+  `precise` changes only that stamp. `off` drops it.
+- `pre=<frames>`: open the capture early (rows discarded) so writers of textures and buffers from before the window are known.
+- `buf=on`: per encoder (and per dispatch: ordinal in arg bits 48-63) buffer ranges (uniform, storage with its reflected
+  access, vertex, index, indirect, copy / fill / update / report) and dispatch textures (kind 7).
+- `tpre=off`: no `gpu_pre` stamp.
+
+Rows (one per op, per thread; a `# DM_NVN_CMDLOG frames a-b` header and a `cond` row with the active `DM_*` switches):
+`pass` (encoder kind R / C / B / M / H:<kind>, label, NVN and Metal queue, attachments with `t<id>`, load / store),
+`barrier` (`prod=`, `hazard=`, `ld=`, guest bits `gbits=`), `cpu_enc` (Metal encode begin / end), `enc_begin`, `gpu_enc`
+(GPU begin / end), `gpu_mid`, `gpu_pre`, `cb_done`, `rkey` (record hash), `nq_sig` / `nq_wait` / `nq_prod` (cross-queue
+sync), `gate_sig` / `gate_wake` / `gate_exec` (replay held at the main thread's gate), `disp` (compute key, grid, flags,
+NVN queue in fence bits 16-31), `prog`, `tread` (texture read with its writer eid), `store` (real store actions), `buf`.
+Cost: ~0.3-0.6 ms a frame of CPU on the replay thread.
+
+### gpu_pre: "prior work drained by", not "pass start"
+
+`gpu_pre` is the command buffer's `writeTimestampIntoHeap` right before a render encoder is created. Metal runs it as a
+command-buffer-level completion stamp: it fires a fixed ~20 us after all earlier work in the buffer has finished, and
+the next render encoder is not ordered after it. So it is an upper bound on when the prior work drained, not the start
+of the pass: passes whose vertex stage is shorter than ~20 us finish their vertex stage (some finish entirely) before
+it fires. Measured on two OoT stills: pre - max end of prior encoders in its CB is 12 / 20 / 67 us (p10 / p50 / p90)
+in every class, and `b < max prior end` never happens, so the slot, ring, eid pairing and clock are right.
+The joiner (v7) therefore starts a render pass at the max end of the encoders before it in its command buffer
+(stage a = `[prior_e, b)`) and drops `pre` when `pre > e` (that gap keeps its hazard class).
+
+## Stages (frames_attr.tsv, timeline.tsv)
+
+A frame's window is its first GPU start -> the next frame's first GPU start. A sweep over the encoders' stage
+segments puts each ns in one class (overlap goes to the earlier-starting encoder, once):
+
+| Stage | What |
+|---|---|
+| `a_vertex` | `[prior_e, mid]` of a game render pass (launch + vertex; `[b, mid]` before v7) |
+| `b_fragment` | `[mid, e]` minus f (no usable mid: `[b, e]` minus f, counted in `b_unsplit`) |
+| `c_compute` | game compute / copy encoders (`C`, or `B` holding dispatches) |
+| `d_host` | host-made encoders `H:*` (uploads, snapshots, UB landing, present, MetalFX `M` gaps, host passes) |
+| `e_barrier` | in-buffer gaps before an encoder whose entry barrier waits on all queue stages |
+| `f_loadstore` | attachment load + store bytes / 100 GB/s per render pass, capped at its fragment segment (an estimate) |
+| `g_idle` | the other gaps: `gate`, `wait`, `cpu_encode`, `commit`, `present`, `cb_seam`, `in_buffer`, `other`; `unclassed` = gaps beside a command buffer with an unstamped encoder that has work |
+
+## Gates (printed by the tools; read them before using a capture)
+
+- `SUMCHECK` (frame_capture): `err_ms` = (a+b+c+d+f - union busy) + (e+g+unclassed - union gaps) + (sum - window),
+  two independent computations; pass = `|err| < 0.1 ms` on >= 95 % of frames (current captures: 100.0 %). `CHECK`: idle
+  classes sum to `idle_ms`, span - busy = idle + hole (0.000000 ms).
+- `GATE pre >= prior_e` (frame_capture, v7): on >= 99 % of render encoders with a pre and a prior encoder.
+- `GATE render_ub` (frame_capture): the upper-bound idle class before render passes, <= 0.05 ms a frame after reclassification (0.000 today).
+- `STAGE_C_RECON`: stage c split by role; the reconstruction delta is 0 and `disp_nq` has real queue tags (no `~`).
+- `MATCHED_BUSY_MS` (counters_join aa): >= 95 % of busy ms matched by key|stage|class between the A/A runs, no unmatched pass-stage >= 1 ms a frame; exit 4 otherwise.
+- `OVERLAP` / `COVERAGE` (capture_e.sh, counters_join, join_counters.sh; the "DK2 gate" when it was set for Donkey Kong Bananza):
+  >= 30 labeled Instruments frames in the window per run (capture_e), and for a readout >= 40 frames and >= 90 % of busy ns with counter time.
+  `xctrace --attach` takes ~120 frames on OoT, ~260 on DK before it records, hence negative `CNT_AT`.
+
+## Running a capture
+
+Plain capture: launch the patched host with `DM_NVN_CMDLOG=1800:300:mid=relaxed:<run>/cmdlog.tsv` (and the host's
+`frames.tsv` in the same run folder), then `python3 frame_capture.py <run>` and `python3 cmdlog_check.py <run> 1800 300`.
+Use a parked still (no input after load) and fixed settings (frame cap, no dynamic resolution, no frame generation)
+so passes repeat frame to frame. Captures of Kokiri and Castle Town in OoT and one Donkey Kong Bananza still were used.
+
+Counter capture (`capture_e.sh`, zsh): needs an Instruments template with the GPU counter profile set by hand (the
+CLI cannot set it) and >= 25 GB free. Variables (no defaults point into a game folder):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WORK` | required | runs go to `$WORK/runs/<TAG>`, scratch to `$WORK/scratch/frame-capture` |
+| `HARNESS` | `$WORK` | must hold `route4.sh` (launches `APP` with the env, `KEYS`, `SAVE`, `END`; writes `frames.tsv`, `memstat.tsv`, `game.log`; stops on `<run>/abort.txt`) and `ownhost.sh` (prints this run's dmhost pid). Not in this toolkit: they belong to the local run harness. |
+| `APP`, `PSO`, `KEYS`, `SAVE` | required | Mac app with the patched host, pipeline archive (APFS-cloned per run; not with `SHADER_PROF=1`), input keys, save folder |
+| `SCENE`, `TAG` | required | scene label, run name |
+| `TEMPLATE` | required | Instruments template (path or name) with the counter profile |
+| `TEMPLATE2` | `Game Performance Overview` | second 2 s attach, table of contents only |
+| `WIN`, `END` | `1800:300`, F0+4200 | CMDLOG window; last frame (the run is held past it until `xctrace` exits + `HOLD_S`) |
+| `CNT_AT`, `CNT_S` | -60, 3 (12 with `SHADER_PROF=1`) | attach frame relative to F0; recording seconds |
+| `CNT_WD`, `CNT_KILL`, `HOLD_S`, `END_EXTRA`, `CNT_MINKB` | 120, 60, 60, 12000, 1024 | watchdog SIGINT / SIGKILL seconds, hold after the trace, END slack, minimum trace size |
+| `SHADER_PROF` | 0 | 1 = cold pipelines (compiled in the run) and a second shader-list snapshot |
+| `KEEP` | 0 | 1 keeps `cnt.trace` |
+| `CHECK_DIR` | `$WORK/checks` | where `check-<TAG>.txt` (the gate lines) goes |
+| `CONDITIONS` | unset | optional script printing GPU clock / power / die temperature for a run |
+| `REF` | unset | uninstrumented capture of the same scene for `counters_join.py ratio` |
+| `EXT_RUNNER`, `HB` | unset | another game's runner (`env HB WIN END zsh $EXT_RUNNER <TAG>`) and its dmhost, instead of `route4.sh` |
+| `DRY` | 0 | 1 = checks only |
+| `RQ_LOCKED` | 0 | must be 1: the run expects an otherwise idle machine |
+| `XCTRACE` | `xcrun xctrace` | override (smoke stubs) |
+
+Counter-run frame times are never a verdict: Instruments' counter profiler halves the frame rate (~14 fps on OoT).
+
+## Open
+
+- **Late `gpu_pre` stamps (15-18 % of render passes).** On tiny passes (~18 us) `pre` lands after the pass's own end
+  (KK 5,566 / CT 5,635 passes), 265-336 us after the last prior end. Checked offline (`p43/`): not unstamped encoders
+  (0.1 % KK / 0.3 % CT have one after the last stamped prior), no other stamped work in the gap; up to ~12 later
+  encoders of the same CB finish before it, and consecutive late stamps are ~25 us apart. Read as the CB timestamp being
+  serviced late, at the next GPU idle point. The joiner drops those `pre`s; the share is reported on the `OPEN` line.
+- **Empty shader-profiler shader list -> pipeline labels.** Instruments' `metal-shader-profiler-shader-list` is a
+  snapshot taken ~1 s into a recording and often comes out empty for the process, so PC samples cannot be mapped to
+  shaders (`SHADER_PROF=1` takes a second snapshot). The planned fix is host-side: label each pipeline with its stage
+  keys (`v:<key> f:<key>`, `c:<key>`), which `counters_join.py` already reads (`id_conf`); not in these patches yet.
+- Not covered: the second NVN queue, guest CPU vs host translation time, more scenes, an Xcode GPU frame capture cross-check.
+
+## Tests
+
+```sh
+python3 research/frame-capture/tests/test_frame_capture.py
+```

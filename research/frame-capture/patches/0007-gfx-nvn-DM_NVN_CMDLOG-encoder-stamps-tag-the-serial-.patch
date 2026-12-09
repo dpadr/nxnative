@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seedds <seedds@gmail.com>
+Date: Sat, 5 Dec 2026 03:13:15 -0800
+Subject: [PATCH 07/18] gfx/nvn: DM_NVN_CMDLOG encoder stamps: tag the serial
+ map with its g_cbgen, keep a command buffer's encoders on one ring lap, count
+ no-work encoders apart (T-301, local test branch)
+
+ce_resolve wrote gpu_enc/cb_done rows for command buffers resolved after the window with
+the serial of the buffer CE_GEN earlier (T-207 t207ts-kk: 51 rows at frame 2100); the map
+now carries the g_cbgen + 1 it was stored for and a resolve without a match writes no row.
+A buffer whose encoders straddled the CE_ENC ring end lost both stamps on the post-wrap
+part (~107 encoders); its first encoder now starts the next lap when < 128 slots remain.
+The footer splits enc_ts_missing (encoders with draws, dispatches or copies) from
+enc_ts_nowork, and an end stamp before the start counts as not written.
+---
+ dm/gfx/nvn/nvn_mtl.m | 32 ++++++++++++++++++++------------
+ 1 file changed, 20 insertions(+), 12 deletions(-)
+
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index ec75d02ab..947057745 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -461,7 +461,7 @@ typedef struct { uint64_t t, cb, fence, arg; uint32_t frame, lbl; uint8_t op, q;
+ enum { CL_PREROWS = 65536, CL_SLOTS = 16, CL_PRE = 8, CL_ARENA = 1 << 18, CL_HASH = 4096 };
+ static uint32_t g_cl_rows;   // rows per thread: 1024 a frame of the window (Kokiri's replay thread writes about 365), only the first CL_PREROWS touched ahead
+ typedef struct { cl_row *r; char *arena; uint32_t n, drop, an; uint64_t tid; char name[64]; uint32_t hash[CL_HASH]; } cl_slot;
+-static cl_slot g_cl_slot[CL_SLOTS]; static _Atomic int g_cl_nslot; static _Atomic uint64_t g_cl_lost, g_cl_cbser, g_ce_lost, g_ce_nots;   // ce: encoders left unstamped (ring full) / stamped but a stamp read 0
++static cl_slot g_cl_slot[CL_SLOTS]; static _Atomic int g_cl_nslot; static _Atomic uint64_t g_cl_lost, g_cl_cbser, g_ce_lost, g_ce_nots, g_ce_nowork;   // ce: encoders left unstamped (ring full) / with work but a stamp read 0 / no work and a stamp read 0 (an empty pass never passes its stamp points)
+ int g_dm_cl_on; static volatile int g_cl_tail; static int g_cl_state = -1; static uint64_t g_cl_f0, g_cl_nf, g_cl_fon; static char g_cl_path[1024];
+ static __thread cl_slot *t_cl; static __thread int t_cl_none;
+ static _Atomic uint64_t g_cur_frame;
+@@ -556,9 +556,9 @@ static void cl_cond(void) {
+ // block on the command buffer that resolves its encoders' slots once it completes, on the Mach clock as rx_stamp_s does. A stamp marks when a stage passed that point, so the intervals
+ // of neighbouring encoders overlap on a tile-based GPU (vertex of the next under fragment of this one): GPU idle is the gaps in their union, not 1 - their sum
+ enum { CE_SLOTS = 4096, CE_ENC = CE_SLOTS / 2, CE_GEN = 1024 };
+-typedef struct { uint64_t cbgen; char kind; char lbl[59]; uint32_t c0, c1, c2; } ce_ent;   // c0-c2: dispatches / uniform updates / copies when it began (compute and copy labels)
++typedef struct { uint64_t cbgen; char kind, work; char lbl[58]; uint32_t c0, c1, c2; } ce_ent;   // c0-c2: dispatches / uniform updates / copies when it began (compute and copy labels); work: draws, dispatches or copies when it ended
+ static id<MTL4CounterHeap> g_ce_heap; static ce_ent g_ce[CE_ENC]; static uint64_t g_ce_next = 1, g_ce_cb0 = 1, g_ce_cur; static const void *g_ce_e; static _Atomic uint64_t g_ce_low = 1;
+-static _Atomic uint64_t g_ce_ser[CE_GEN];   // main command buffer g_cbgen % CE_GEN -> its commit serial (cl_commit; 0: not known)
++static _Atomic uint64_t g_ce_ser[CE_GEN], g_ce_sgen[CE_GEN];   // main command buffer g_cbgen % CE_GEN -> its commit serial and the g_cbgen + 1 it was stored for (cl_commit; a resolve whose tag differs has no serial)
+ static __thread uint64_t t_ce_gen[64]; static __thread int t_ce_n;   // the main command buffers (g_cbgen + 1) of the commit being made on this thread, in order (gpu_tag_commit)
+ static void ce_heap(void) {
+     if (g_ce_heap) return;
+@@ -568,7 +568,9 @@ static void ce_heap(void) {
+ }
+ static void ce_resolve(uint64_t cbgen, uint64_t e0, uint64_t e1) {   // on the feedback queue, once main command buffer cbgen (encoders [e0, e1)) has completed
+     if (e1 <= e0 || !g_ce_heap) return;
+-    uint64_t n = e1 - e0, ser = atomic_load_explicit(&g_ce_ser[cbgen % CE_GEN], memory_order_acquire), lo = UINT64_MAX, hi = 0; uint64_t ts[2 * CE_ENC];
++    uint64_t tag = atomic_load_explicit(&g_ce_sgen[cbgen % CE_GEN], memory_order_acquire);
++    uint64_t n = e1 - e0, ser = tag == cbgen + 1 ? atomic_load_explicit(&g_ce_ser[cbgen % CE_GEN], memory_order_relaxed) : 0, lo = UINT64_MAX, hi = 0; uint64_t ts[2 * CE_ENC];
++    int rows = ser && (g_dm_cl_on || g_cl_tail);   // rows only for a command buffer committed in the window (the map slot is reused every CE_GEN buffers: an older entry is not this one's serial)
+     for (uint64_t done = 0; done < n;) {   // the ring may wrap: at most two ranges
+         uint64_t k = (e0 + done) % CE_ENC, m = MIN(n - done, CE_ENC - k);
+         NSData *d = [g_ce_heap resolveCounterRange:NSMakeRange((NSUInteger)(2 * k), (NSUInteger)(2 * m))]; const MTL4TimestampHeapEntry *en = d.bytes;
+@@ -581,11 +583,12 @@ static void ce_resolve(uint64_t cbgen, uint64_t e0, uint64_t e1) {   // on the f
+     for (uint64_t i = 0; i < n; i++) {
+         uint64_t t2[2]; for (int j = 0; j < 2; j++) { double ago = (double)gpu - (double)ts[2 * i + j] * scale; t2[j] = ts[2 * i + j] && cpu && ago >= 0 && ago < 2e9 ? (uint64_t)((double)cpu - ago) : 0; }
+         const ce_ent *c = &g_ce[(e0 + i) % CE_ENC];
+-        if (!t2[0] || !t2[1]) atomic_fetch_add_explicit(&g_ce_nots, 1, memory_order_relaxed);
++        if (t2[1] < t2[0]) t2[1] = 0;   // an end before the start is not this encoder's (t207ts-kk: ~550 d0 passes, which never pass the after-fragment point; why the slot holds an earlier time is open)
++        if (!t2[0] || !t2[1]) { if (rows) atomic_fetch_add_explicit(c->work ? &g_ce_nots : &g_ce_nowork, 1, memory_order_relaxed); }
+         else { if (t2[0] < lo) lo = t2[0]; if (t2[1] > hi) hi = t2[1]; }
+-        if (g_dm_cl_on || g_cl_tail) cl_put_(CL_GPU_ENC, 0, t2[0] ? t2[0] : 1, ser, t2[1], (uint64_t)(uint8_t)c->kind | (e0 + i) << 8, c->lbl);
++        if (rows) cl_put_(CL_GPU_ENC, 0, t2[0] ? t2[0] : 1, ser, t2[1], (uint64_t)(uint8_t)c->kind | (e0 + i) << 8, c->lbl);
+     }
+-    if (g_dm_cl_on || g_cl_tail) { char g[32]; snprintf(g, sizeof g, "g%llu", (unsigned long long)cbgen); cl_put_(CL_CB_DONE, 0, hi ? hi : 1, ser, lo == UINT64_MAX ? 0 : lo, n, g); }
++    if (rows) { char g[32]; snprintf(g, sizeof g, "g%llu", (unsigned long long)cbgen); cl_put_(CL_CB_DONE, 0, hi ? hi : 1, ser, lo == UINT64_MAX ? 0 : lo, n, g); }
+     for (uint64_t v = atomic_load(&g_ce_low); v < e1 && !atomic_compare_exchange_weak(&g_ce_low, &v, e1);) {}
+ }
+ static int cl_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+@@ -608,14 +611,15 @@ static void *cl_dump(void *unused) {
+                "# enc_begin arg = kind | eid << 8 (eid 0: no GPU stamps); commit fence = first main command buffer's g_cbgen + 1 (0: not all main), its buffers are consecutive\n"
+                "# gpu_enc: t = GPU start ns (after the vertex stage for a render pass; 1: no stamp), cb = commit serial, enc = label, fence = GPU end ns (after the fragment stage; 0: no stamp), arg = kind | eid << 8\n"
+                "# cb_done: t = GPU end ns (latest encoder end), cb = commit serial, enc = g<g_cbgen>, fence = GPU start ns (earliest encoder start), arg = encoders; submit / flush: the game's nvnQueueSubmitCommands (arg = handles) / nvnQueueFlush\n");
+-    fprintf(f, "# enc_ts_lost %llu (ring full) enc_ts_missing %llu (a stamp not written)\n", (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots));
++    fprintf(f, "# enc_ts_lost %llu (ring full) enc_ts_missing %llu (a stamp not written on an encoder with work) enc_ts_nowork %llu (a stamp not written, no draw, dispatch or copy)\n",
++            (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork));
+     fprintf(f, "t_ns\ttid\tthread\tframe\top\tq\tcb\tenc\tfence\targ\n");
+     for (uint64_t i = 0; i < k; i++) { cl_slot *s = &g_cl_slot[ix[i][1] >> 32]; cl_row *r = &s->r[(uint32_t)ix[i][1]];
+         fprintf(f, "%llu\t%llu\t%s\t%u\t%s\t%u\t%llu\t%s\t%llu\t%llu\n", (unsigned long long)r->t, (unsigned long long)s->tid, s->name, r->frame, r->op < CL_NOPS ? cl_op_name[r->op] : "?", r->q,
+                 (unsigned long long)r->cb, r->lbl ? s->arena + r->lbl - 1 : "", (unsigned long long)r->fence, (unsigned long long)r->arg); }
+     fclose(f); free(ix);
+-    MLOG("[cmdlog] wrote %llu rows (%d threads, dropped %llu + %llu, enc_ts_lost %llu missing %llu) for frames %llu-%llu to %s", (unsigned long long)k, ns, (unsigned long long)drop, (unsigned long long)atomic_load(&g_cl_lost),
+-         (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots),
++    MLOG("[cmdlog] wrote %llu rows (%d threads, dropped %llu + %llu, enc_ts_lost %llu missing %llu nowork %llu) for frames %llu-%llu to %s", (unsigned long long)k, ns, (unsigned long long)drop, (unsigned long long)atomic_load(&g_cl_lost),
++         (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork),
+          (unsigned long long)g_cl_fon, (unsigned long long)(g_cl_fon + g_cl_nf - 1), g_cl_path);
+     for (int i = 0; i < CL_SLOTS; i++) { free(g_cl_slot[i].r); free(g_cl_slot[i].arena); g_cl_slot[i].r = NULL; g_cl_slot[i].arena = NULL; }
+     return NULL;
+@@ -647,7 +651,8 @@ static MTL4CommitOptions *cl_commit(const id<MTL4CommandBuffer> *buffers, NSUInt
+     uint64_t s0 = atomic_fetch_add_explicit(&g_cl_cbser, count, memory_order_relaxed) + 1, f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     for (NSUInteger i = 0; i < count; i++) buffers[i].label = [NSString stringWithFormat:@"f%llu.c%llu", (unsigned long long)f, (unsigned long long)(s0 + i)];
+     uint64_t gen1 = t_ce_n == (int)count ? t_ce_gen[0] : 0;   // the commit row's fence: the first main command buffer's g_cbgen + 1 (0: not all of them are main ones)
+-    if (gen1) for (NSUInteger i = 0; i < count; i++) atomic_store_explicit(&g_ce_ser[(t_ce_gen[i] - 1) % CE_GEN], s0 + i, memory_order_release);
++    if (gen1) for (NSUInteger i = 0; i < count; i++) {   // the serial, then its tag (ce_resolve reads the tag first)
++        atomic_store_explicit(&g_ce_ser[(t_ce_gen[i] - 1) % CE_GEN], s0 + i, memory_order_relaxed); atomic_store_explicit(&g_ce_sgen[(t_ce_gen[i] - 1) % CE_GEN], t_ce_gen[i], memory_order_release); }
+     t_ce_n = 0;
+     MTL4CommitOptions *options = given ?: [MTL4CommitOptions new];
+     [options addFeedbackHandler:^(id<MTL4CommitFeedback> fb) { if (g_dm_cl_on || g_cl_tail) cl_put_(CL_DONE, q, 0, s0, (uint64_t)(fb.GPUEndTime * 1e9), (uint64_t)(fb.GPUStartTime * 1e9), NULL); }];
+@@ -8480,11 +8485,13 @@ static int enc_label_on(void) { static int v = -1; if (v < 0) { const char *e =
+ static char g_ce_last[32]; static uint64_t g_ce_fpass, g_ce_ff = ~0ull;
+ static void ce_begin(id e, char kind) {
+     uint64_t eid = 0;
++    if (g_ce_heap && g_ce_next == g_ce_cb0 && CE_ENC - g_ce_next % CE_ENC < 128) g_ce_cb0 = g_ce_next += CE_ENC - g_ce_next % CE_ENC;   // a command buffer's first encoder near the ring end:
++    // start it on the next lap, so its encoders are one contiguous slot range (T-207: encoders past the wrap of a straddling buffer read both stamps 0)
+     if (g_ce_heap) { if (g_ce_next - atomic_load_explicit(&g_ce_low, memory_order_relaxed) < CE_ENC - 128) eid = g_ce_next++; else atomic_fetch_add_explicit(&g_ce_lost, 1, memory_order_relaxed); }
+     cl_put_(CL_ENC_B, 0, 0, g_cbgen, 0, (uint64_t)(uint8_t)kind | eid << 8, NULL);
+     cl_pass(e, kind, eid); cl_mark(e, (uint64_t)(uint8_t)kind | eid << 8, 0, NULL);   // T-301
+     if (!eid) return;
+-    ce_ent *c = &g_ce[eid % CE_ENC]; c->cbgen = g_cbgen; c->kind = kind; c->lbl[0] = 0; c->c0 = g_gp_disp; c->c1 = g_gp_ubd; c->c2 = g_gp_copies; g_ce_cur = eid; g_ce_e = (__bridge const void *)e;
++    ce_ent *c = &g_ce[eid % CE_ENC]; c->cbgen = g_cbgen; c->kind = kind; c->work = 0; c->lbl[0] = 0; c->c0 = g_gp_disp; c->c1 = g_gp_ubd; c->c2 = g_gp_copies; g_ce_cur = eid; g_ce_e = (__bridge const void *)e;
+     NSUInteger slot = (NSUInteger)(2 * (eid % CE_ENC));
+     if (kind == 'R') [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageVertex intoHeap:g_ce_heap atIndex:slot];
+     else [(id<MTL4ComputeCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:g_ce_heap atIndex:slot];
+@@ -8498,6 +8505,7 @@ static void ce_end(id e) {
+         else if (c->kind == 'C') { snprintf(buf, sizeof buf, "C:p%02llu:%s:d%uu%uc%u", (unsigned long long)(g_stat_pass - g_ce_fpass), g_ce_last[0] ? g_ce_last : "-", g_gp_disp - c->c0, g_gp_ubd - c->c1, g_gp_copies - c->c2); lbl = buf; }
+         else { snprintf(buf, sizeof buf, "B:p%02llu:%s:c%u", (unsigned long long)(g_stat_pass - g_ce_fpass), g_ce_last[0] ? g_ce_last : "-", g_gp_copies - c->c2); lbl = buf; }
+         snprintf(c->lbl, sizeof c->lbl, "%s", lbl ? lbl : "");
++        c->work = c->kind == 'R' ? g_el_draws > 0 : c->kind == 'C' ? g_gp_disp != c->c0 || g_gp_copies != c->c2 : g_gp_copies != c->c2;
+         if (g_dm_cl_on) cl_mark(e, (uint64_t)(uint8_t)c->kind | g_ce_cur << 8, 1, c->kind == 'R' && lbl ? lbl : c->lbl);   // T-301 cpu_enc end (keeps the encoder's label)
+         NSUInteger slot = (NSUInteger)(2 * (g_ce_cur % CE_ENC) + 1);
+         if (c->kind == 'R') [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageFragment intoHeap:g_ce_heap atIndex:slot];
+-- 
+2.56.0
+
