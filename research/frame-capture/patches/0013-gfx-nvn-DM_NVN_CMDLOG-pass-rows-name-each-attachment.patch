@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seedds <seedds@gmail.com>
+Date: Mon, 7 Dec 2026 03:24:25 -0800
+Subject: [PATCH 13/18] gfx/nvn: DM_NVN_CMDLOG: pass rows name each
+ attachment's texture (t<id>), so a target is followed across its passes
+ (T-301 step 2c for T-294's load/store census; logging only, local test
+ branch)
+
+---
+ dm/gfx/nvn/nvn_mtl.m | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index 16f4310ce..f2f75d47c 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -552,8 +552,9 @@ static void cl_pass(id e, char kind, uint64_t eid) {   // pass + barrier rows of
+             if (x.loadAction == MTLLoadActionLoad) { uint64_t w = cl_tw_get((__bridge const void *)tx); if (w && nl < (int)sizeof ld - 24) nl += snprintf(ld + nl, sizeof ld - nl, "%s%llu", nl ? "," : "", (unsigned long long)w); }
+             if (eid && (x.storeAction != MTLStoreActionDontCare || x.resolveTexture)) cl_tw_set((__bridge const void *)tx, eid);
+             if (i != 9 || tx != d.depthAttachment.texture) bytes += tx.allocatedSize;
+-            CLP("%s%d=f%lu,%lux%lu,L%lu,S%lu%s%s,ms%lu;", i < 8 ? "c" : i == 8 ? "d" : "s", i < 8 ? i : 0, (unsigned long)tx.pixelFormat, (unsigned long)tx.width, (unsigned long)tx.height,
+-                (unsigned long)x.loadAction, (unsigned long)x.storeAction, tx.storageMode == MTLStorageModeMemoryless ? ",mless" : "", x.resolveTexture ? ",resolve" : "", (unsigned long)tx.sampleCount);
++            CLP("%s%d=f%lu,%lux%lu,L%lu,S%lu%s%s,ms%lu,t%llx;", i < 8 ? "c" : i == 8 ? "d" : "s", i < 8 ? i : 0, (unsigned long)tx.pixelFormat, (unsigned long)tx.width, (unsigned long)tx.height,
++                (unsigned long)x.loadAction, (unsigned long)x.storeAction, tx.storageMode == MTLStorageModeMemoryless ? ",mless" : "", x.resolveTexture ? ",resolve" : "", (unsigned long)tx.sampleCount,
++                (unsigned long long)((uintptr_t)(__bridge const void *)tx & 0xffffffffffull));   // t: the Metal texture (step 2c: one target followed across its passes, T-294's census)
+         }
+         CLP("bytes=%llu;rw=%lux%lu;why=%s;same=%d;prev=%c;", (unsigned long long)bytes, (unsigned long)d.renderTargetWidth, (unsigned long)d.renderTargetHeight, g_cl_why ? g_cl_why : g_cl_main ? "rt" : "host", same, g_cl_prev_kind);
+         memcpy(g_cl_prev_att, att, sizeof att);
+-- 
+2.56.0
+
