@@ -2,20 +2,20 @@
 
 fsbench times a translated fragment shader and variants of its source, one at a time, on a single full-screen draw. It reports the time of each, checks each variant's output against the first, and prints Apple's compiler statistics. It runs offline, with no game: a scene file describes the draw.
 
-Use it to find what a translation choice costs in one hot shader before changing the chain. Then confirm the result in game with `DM_NVN_SHADER_ALT` and `DM_AB` ([GPU measurement](../../../../docs/development.md#gpu-measurement)).
+Use it to find what a translation choice costs in one hot shader before changing the chain. Then confirm the result in game with `DM_NVN_SHADER_ALT` and `DM_AB` ([GPU measurement](../../docs/development.md#gpu-measurement)).
 
 ## Commands
 
 ```bash
-python3 dm/gfx/tools/fsbench/fsbench.py tool [--bin <path>]                 # build the fsbench binary (default: beside this file; FSBENCH_BIN)
-python3 dm/gfx/tools/fsbench/fsbench.py fetch <image> <key> <dir>          # <key>_b.metal / .json / .metallib from a build's shader image
-python3 dm/gfx/tools/fsbench/fsbench.py scene --log game.log --frame F --pass P --key K --json K_b.json --msl K_b.metal --cb DIR [--draw N] [--fill rich|zero] [--lights N] --out scene.json
-python3 dm/gfx/tools/fsbench/fsbench.py variants <base.metal> <dir> nobs nonan nobs+nonan …   # source variants (VARIANTS in fsbench.py), "+" combines
-python3 dm/gfx/tools/fsbench/fsbench.py compile <in.metal> <out.metallib>  # the chain's Metal flags (dmsh_build.MAC_METAL)
+python3 research/fsbench/fsbench.py tool [--bin <path>]                 # build the fsbench binary (default: beside this file; FSBENCH_BIN)
+python3 research/fsbench/fsbench.py fetch <image> <key> <dir>          # <key>_b.metal / .json / .metallib from a build's shader image
+python3 research/fsbench/fsbench.py scene --log game.log --frame F --pass P --key K --json K_b.json --msl K_b.metal --cb DIR [--draw N] [--fill rich|zero] [--lights N] --out scene.json
+python3 research/fsbench/fsbench.py variants <base.metal> <dir> nobs nonan nobs+nonan …   # source variants (VARIANTS in fsbench.py), "+" combines
+python3 research/fsbench/fsbench.py compile <in.metal> <out.metallib>  # the chain's Metal flags (dmsh_build.MAC_METAL)
 fsbench stats <lib.metallib> [fn] [colour MTLPixelFormat] [--msl <file>]   # registers, spill, instruction mix of the fragment stage; its interpolants come from
                                                                            # <lib>.metal beside the library or --msl, and stats stops without one
 fsbench run <scene.json> <out dir> <lib.metallib>…                         # time of each library; output of each against the first
-python3 dm/gfx/tools/fsbench/fsbench.py cscene --log game.log --frame F --key K --json K_b.json --msl K_b.metal [--cb DIR] [--draw N] --out scene.json   # a compute dispatch's scene
+python3 research/fsbench/fsbench.py cscene --log game.log --frame F --key K --json K_b.json --msl K_b.metal [--cb DIR] [--draw N] --out scene.json   # a compute dispatch's scene
 fsbench cstats <lib.metallib> [fn]                                         # a compute kernel's statistics, threadgroup memory, threads a threadgroup
 fsbench crun <scene.json> <out dir> <lib.metallib>…                        # a compute kernel: time a dispatch; written resources against the first library
 fsbench mstats <mesh lib> <fragment lib> [object lib]                      # a mesh pipeline's statistics (Metal reports the fragment stage only)
