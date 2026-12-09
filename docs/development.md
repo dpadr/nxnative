@@ -605,8 +605,6 @@ The benchmark gives each frame's GPU time; these switches split it by pass, on t
 
 In a captured frame, each guest shader's Metal library (NVN games; the GL and Vulkan layers already name each Metal function after its guest shader key) is labelled with its filename stem (`<16-hex key>_b`, `_bp`, `_bv`, `_bx`, `_bf`, `<vs>_<gs>_m3`, or `rt_library*_b`), so the capture's library list shows which guest shader a pipeline runs: `gpudebug` shows it, and Xcode's Metal debugger reads the same `MTLLibrary.label`.
 
-To time a single translated pixel or compute shader and source variants offline (on a draw or dispatch rebuilt from a pass dump and uniform dumps, or a synthetic scene), see [fsbench](../dm/gfx/tools/fsbench/README.md).
-
 ### Frame capture and replay
 
 `DM_NVN_CAPTURE=<frame>:1:<path>` (an NVN game, Mac host) writes one frame to one file, at the boundary between recording and replay: from the frame's first `nvnQueueSubmitCommands` to its present (frames counted as `DM_NVN_SHOT` counts them). `dm/gfx/tests/nvn_replay` replays it against the replay layer of the tree it is built from (`nvn_mtl.m` and everything under it) and compares the presented frame with the live one:

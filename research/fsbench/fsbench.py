@@ -13,7 +13,7 @@ Game files stay in the game's work folder: the scene, its buffers and every outp
 import argparse, glob, json, os, re, struct, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
+ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 METAL = ['xcrun', '-sdk', 'macosx', 'metal', '-c', '-O1', '-fpreserve-invariance', '-fwrapv', '-fbracket-depth=1024']   # dmsh_build.MAC_METAL + METAL_DEPTH
 
 def compile_msl(src, lib, extra=()):

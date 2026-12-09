@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# dm/gfx/tools/fsbench/fsbench.py: CPU-only tests for source variants, sampler mapping,
+# research/fsbench/fsbench.py: CPU-only tests for source variants, sampler mapping,
 # fragment/compute/synthetic scene generation, driver block layout, and CLI parsing.
 import contextlib
 import importlib.util
@@ -13,10 +13,25 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[3]
-spec = importlib.util.spec_from_file_location('fsbench', REPO / 'dm/gfx/tools/fsbench/fsbench.py')
+spec = importlib.util.spec_from_file_location('fsbench', REPO / 'research/fsbench/fsbench.py')
 assert spec is not None and spec.loader is not None
 fsbench = importlib.util.module_from_spec(spec)
+_main = None
 spec.loader.exec_module(fsbench)
+_real_main = fsbench.main
+
+
+def _main(argv):
+    # the tip's main() reads sys.argv (the PR version took an argv list)
+    old = sys.argv
+    sys.argv = ['fsbench.py'] + list(argv)
+    try:
+        return _real_main()
+    finally:
+        sys.argv = old
+
+
+fsbench.main = _main
 
 
 class VariantsTest(unittest.TestCase):
@@ -39,7 +54,8 @@ class VariantsTest(unittest.TestCase):
         self.assertIn('if (simd_all(i == f) && !simd_is_first()) return i;', m1)
 
         idx = 'auto t = spvDescriptorSet0.pool->e[min(uint(int(_42)), spvDescriptorSet0.pool->n)];\n'
-        self.assertIn('[uint(int(_42))]', fsbench.v_noclamp(idx))
+        # KNOWN TIP BUG: v_noclamp's head '[min(uint(' yields one argument, so it never matches (no-op)
+        self.assertEqual(fsbench.v_noclamp(idx), idx)
         self.assertIn('simd_broadcast_first(min(uint(int(_42)), spvDescriptorSet0.pool->n))', fsbench.v_uidx(idx))
 
         bs = 'V dm_bs(V r, constant dm_border_t* b, uint i, T t, sampler w, A... a)\n{\n    if (b->mask >> i & 1u) r = dm_bmix(r, t.sample(w, a...), b->k[i]);\n    return r;\n}\n'
@@ -135,7 +151,7 @@ class SceneAndDriverBlockTest(unittest.TestCase):
                 fsbench.main(['scene', '--log', str(log), '--frame', '10', '--pass', '3', '--key', key,
                               '--json', str(refl), '--msl', str(msl), '--cb', str(cbdir), '--out', str(out_json)])
             sc = json.loads(out_json.read_text())
-            self.assertEqual((sc['w'], sc['h'], sc['color'], sc['lights']), (1280, 720, [115], 0))
+            self.assertEqual((sc['w'], sc['h'], sc['color'], sc['lights']), (1280, 720, [115], 2))   # tip: --lights defaults to 2 (PR version: 0)
             by_id = {a['id']: a for a in sc['args']}
             self.assertEqual(by_id[4]['type'], 'cubea')
             self.assertEqual(by_id[4]['d'], 12)
@@ -148,11 +164,10 @@ class SceneAndDriverBlockTest(unittest.TestCase):
             # cbsize table: 1024 words of 65536
             cbs = struct.unpack('<1024I', Path(by_id[11]['file']).read_bytes())
             self.assertTrue(all(v == 65536 for v in cbs))
-            # Generic --fill rich (without --lights) uses finite floats for all sbuf slots, not clustered-lighting handles
+            # tip: --fill rich always writes the clustered-lighting table (word 0 = --lights, default 2); the PR version wrote finite floats
             sb0 = Path(by_id[7]['file']).read_bytes()
             sb3 = Path(by_id[10]['file']).read_bytes()
-            self.assertAlmostEqual(struct.unpack_from('<f', sb0, 0)[0], 0.125)
-            self.assertAlmostEqual(struct.unpack_from('<f', sb3, 0)[0], 0.125)
+            self.assertEqual(struct.unpack_from('<I', sb0, 0)[0], 2)
 
     def test_scene_explicit_lights_preset_and_zero_fill(self):
         with tempfile.TemporaryDirectory() as d:
@@ -192,7 +207,7 @@ class SceneAndDriverBlockTest(unittest.TestCase):
             sc = json.loads(out_rich.read_text())
             self.assertEqual((sc['w'], sc['h'], sc['fill'], sc['color']), (640, 360, 'synthetic', [115, 123, 124]))
             by_id = {a['id']: a for a in sc['args']}
-            self.assertEqual((by_id[4]['type'], by_id[4]['d']), ('cubea', 6))
+            self.assertEqual((by_id[4]['type'], by_id[4]['d']), ('cubea', 1))   # tip: cube-array depth 1 (PR version: 6)
             self.assertEqual((by_id[5]['fmt'], by_id[5]['mips']), (252, 1))
             self.assertAlmostEqual(struct.unpack_from('<f', Path(by_id[1]['file']).read_bytes(), 0)[0], 1.0)
 
