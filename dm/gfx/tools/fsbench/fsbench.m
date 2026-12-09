@@ -1,11 +1,9 @@
 // fsbench: an offline benchmark of a translated pixel shader and hand-made variants of it.
 //
-//   fsbench stats <lib.metallib> [fn] [colour MTLPixelFormat] [--msl <file>]  Apple's compiler statistics of the fragment stage (registers, spills, instruction mix)
-//   fsbench vstats <lib.metallib> [fn]                                        a vertex function's statistics beside a null fragment (every stage printed)
-//   fsbench cstats <lib.metallib> [fn]                                        a compute kernel's statistics, threadgroup memory and threads a threadgroup
-//   fsbench mstats <mesh lib> <fragment lib> [object lib]                     a mesh pipeline's statistics, each stage
-//   fsbench crun <scene.json> <out dir> <lib>...                              a compute kernel: written resources against the first library (in place, and as a multiset of words for append order), time a dispatch
-//   fsbench run <scene.json> <out dir> <lib>...                               GPU time of each library's fragment function on one full-screen draw, and its output against the first
+//   fsbench stats <lib.metallib> [fn] [colour MTLPixelFormat]         Apple's compiler statistics of the fragment stage (registers, spills, instruction mix)
+//   fsbench cstats <lib.metallib> [fn]                                 a compute kernel's statistics, threadgroup memory and threads a threadgroup
+//   fsbench crun <scene.json> <out dir> <lib>...                       a compute kernel: written resources against the first library (in place, and as a multiset of words for append order), time a dispatch
+//   fsbench run <scene.json> <out dir> <lib>...                        GPU time of each library's fragment function on one full-screen draw, and its output against the first
 //
 // The scene (written by fsbench.py from a pass dump and its uniform dumps) names the target size and formats, the shader's interpolants, and each argument of its
 // argument buffer (spvDescriptorSet0 at buffer 0): a file or a fill for buffers, a shape and format for textures (random bytes), a state for samplers, and the pools
@@ -63,7 +61,7 @@ static id<MTLFunction> vertex_fn(NSString *msl, NSDictionary *vary) {
 static NSString *g_null_src = @"#include <metal_stdlib>\nusing namespace metal;\n%@\nstruct o_t { float4 c [[color(0)]]; };\nfragment o_t fnull(vout in [[stage_in]]) { return o_t{float4(0.25, 0.5, 0.75, 1)}; }\n";
 
 // FSBENCH_ARCHIVE=<file>: every pipeline this run builds also goes into a Metal binary archive, serialized there after each add: the GPU's own machine code for
-// each shader, for a disassembler (e.g. metal-archive-extractor + disassemble.py)
+// each shader, for a disassembler (T-191, applegpu's metal-archive-extractor + disassemble.py)
 static id<MTLBinaryArchive> g_arc;
 static void archive_add(MTLRenderPipelineDescriptor *rpd, MTLComputePipelineDescriptor *cpd) {
     const char *path = getenv("FSBENCH_ARCHIVE"); if (!path) return;
@@ -74,7 +72,7 @@ static void archive_add(MTLRenderPipelineDescriptor *rpd, MTLComputePipelineDesc
 }
 
 // FSBENCH_FC="216=1,208=0": bool function constants by index for every function this run specializes (unset: none, as before). 216 = dm_border_off: the host's common
-// draw sets it (nvn_mtl.m pre_fn / fn_off), so FSBENCH_FC=216=1 benches the specialization the game runs instead of the border-correcting one
+// draw sets it (nvn_mtl.m pre_fn / fn_off), so FSBENCH_FC=216=1 benches the specialization the game runs instead of the border-correcting one (T-191)
 static MTLFunctionConstantValues *fcv(void) {
     MTLFunctionConstantValues *v = [MTLFunctionConstantValues new]; const char *e = getenv("FSBENCH_FC"); if (!e) return v;
     for (NSString *kv in [@(e) componentsSeparatedByString:@","]) { NSArray *p = [kv componentsSeparatedByString:@"="]; if (p.count != 2) continue;
@@ -93,7 +91,7 @@ static id<MTLRenderPipelineState> pipeline(id<MTLFunction> vf, id<MTLFunction> f
     if (stats) *stats = [(id)refl respondsToSelector:@selector(performanceStatistics)] ? ((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics))[@"Fragment Shader"] : nil;
     return p;
 }
-// The host's two Metal 4 pipeline forms (nvn_mtl.m pso_build_ex / pso_desc4), per arm: run's <lib>@whole4 compiles the pipeline
+// T-224 (shaders-flexible-pso-cost, 11-25): the host's two Metal 4 pipeline forms (nvn_mtl.m pso_build_ex / pso_desc4), per arm: run's <lib>@whole4 compiles the pipeline
 // whole through an MTL4Compiler; <lib>@spec compiles a base with every colour attachment's pixel format, write mask and blend state unspecialized, then specializes it to
 // the scene's formats with blending off and all channels written (newRenderPipelineDescriptorForSpecialization + newRenderPipelineStateBySpecializationWithDescriptor), as the
 // game's draws get theirs. A plain <lib> stays the Metal 3 whole pipeline this tool always built. The fragment function is specialized with FSBENCH_FC, as fn4_of does.
@@ -106,7 +104,7 @@ static MTL4FunctionDescriptor *fd4(id<MTLLibrary> L, NSString *name, BOOL fc) {
 static void col4(MTL4RenderPipelineColorAttachmentDescriptor *a, MTLPixelFormat f) {
     a.pixelFormat = f; a.writeMask = MTLColorWriteMaskAll; a.blendingState = MTL4BlendStateDisabled;
 }
-// FSBENCH_STATS4=1: the Metal 4 forms have no reflection statistics through the public API. Print, once per class, the pipeline object's methods whose name
+// FSBENCH_STATS4=1 (T-224): the Metal 4 forms have no reflection statistics through the public API. Print, once per class, the pipeline object's methods whose name
 // mentions statistics / registers / spill, and call performanceStatistics when the object has it (then a stats4 line as stats prints: whether register counts differ between forms)
 #import <objc/runtime.h>
 static NSDictionary *find_stats(id o, int depth); static NSString *stat_line(NSDictionary *s);
@@ -203,7 +201,7 @@ static id<MTLBuffer> buffer_of(NSDictionary *a) {
 static id<MTLTexture> texture_of(NSDictionary *a) {
     MTLTextureDescriptor *td = [MTLTextureDescriptor new];
     NSString *t = a[@"type"] ?: @"2d";
-    // cubea: a cube array (texturecube_array, dumped as a 2D array of 6 n layers); d counts layers, so n = d / 6
+    // cubea (11-27, T-191): a cube array (DK's texturecube_array, dumped as a 2D array of 6 n layers); d counts layers, so n = d / 6
     td.textureType = [t isEqualToString:@"cube"] ? MTLTextureTypeCube : [t isEqualToString:@"cubea"] ? MTLTextureTypeCubeArray : [t isEqualToString:@"3d"] ? MTLTextureType3D : [t isEqualToString:@"2da"] ? MTLTextureType2DArray : MTLTextureType2D;
     td.pixelFormat = (MTLPixelFormat)[a[@"fmt"] integerValue];
     td.width = [a[@"w"] unsignedIntegerValue]; td.height = [a[@"h"] unsignedIntegerValue];
@@ -217,7 +215,7 @@ static id<MTLTexture> texture_of(NSDictionary *a) {
     // random bytes, a block-compressed format's blocks too (the decode cost does not depend on the data); a float format gets finite values in 0..1: random bits in a
     // float format hold Inf and NaN (an exponent of all ones), which spread through the shader (raw random bits made 73 % of an RG11B10Float scene's pixels NaN)
     MTLPixelFormat pf = td.pixelFormat;
-    // Depth32Float too (a shadow map's random bits were Inf / NaN: under fast math the output then depended on instruction scheduling, so any change to a
+    // 11-26 (T-230): Depth32Float too (a shadow map's random bits were Inf / NaN: under fast math the output then depended on instruction scheduling, so any change to a
     // shader, even an unused parameter, changed every pixel); RG11B10Float gets each channel's top exponent bit cleared (finite)
     BOOL isf = pf == MTLPixelFormatRGBA32Float || pf == MTLPixelFormatR32Float || pf == MTLPixelFormatRG32Float || pf == MTLPixelFormatDepth32Float;
     BOOL is11 = pf == MTLPixelFormatRG11B10Float;
@@ -234,7 +232,7 @@ static id<MTLTexture> texture_of(NSDictionary *a) {
             case MTLPixelFormatASTC_5x5_LDR: case MTLPixelFormatASTC_5x5_sRGB: bw = 5; bh = 5; bb = 16; break;
             case MTLPixelFormatASTC_6x6_LDR: case MTLPixelFormatASTC_6x6_sRGB: bw = 6; bh = 6; bb = 16; break;
             case MTLPixelFormatASTC_8x8_LDR: case MTLPixelFormatASTC_8x8_sRGB: bw = 8; bh = 8; bb = 16; break;
-            // Every other ASTC block size (without them, non-square blocks would fall through to 4-byte texels and fail replaceRegion validation)
+            // 11-26 (T-230): every other ASTC block size (Metal API validation: an 8x5 texture's rows were written as 4-byte texels, an invalid replaceRegion, undefined contents)
             case MTLPixelFormatASTC_5x4_LDR: case MTLPixelFormatASTC_5x4_sRGB: bw = 5; bh = 4; bb = 16; break;
             case MTLPixelFormatASTC_6x5_LDR: case MTLPixelFormatASTC_6x5_sRGB: bw = 6; bh = 5; bb = 16; break;
             case MTLPixelFormatASTC_8x5_LDR: case MTLPixelFormatASTC_8x5_sRGB: bw = 8; bh = 5; bb = 16; break;
@@ -256,8 +254,9 @@ static id<MTLTexture> texture_of(NSDictionary *a) {
         uint32_t *p = m.mutableBytes;
         for (NSUInteger i = 0; i < img * d / 4; i++) p[i] = rnd();
         if (isf) { float *f = m.mutableBytes; for (NSUInteger i = 0; i < img * d / 4; i++) f[i] = (rnd() & 0xffff) / 65535.0f; }
-        if (is11) for (NSUInteger i = 0; i < img * d / 4; i++) p[i] &= ~((1u << 10) | (1u << 21) | (1u << 31));   // each exponent's top bit off: finite, below 2
+        if (is11) for (NSUInteger i = 0; i < img * d / 4; i++) p[i] &= ~((1u << 10) | (1u << 21) | (1u << 31));
         if (ish) { uint16_t *q = m.mutableBytes; for (NSUInteger i = 0; i < img * d / 2; i++) q[i] = (uint16_t)((rnd() % 15) << 10 | (rnd() & 0x3ff)); }   // halves below 1
+        if (pf == MTLPixelFormatRG11B10Float) for (NSUInteger i = 0; i < img * d / 4; i++) p[i] &= ~(1u << 10 | 1u << 21 | 1u << 31);   // each exponent's top bit off: finite, below 2
         if ((td.pixelFormat >= MTLPixelFormatASTC_4x4_sRGB && td.pixelFormat <= MTLPixelFormatASTC_12x12_LDR)) {   // a valid block: void-extent LDR constant colour, random colour
             for (NSUInteger i = 0; i < img * d / 16; i++) { uint8_t *b = (uint8_t *)m.mutableBytes + 16 * i; uint8_t c[8]; for (int k = 0; k < 8; k++) c[k] = rnd(); memset(b, 0xff, 8); b[0] = 0xfc; b[1] = 0xfd; memcpy(b + 8, c, 8); }
         }
@@ -285,7 +284,7 @@ static id<MTLSamplerState> sampler_of(NSDictionary *a) {
 // A pool: {uint n; ulong seen; T e[n]} with every entry the same texture or sampler; seen points at a bitmask the shader's dm_pool_mark sets
 static id<MTLBuffer> pool_of(NSDictionary *a, BOOL tex) {
     // n entries 0..n-1 plus entry n: the header holds the highest index the shader may read (dmsh_abi.h DMSH_POOL_HEAD), and the shader clamps to it, so the host's pool buffer has
-    // n + 1 entries (nvn_mtl.m: DMSH_POOL_HEAD + 8 * (n + 1)). With n entries the clamped read went past the end: a null texture, every pool sample 0
+    // n + 1 entries (nvn_mtl.m: DMSH_POOL_HEAD + 8 * (n + 1)). With n entries the clamped read went past the end: a null texture, every pool sample 0 (11-26, T-230, Metal validation)
     uint32_t n = MAX(1u, [a[@"n"] unsignedIntValue]);
     id<MTLBuffer> b = [D newBufferWithLength:16 + 8 * (n + 1) options:MTLResourceStorageModeShared];
     id<MTLBuffer> seen = [D newBufferWithLength:(1u << 20) / 8 options:MTLResourceStorageModeShared]; memset(seen.contents, 0, seen.length);
@@ -311,7 +310,7 @@ static void write_png(NSString *path, const float *rgba, NSUInteger w, NSUIntege
         px[4 * i + c] = (uint8_t)(fmaxf(0, fminf(1, isnan(v) ? 1 : v)) * 255 + 0.5f);
     }
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef cg = CGBitmapContextCreate(px, w, h, 8, w * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGContextRef cg = CGBitmapContextCreate(px, w, h, 8, w * 4, cs, kCGImageAlphaPremultipliedLast);
     CGImageRef im = CGBitmapContextCreateImage(cg);
     CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], CFSTR("public.png"), 1, NULL);
     CGImageDestinationAddImage(dst, im, NULL); CGImageDestinationFinalize(dst);
@@ -410,7 +409,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         int P = getenv("FSBENCH_P") ? atoi(getenv("FSBENCH_P")) : 20, R = getenv("FSBENCH_R") ? atoi(getenv("FSBENCH_R")) : 40, NL = argc - 4; NSError *e = nil;
         NSMutableArray *names = [NSMutableArray array], *pso = [NSMutableArray array], *fns = [NSMutableArray array];
         for (int i = 0; i < NL; i++) {
-            // <lib>@t<N>: the pipeline built with maxTotalThreadsPerThreadgroup = N, which makes the compiler fit its registers to N threads (spilling more if it
+            // <lib>@t<N> (T-227, 11-25): the pipeline built with maxTotalThreadsPerThreadgroup = N, which makes the compiler fit its registers to N threads (spilling more if it
             // must): the occupancy a kernel split would buy, without the split, so its ceiling
             NSString *arg = @(argv[4 + i]); NSUInteger mt = 0; NSRange at = [arg rangeOfString:@"@t" options:NSBackwardsSearch];
             if (at.location != NSNotFound) { mt = (NSUInteger)[[arg substringFromIndex:at.location + 2] integerValue]; arg = [arg substringToIndex:at.location]; }
@@ -463,9 +462,9 @@ int main(int argc, char **argv) { @autoreleasepool {
             if (!ref) { ref = got; printf("output\t%s\t%lu written resources\n", [names[i] UTF8String], (unsigned long)got.count); continue; }
             // A kernel can differ from itself between dispatches: records appended through an atomic counter land in an order the GPU's scheduling decides, and racing
             // writes or atomic accumulation give different values. Ocarina of Time's foliage kernels 510c344f and e855420a differ from copies of themselves in 8-17 words of
-            // millions, as many by value as in place (races, not order). So each resource is also compared as a multiset of its 32-bit words (sorted, merge walk):
+            // millions, as many by value as in place (races, not order; 11-12). So each resource is also compared as a multiset of its 32-bit words (sorted, merge walk):
             // "same as a multiset" is append order; a multiset count near the in-place one is changed values. Compare a variant's count with the base's against itself
-            // FSBENCH_DIFFMAP=<file>: every differing word as "<library>\t<resource>\t<word>\t<reference>\t<value>" (the base against itself over many dispatches gives the
+            // FSBENCH_DIFFMAP=<file>: every differing word as "<library>\t<resource>\t<word>\t<reference>\t<value>" (T-191: the base against itself over many dispatches gives the
             // positions its races or append order touch; a variant whose differences all fall there is exact up to the kernel's own nondeterminism)
             NSUInteger words = 0, diff = 0, udiff = 0; FILE *dm = getenv("FSBENCH_DIFFMAP") ? fopen(getenv("FSBENCH_DIFFMAP"), "a") : NULL;
             for (NSUInteger j = 0; j < got.count; j++) { NSData *a = ref[j], *b = got[j]; const uint32_t *x = a.bytes, *y = b.bytes; NSUInteger n = MIN(a.length, b.length) / 4, d = 0; words += n;
@@ -534,7 +533,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     id<MTLArgumentEncoder> enc = [f0 newArgumentEncoderWithBufferIndex:0];
     id<MTLBuffer> ab = [D newBufferWithLength:enc.encodedLength options:MTLResourceStorageModeShared];
     [enc setArgumentBuffer:ab offset:0];
-    // FSBENCH_DIRECT=<file>: lines "<arg id> tex|samp <slot>". Those textures / samplers are also bound to the fragment stage's direct slots
+    // FSBENCH_DIRECT=<file> (T-224 arm 2, T-217 item 8): lines "<arg id> tex|samp <slot>". Those textures / samplers are also bound to the fragment stage's direct slots
     // (setFragmentTexture / setFragmentSamplerState), for a variant whose MSL takes them as [[texture(n)]] / [[sampler(n)]] parameters instead of through the argument buffer.
     // Every arm gets the same bindings (an arm that doesn't declare the slots ignores them), so a run compares the shaders alone.
     NSMutableDictionary *dir_t = [NSMutableDictionary dictionary], *dir_s = [NSMutableDictionary dictionary]; NSMutableDictionary *want = [NSMutableDictionary dictionary];
@@ -549,7 +548,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         else if ([k isEqualToString:@"texpool"]) [enc setBuffer:pool_of(a, YES) offset:0 atIndex:id_];
         else if ([k isEqualToString:@"samppool"]) [enc setBuffer:pool_of(a, NO) offset:0 atIndex:id_];
     }
-    // The host writes its argument blocks itself, 8 bytes per argument id (a buffer's gpuAddress, a texture's or sampler's gpuResourceID), not through an
+    // T-230 (11-26): the host writes its argument blocks itself, 8 bytes per argument id (a buffer's gpuAddress, a texture's or sampler's gpuResourceID), not through an
     // MTLArgumentEncoder. FSBENCH_ABDUMP=1 prints every slot where the encoder's bytes differ from what the host would write; FSBENCH_RAWAB=1 writes the block the host's way.
     if (getenv("FSBENCH_ABDUMP") || getenv("FSBENCH_RAWAB")) {
         NSUInteger maxid = 0; for (NSDictionary *a in sc[@"args"]) maxid = MAX(maxid, [a[@"id"] unsignedIntegerValue]);
@@ -584,7 +583,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
         [re setRenderPipelineState:p];
         [re setFragmentBuffer:ab offset:0 atIndex:0];
-        // The blend state blend_zero's shaders read at buffer 28 (dmsh_rewrite.py BLEND_ZERO, dmsh_abi BLEND_BUFFER): blending off, as these scenes draw (zero 0, round 0: the
+        // 11-26 (T-230): the blend state blend_zero's shaders read at buffer 28 (dmsh_rewrite.py BLEND_ZERO, dmsh_abi BLEND_BUFFER): blending off, as these scenes draw (zero 0, round 0: the
         // colour unchanged). Unbound, the read was undefined: dm_rop rounded the colour with a garbage mask, and those references rendered near-constant (Metal validation: missing buffer 28)
         { static const uint32_t bz[2] = {0, 0}; [re setFragmentBytes:bz length:sizeof bz atIndex:28]; }
         for (NSNumber *n in dir_t) [re setFragmentTexture:dir_t[n] atIndex:n.unsignedIntegerValue];
