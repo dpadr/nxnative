@@ -1,0 +1,352 @@
+From f303811907c6c7c6771b0db102d904f3d575ad37 Mon Sep 17 00:00:00 2001
+From: seedds <seedds@gmail.com>
+Date: Wed, 9 Dec 2026 00:16:39 -0800
+Subject: [PATCH] gfx/nvn: DM_NVN_SHADER_ALT: draw any shader variant in place
+ of the game's, alternated with the DM_AB phases (diagnostic, off by default)
+
+DM_NVN_SHADER_ALT=<dir> gives a shader key with <key>.metallib in <dir> a variant: a shader
+object of its own (shader_load_zd), loaded with the game's reflection, its side libraries
+(_bx, _bf, _bp, _bv) from <dir> (sh_dir). prog_get returns the program's twin (prog_alt) with
+the variants in the phases DM_NVN_SHADER_ALT_AB (default on; ab, ab:<k>/<n>) selects, so a draw
+uses one variant for all its state. Pipelines are other pso_key entries (the key holds the
+shader objects) and other archive entries (libraries are keyed by digest). A variant whose side
+libraries are not the game's set, or whose entry points or argument buffer differ, is refused
+with a red line; the key stays the game's. Combined programs (bind_stages) and program
+snapshots take the game's shaders (prog_get_base), never a twin's. A variant's pipelines are not
+written to the prewarm lists or the user's record (sh_alt), since pso_skey names shaders by key.
+The twin takes the game's shader slots by assignment so it holds its own references.
+
+t_shader_alt: the twin in the switch's phases only, made once, its own pipeline key; no variant,
+side-library mismatch and entry-point mismatch keep the game's; the shared shader's retain count;
+compute and mesh cases.
+
+Ported from oot/shader-alt-tools-fsbench (80cca8ab5..0464fe26e) onto the rewritten
+NvShader/NvProg and the multi-library msl_dir_at of origin/main.
+---
+ dm/gfx/nvn/nvn_mtl.m        | 104 +++++++++++++++++++++++++++++-------
+ dm/gfx/tests/Makefile       |   6 +++
+ dm/gfx/tests/t_shader_alt.m |  60 +++++++++++++++++++++
+ 3 files changed, 151 insertions(+), 19 deletions(-)
+ create mode 100644 dm/gfx/tests/t_shader_alt.m
+
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index a4dc12b51..21d5b1cd2 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -10362,10 +10362,14 @@ static void shmap_read(void) {
+     NSString *pentry, *wlentry, *vinentry;   // a vertex shader's entry point in its pulling library, that library's wide-line one, and its entry point in the shadow-input library, as the reflection names them (side_entry); nil: ventry's name (a layer entry point)
+     id<MTLFunction> pfn, wlfn; int pfn_state, has_pull;   // wlfn: the wide-line entry of the pulling library (wlentry, dmsh_pull.py; nvn_wline.inc), nil when it has none
+     id<MTLLibrary> alib; id<MTLFunction> afn; int afn_state, has_alpha, has_bz;   // has_bz: its entry points read the blend weight word (bz_bind)
+-    id<MTLLibrary> llib; NSMutableDictionary<NSNumber *, id<MTLFunction>> *lfn; int lfn_state, has_logic; } @end   // llib: the side library <key>_bx for logic operations, lfn: fn's entry point (a shader without the typed-output one, which holds its own) specialized per set of targets (lo_fn; lfn_state as afn_state; has_logic: the reflection names its entry points, dmsh_logic.py)   // afn: the alpha test entry point of fn in the side library <key>_bx (alib), (at_fn; afn_state 0 untried, 1 loaded, 2 failed; has_alpha: the reflection names it, dmsh_alpha.py)   // pfn: the same entry of the pulling library <key>_bp (pull_fn; has_pull: the reflection names one, dmsh_pull.py)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
++    id<MTLLibrary> llib; NSMutableDictionary<NSNumber *, id<MTLFunction>> *lfn; int lfn_state, has_logic;
++    NSString *altdir; NvShader *alt; uint8_t alt_tried; } @end   // DM_NVN_SHADER_ALT: altdir, the folder a variant's libraries come from (nil: the game's library); alt, the shader's variant (alt_get); alt_tried, looked for once   // llib: the side library <key>_bx for logic operations, lfn: fn's entry point (a shader without the typed-output one, which holds its own) specialized per set of targets (lo_fn; lfn_state as afn_state; has_logic: the reflection names its entry points, dmsh_logic.py)   // afn: the alpha test entry point of fn in the side library <key>_bx (alib), (at_fn; afn_state 0 untried, 1 loaded, 2 failed; has_alpha: the reflection names it, dmsh_alpha.py)   // pfn: the same entry of the pulling library <key>_bp (pull_fn; has_pull: the reflection names one, dmsh_pull.py)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
+ @implementation NvShader
+ - (void)dealloc { free(rf.c1); free(geo_slot); }
+ @end
++// A DM_NVN_SHADER_ALT variant: its pipelines are never written to the prewarm lists or the user's record (pso_skey names shaders by key, so they would replay as the game's)
++static inline int sh_alt(NvShader *s) { return s && s->altdir; }
++static inline NSString *sh_dir(NvShader *s) { return s && s->altdir ? s->altdir : msl_dir_at(s ? s->msl_lib : 0); }   // the folder of a shader's side libraries (_bx, _bf, _bp, _bv): a variant's own
+ // One specialization of a shader's readable-tile version: what each sample reads from the tile (fx, -1 none; only the shader's nfc entries), the attachments read (fbmask) and the
+ // attachment each colour output goes to (lmap); fn nil when Metal refused it (not asked again)
+ typedef struct { int8_t fx[32]; uint8_t fbmask, lmap[8]; } bf_key;
+@@ -10376,7 +10380,7 @@ typedef struct { int8_t fx[32]; uint8_t fbmask, lmap[8]; } bf_key;
+ #include "nvn_feedback.h"
+ @class NvRayProgram;
+ enum { PROG_ST_MESH = 1u << 6, PROG_ST_UNKNOWN = 1u << 7 };   // NvProg.stages: bits 0..5 = sh[0..5] (loaded or not), PROG_ST_MESH = NVN2 mesh in slot 4, PROG_ST_UNKNOWN = any stage unresolved
+-@interface NvProg : NSObject { @public NvShader *sh[6]; char gs_miss[17]; NvProg *tess_raster; NvProg *geo_raster, *geo_lean_raster; NvRayProgram *raytracing; int8_t c_sw, c_iw, c_img; uint8_t stages; void *pso_c_ps; uint64_t pso_c_stgen, pso_c_pass; uint8_t pso_c_flags; } @end   // c_sw / c_iw / c_img: prog_swrites, udc_note_draw's image write, image_prepare's written image slots; + 1 once known (the shaders are fixed once made); pso_c_*: per-program last pipeline cache (valid while g_pso_st_sgen, g_pass.serial and packed pso_flags match)   // geo_raster: GS output reader paired with this program's fragment stage; geo_lean_raster: its own vertex and fragment stages (a lean passthrough kernel)
++@interface NvProg : NSObject { @public NvShader *sh[6]; char gs_miss[17]; NvProg *tess_raster; NvProg *geo_raster, *geo_lean_raster; NvRayProgram *raytracing; int8_t c_sw, c_iw, c_img; NvProg *alt; int8_t alt_state; uint8_t stages; void *pso_c_ps; uint64_t pso_c_stgen, pso_c_pass; uint8_t pso_c_flags; } @end   // c_sw / c_iw / c_img: prog_swrites, udc_note_draw's image write, image_prepare's written image slots; + 1 once known (the shaders are fixed once made); pso_c_*: per-program last pipeline cache (valid while g_pso_st_sgen, g_pass.serial and packed pso_flags match)   // geo_raster: GS output reader paired with this program's fragment stage; geo_lean_raster: its own vertex and fragment stages (a lean passthrough kernel)
+ @implementation NvProg @end
+ // Warm-up entry: built in the background, waiting to be taken by the submit thread. vs / fs are strong references (in pso they are only raw pointers, and the background dictionary is released when the task ends)
+ @interface WarmItem : NSObject { @public int kind, pull; NSString *key, *vs_key, *fs_key, *ts_key; NvShader *shader, *vs, *fs, *ts; pso_key pso; id<MTLFunction> fsfn; id object; } @end
+@@ -10912,7 +10916,10 @@ static NSString *side_entry(id side, NSString *key, NSString *own) {
+     return [n isKindOfClass:[NSString class]] && [n length] ? n : own;
+ }
+ // layer: a vertex shader's layer entry points (entry_layer / entry_layer_z, which also write the layer) instead of main0 / main0_z, for a program whose geometry shader is a slice writer (prog_fold_gs)
+-static NvShader *shader_load_z(NSString *pc, int stage, int layer, int zero, uint32_t dev_gen) {
++static NvShader *shader_load_zd(NSString *pc, int stage, int layer, int zero, uint32_t dev_gen, NSString *altdir);
++static NvShader *shader_load_z(NSString *pc, int stage, int layer, int zero, uint32_t dev_gen) { return shader_load_zd(pc, stage, layer, zero, dev_gen, nil); }
++// altdir: a DM_NVN_SHADER_ALT variant's folder (its reflection is the game's own, whose bindings the variant must keep); nil: the game's library
++static NvShader *shader_load_zd(NSString *pc, int stage, int layer, int zero, uint32_t dev_gen, NSString *altdir) {
+     NSError *e = nil;
+     uint8_t lib_idx = msl_lib_index(pc);
+     NSString *dir = msl_dir_at(lib_idx);
+@@ -10926,12 +10933,12 @@ static NvShader *shader_load_z(NSString *pc, int stage, int layer, int zero, uin
+         return o;
+     }
+     if (stage == 2 && !j) return nil;   // missing geometry translation: the caller's red line says so
+-    NSString *lp = [NSString stringWithFormat:@"%@/%@.metallib", dir, pc];
++    NSString *lp = [NSString stringWithFormat:@"%@/%@.metallib", altdir ?: dir, pc];
+     id<MTLLibrary> lib = lib_from_file(lp, &e);
+     if (!lib || !j) { MLOG("[RED] failed to load shader %s: %s", pc.UTF8String, e ? e.localizedDescription.UTF8String : "no reflection json"); shader_missing_note(pc.UTF8String); return nil; }
+     if (![j[@"chain"] isEqual:@DMSH_CHAIN]) { MLOG("[RED] shader %s has translation chain version %s, but this host expects %s", pc.UTF8String, [[j[@"chain"] description] UTF8String], DMSH_CHAIN); return nil; }
+     if (layer && !j[@"entry_layer"]) { MLOG("[RED] vertex shader %s has no layer entry points", pc.UTF8String); return nil; }
+-    NvShader *o = [NvShader new]; o->gs_loc = o->lay_loc = -1; o->msl_lib = lib_idx;
++    NvShader *o = [NvShader new]; o->gs_loc = o->lay_loc = -1; o->msl_lib = lib_idx; o->altdir = altdir;
+     if (stage == NVN_RT_RESOURCE_STAGE && [j[@"rt"] isKindOfClass:NSDictionary.class]) o->rtMetadata = [j[@"rt"] copy];
+     if (stage == 0 && [j[@"layer_from"] isKindOfClass:[NSDictionary class]]) { o->lay_loc = [j[@"layer_from"][@"loc"] intValue]; o->lay_comp = [[j[@"layer_from"][@"comp"] description] UTF8String][0]; }
+     char err[160];
+@@ -11004,6 +11011,7 @@ static NvShader *shader_load_z(NSString *pc, int stage, int layer, int zero, uin
+         int max_aid = -1;
+         for (int i = 0; i < o->rf.nb; i++) max_aid = MAX(max_aid, o->rf.b[i].aid + (o->rf.b[i].n ? o->rf.b[i].n - 1 : 0));   // an array takes n entries
+         o->arg_len = o->ae.encodedLength;
++        if (altdir && (o->arg_len != (NSUInteger)(8 * (max_aid + 1)) || (o->arg_len & 7) || max_aid >= NVN_REFL_MAXARG)) { MLOG("[RED] shader variant %s/%s: its argument buffer (%lu bytes) does not fit the game's reflection: not used", altdir.UTF8String, pc.UTF8String, (unsigned long)o->arg_len); return nil; }
+         if (o->arg_len != (NSUInteger)(8 * (max_aid + 1)) || (o->arg_len & 7) || max_aid >= NVN_REFL_MAXARG)
+             MDIE("shader %s has an unexpected argument buffer layout: encodedLength=%lu maxAid=%d", o->key, (unsigned long)o->arg_len, max_aid);
+     }
+@@ -11130,12 +11138,70 @@ static const prog_t *g_pg_lp; static uint64_t g_pg_lser, g_pg_lgen; static NvPro
+ // The program's object, as a plain pointer (prog_get): a function that returns an object hands it over retained-and-autoreleased whatever qualifier its return type has, two
+ // runtime calls at each of the calls every draw makes; the serial table and lpr hold the object
+ #define prog_get(cp) ((__bridge NvProg *)prog_get_ref(cp))
++#define prog_get_base(cp) ((__bridge NvProg *)prog_get_base_ref(cp))   // the game's program, never a DM_NVN_SHADER_ALT twin (bind_stages, mtl_prog_snapshot)
+ static void *prog_get_ref(const prog_t *cp);
++static void *prog_get_base_ref(const prog_t *cp);
++static NvProg *prog_alt(NvProg *p);
+ // PROG_GET: draw_'s per-draw form, the last result compared inline and prog_get_ref called only on a change
+ static inline void *prog_fast(const prog_t *p) { return p && p == g_pg_lp && p->serial == g_pg_lser && g_ser_gen == g_pg_lgen ? (__bridge void *)g_pg_lpr : NULL; }
+-static inline void *prog_get_v(const prog_t *p) { void *f = prog_fast(p); return f ? f : prog_get_ref(p); }
++static NSString *g_alt_dir; static int g_alt_read;   // DM_NVN_SHADER_ALT (alt_dir; g_alt_read: the environment was looked at)
++static inline void *prog_get_v(const prog_t *p) { void *f = prog_fast(p); if (!f) return prog_get_ref(p); return __builtin_expect(!g_alt_read || g_alt_dir != nil, 0) ? (__bridge void *)prog_alt((__bridge NvProg *)f) : f; }
+ #define PROG_GET(p) ((__bridge NvProg *)prog_get_v(p))   // into an __unsafe_unretained variable: no retain, release or autorelease
+-static void *prog_get_ref(const prog_t *cp) {   // Called only on the submit thread
++// The program a draw uses: the game's, or in a DM_NVN_SHADER_ALT phase its twin with the variants (prog_alt). Called only on the submit thread
++static void *prog_get_ref(const prog_t *cp) { void *b = prog_get_base_ref(cp); return b ? (__bridge void *)prog_alt((__bridge NvProg *)b) : NULL; }
++// ---------- DM_NVN_SHADER_ALT (diagnostic, off by default): any shader variant, measured in the run ----------
++// DM_NVN_SHADER_ALT=<dir>: a shader key with a library <key>.metallib in <dir> (and its side libraries: dm/gfx/tools/fsbench, mk_probe_libs.py) draws with that variant instead of the
++// game's. DM_NVN_SHADER_ALT_AB=ab (or ab:<k>/<n>, as every DM_AB switch) alternates them with the DM_AB phases: phase 0 the game's, so both run in one process, scene and thermal state;
++// =0 loads the variants and never draws with them. A variant keeps the game's reflection (<key>.json, from the game's library), so its bindings must be the same: one whose argument
++// buffer differs, or whose side libraries are not the game's set (_bx, _bf, _bp, _bv: one has a file the other lacks), is refused with a red line and the key stays the game's. A variant
++// is a shader object of its own (NvShader alt): its pipelines are other pso_key entries (the key holds the shader objects) and other archive entries (libraries are keyed by digest), so the
++// game's are never touched, and they are not written to the prewarm lists or the user's record (sh_alt). A combined program (bind_stages) takes the game's shaders, never a twin's.
++// Layer entry points get no variant. Pipelines compile on first use in a variant phase: do a run of the same switch before measuring, as for any switch that compiles pipelines of its own.
++static int g_alt_mode;
++static NSString *alt_dir(void) {
++    static dispatch_once_t once; dispatch_once(&once, ^{
++        g_alt_read = 1;
++        const char *e = getenv("DM_NVN_SHADER_ALT"); if (!e || !*e) return;
++        BOOL isdir = NO;
++        if (![NSFileManager.defaultManager fileExistsAtPath:@(e) isDirectory:&isdir] || !isdir) { MLOG("[RED] DM_NVN_SHADER_ALT=%s is not a folder: no shader variants", e); return; }
++        g_alt_dir = [@(e) stringByStandardizingPath]; g_alt_mode = sw_mode("DM_NVN_SHADER_ALT_AB", 1);
++        MLOG("DM_NVN_SHADER_ALT: shader variants from %s (%s)", g_alt_dir.UTF8String, g_alt_mode == 1 ? "always" : g_alt_mode ? "alternated with the DM_AB phases" : "off: DM_NVN_SHADER_ALT_AB=0");
++    });
++    return g_alt_dir;
++}
++static int lib_file_in_game(NSString *path) { romfs_img *m; return [NSFileManager.defaultManager fileExistsAtPath:path] || msl_image_file(path, &m) != NULL; }
++// The variant of shader s (nil: none, or refused), looked for once per shader
++static NvShader *alt_get(NvShader *s) {
++    if (!s || s->altdir || s->alt_tried || !s->key[0]) return s ? s->alt : nil;
++    s->alt_tried = 1; NSString *dir = alt_dir(); if (!dir) return nil;
++    NSString *pc = @(s->key);
++    if (![NSFileManager.defaultManager fileExistsAtPath:[NSString stringWithFormat:@"%@/%@.metallib", dir, pc]]) return nil;
++    NSString *base = [pc hasSuffix:@"_b"] ? [pc substringToIndex:pc.length - 2] : pc, *gdir = msl_dir_at(s->msl_lib);
++    for (NSString *suf in @[@"_bx", @"_bf", @"_bp", @"_bv"]) {
++        int g = lib_file_in_game([NSString stringWithFormat:@"%@/%@%@.metallib", gdir, base, suf]);
++        int v = [NSFileManager.defaultManager fileExistsAtPath:[NSString stringWithFormat:@"%@/%@%@.metallib", dir, base, suf]];
++        if (g != v) { MLOG("[RED] shader variant %s/%s: %s side library %s%s, the game's %s: not used", dir.UTF8String, pc.UTF8String, v ? "has the" : "lacks the", base.UTF8String, suf.UTF8String, g ? "has it" : "does not"); return nil; }
++    }
++    NvShader *a = shader_load_zd(pc, s->stage, 0, s->depth_zero, s->vs_dev_gen, dir);
++    if (!a) { MLOG("[RED] shader variant %s/%s did not load: the key stays the game's", dir.UTF8String, pc.UTF8String); return nil; }
++    if (a->arg_len != s->arg_len || a->rf.nb != s->rf.nb || !a->fn != !s->fn || !a->tf_fn != !s->tf_fn || !a->geo_fn != !s->geo_fn || !a->early_fn != !s->early_fn || !a->u_name != !s->u_name || !a->discard_fn != !s->discard_fn) {
++        MLOG("[RED] shader variant %s/%s: its entry points or argument buffer (%lu bytes, %d bindings) differ from the game's (%lu, %d): not used", dir.UTF8String, pc.UTF8String,
++             (unsigned long)a->arg_len, a->rf.nb, (unsigned long)s->arg_len, s->rf.nb); return nil; }
++    MLOG("DM_NVN_SHADER_ALT: shader %s (stage %d) draws with the variant from %s%s", pc.UTF8String, s->stage, dir.UTF8String, g_alt_mode >= 2 ? " in its DM_AB phases" : "");
++    return s->alt = a;
++}
++// Program p with its shaders' variants, in the phases the switch is on (p itself otherwise, and when it has no variant)
++static NvProg *prog_alt(NvProg *p) {
++    if (!p || (!g_alt_dir && !alt_dir())) return p;
++    if (!sw_on(g_alt_mode)) return p;
++    if (p->alt_state == 0) {
++        p->alt_state = 2; NvProg *t = nil;
++        for (int st = 0; st < 6; st++) { NvShader *a = alt_get(p->sh[st]); if (!a) continue; if (!t) { t = [NvProg new]; for (int i = 0; i < 6; i++) t->sh[i] = p->sh[i];   /* assigned, not copied: the slots are strong references */ memcpy(t->gs_miss, p->gs_miss, sizeof t->gs_miss); t->stages = p->stages; t->alt_state = 2; } t->sh[st] = a; }
++        if (t) { p->alt = t; p->alt_state = 1; }
++    }
++    return p->alt_state == 1 ? p->alt : p;
++}
++static void *prog_get_base_ref(const prog_t *cp) {   // Called only on the submit thread
+     prog_t *p = (prog_t *)cp;
+     if (!p) return NULL;   // no program bound: nil, as the callers that test S.prog first get (draw_'s passdump line tests it, the lines after it did not)
+     uint64_t gen = g_ser_gen;
+@@ -11224,7 +11290,7 @@ void mtl_prog_snapshot_pin(prog_t *copy,const prog_t *source) {
+ }
+ void mtl_prog_snapshot(prog_t *copy,const prog_t *source) {
+     mtl_prog_snapshot_pin(copy,source);   // pin before prog_get so serial_put on a retired serial keeps its retired state
+-    (void)prog_get(copy);
++    (void)prog_get_base(copy);
+ }
+ 
+ // ---------- Descriptor pool: texture ID / sampler ID → object ----------
+@@ -13564,7 +13630,7 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     if (&cp[i] == S.prog) i = next++ % NCMP;
+     if (cp[i].serial) serial_del(cp[i].serial);
+     NvProg *o = [NvProg new];
+-    for (int st = 0; st < 5; st++) { ck[i][st] = S.bst[st]; cs[i][st] = S.bst[st] ? S.bst[st]->serial : 0; if (S.bst[st]) { __unsafe_unretained NvProg *src = prog_get(S.bst[st]); o->sh[st] = src ? src->sh[st] : nil; } }
++    for (int st = 0; st < 5; st++) { ck[i][st] = S.bst[st]; cs[i][st] = S.bst[st] ? S.bst[st]->serial : 0; if (S.bst[st]) { __unsafe_unretained NvProg *src = prog_get_base(S.bst[st]); o->sh[st] = src ? src->sh[st] : nil; } }
+     prog_fold_gs(o);   // the geometry stage came from another program (see prog_fold_gs)
+     memset(&cp[i], 0, sizeof cp[i]); cp[i].magic = MAGIC('P', 'R', 'O', 'G'); cp[i].serial = nvn_new_serial(); serial_put(cp[i].serial, o);
+     { static int once; if (!once++) MLOG("per-stage program binding: first combined program (vertex %s fragment %s)", o->sh[0] ? o->sh[0]->key : "-", o->sh[1] ? o->sh[1]->key : "-"); }
+@@ -13835,7 +13901,7 @@ static id<MTLFunction> vin_fn(NvShader *vs) {   // the shadow-input entry point,
+     os_unfair_lock_lock(&g_vin_lock);
+     if (!vs->vfn_state) {
+         vs->vfn_state = 2;
+-        size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%@/%.*s_bv.metallib", msl_dir_at(vs->msl_lib), (int)(kl > 2 ? kl - 2 : kl), vs->key];
++        size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%@/%.*s_bv.metallib", sh_dir(vs), (int)(kl > 2 ? kl - 2 : kl), vs->key];
+         NSString *name = vs->vinentry ?: vs->ventry;   // the reflection's name for it in this library (shader_load)
+         NSError *e = nil; id<MTLLibrary> lib = lib_from_file(path, &e); id<MTLFunction> f = fn_load(lib, name, &e);
+         const char *why = !lib ? "no library" : !f ? "no entry point" : NULL;
+@@ -13854,7 +13920,7 @@ static os_unfair_lock g_pull_lock = OS_UNFAIR_LOCK_INIT;
+ static void pull_load(NvShader *vs) {
+     {
+         vs->pfn_state = 2;
+-        size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%@/%.*s_bp.metallib", msl_dir_at(vs->msl_lib), (int)(kl > 2 ? kl - 2 : kl), vs->key];
++        size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%@/%.*s_bp.metallib", sh_dir(vs), (int)(kl > 2 ? kl - 2 : kl), vs->key];
+         NSString *name = vs->pentry ?: vs->ventry;
+         NSError *e = nil; id<MTLLibrary> lib = lib_from_file(path, &e); id<MTLFunction> f = fn_load(lib, name, &e);
+         const char *why = !lib ? "no library" : !f ? "no entry point" : NULL;
+@@ -14379,7 +14445,7 @@ static os_unfair_lock g_bx_lock = OS_UNFAIR_LOCK_INIT;
+ static id<MTLLibrary> bx_lib(NvShader *fs, NSError **e) {
+     os_unfair_lock_lock(&g_bx_lock);
+     if (!fs->xlib_state) {
+-        size_t kl = strlen(fs->key); NSString *path = [NSString stringWithFormat:@"%@/%.*s_bx.metallib", msl_dir_at(fs->msl_lib), (int)(kl > 2 ? kl - 2 : kl), fs->key];
++        size_t kl = strlen(fs->key); NSString *path = [NSString stringWithFormat:@"%@/%.*s_bx.metallib", sh_dir(fs), (int)(kl > 2 ? kl - 2 : kl), fs->key];
+         fs->xlib = lib_from_file(path, e); fs->xlib_state = fs->xlib ? 1 : 2;
+     }
+     id<MTLLibrary> lib = fs->xlib; os_unfair_lock_unlock(&g_bx_lock);
+@@ -16691,6 +16757,7 @@ static int pso_pend_kick_next(const pso_key *k, NvShader *vs, NvShader *fs) { re
+ // stand-in draws (submit thread). DM_PSO_DEMAND_RECORD=0 keeps record-on-completion. Measurements and the prepare-time tradeoff: docs/reference/shaders.md.
+ static nvn_hmap g_demand_rec = {.klen = sizeof(pso_key)};
+ static void demand_record(const pso_key *k, NvShader *vs, NvShader *fs) {
++    if (sh_alt(vs) || sh_alt(fs)) return;
+     static int on = -1; if (on < 0) { const char *ev = getenv("DM_PSO_DEMAND_RECORD"); on = !(ev && !strcmp(ev, "0")); }
+     if (!on || nvn_hm_get(&g_demand_rec, k) || g_demand_rec.n >= (1u << 16)) return;
+     nvn_hm_put(&g_demand_rec, k, (void *)1);
+@@ -16793,8 +16860,8 @@ static id<MTLRenderPipelineState> pull_pso(const pso_key *k, NvShader *vs, NvSha
+         hm_put_id(&g_pso_pull_fail, k, NSNull.null); return nil;
+     }
+     hm_put_id(&g_pso_hy, k, ps); g_hy_made++;
+-    pso_skey sk; char hex[sizeof sk * 2 + 1]; pso_skey_from(k, vs, fs, 0, NULL, &sk); pso_skey_hex(&sk, hex);
+-    pso_record("R\t%s\n", hex); pso_user_record("R\t%s\n", hex);
++    if (!sh_alt(vs) && !sh_alt(fs)) { pso_skey sk; char hex[sizeof sk * 2 + 1]; pso_skey_from(k, vs, fs, 0, NULL, &sk); pso_skey_hex(&sk, hex);
++    pso_record("R\t%s\n", hex); pso_user_record("R\t%s\n", hex); }
+     return ps;
+ }
+ void mtl_hybrid_stats(uint64_t *draws, uint64_t *made, uint64_t *none) { *draws = g_hy_draws; *made = g_hy_made; *none = g_hy_none; }
+@@ -17271,7 +17338,7 @@ static void *pso_get_(__unsafe_unretained NvProg *pr, int pm_override, unsigned
+     g_bp_pso_n++; g_bp_pso_ns += bp_now() - bt;
+     if (!ps) { char hint[200]; MLOG("[RED] failed to create render pipeline (vertex %s fragment %s): %s%s", vs->key, fs ? fs->key : "-", e.localizedDescription.UTF8String, pso_fout_hint(fs, g_pass.cfmt, hint, sizeof hint));
+                hm_put_id(&g_pso_fail, &k, NSNull.null); return NULL; }
+-    if (!ms_fn) { pso_skey sk; char shex[sizeof sk * 2 + 1]; pso_skey_from(&k, vs, fs, g_pso_lmap != NULL, g_pso_lmap ? &g_pso_fz : NULL, &sk); pso_skey_hex(&sk, shex);
++    if (!ms_fn && !sh_alt(vs) && !sh_alt(fs)) { pso_skey sk; char shex[sizeof sk * 2 + 1]; pso_skey_from(&k, vs, fs, g_pso_lmap != NULL, g_pso_lmap ? &g_pso_fz : NULL, &sk); pso_skey_hex(&sk, shex);
+         pso_record("R\t%s\n", shex);
+         pso_user_record("R\t%s\n", shex); }
+     hm_put_id(&g_pso, &k, ps);
+@@ -22816,7 +22883,7 @@ static id<MTLFunction> bf_fn(NvShader *fs, const int *fx, uint8_t fbmask, const
+     for (NvBfFn *s in fs->bffn) if (!memcmp(&s->k, &k, sizeof k)) { id<MTLFunction> f = s->fn; os_unfair_lock_unlock(&g_bf_fn_lock); return f; }
+     if (!fs->bflib_state) {   // loaded once (a failure too: not again for every draw)
+         size_t kl = strlen(fs->key); NSError *e = nil;
+-        NSString *path = [NSString stringWithFormat:@"%@/%.*s_bf.metallib", msl_dir_at(fs->msl_lib), (int)(kl > 2 ? kl - 2 : kl), fs->key];
++        NSString *path = [NSString stringWithFormat:@"%@/%.*s_bf.metallib", sh_dir(fs), (int)(kl > 2 ? kl - 2 : kl), fs->key];
+         fs->bflib = lib_from_file(path, &e); fs->bflib_state = fs->bflib ? 1 : 2;
+         if (!fs->bflib) MLOG("[RED] failed to load the readable-tile version %s: %s", path.UTF8String, e.localizedDescription.UTF8String);
+     }
+@@ -23383,7 +23450,7 @@ static int fb_tile_ready(NvShader *vs, NvShader *fs, id<MTLFunction> fn, const u
+     if (i < g_fb_tp_n) { id ps = g_fb_tp[i].done ? g_fb_tp[i].ps : nil; os_unfair_lock_unlock(&g_fb_tp_lock);
+         if (!ps) return 0;   // building, or failed (its snapshot stays)
+         hm_put_id(&g_pso, &k, ps);
+-        pso_skey sk; char shex[sizeof sk * 2 + 1]; pso_skey_from(&k, vs, fs, 1, fz, &sk); pso_skey_hex(&sk, shex); pso_record("R\t%s\n", shex); pso_user_record("R\t%s\n", shex);   // prewarmed next time (kind 1: bf_fn)
++        if (!sh_alt(vs) && !sh_alt(fs)) { pso_skey sk; char shex[sizeof sk * 2 + 1]; pso_skey_from(&k, vs, fs, 1, fz, &sk); pso_skey_hex(&sk, shex); pso_record("R\t%s\n", shex); pso_user_record("R\t%s\n", shex); }   // prewarmed next time (kind 1: bf_fn)
+         return 1; }
+     if (g_fb_tp_n >= FB_TP_MAX) { os_unfair_lock_unlock(&g_fb_tp_lock); static int once; if (!once++) MLOG("same-pass feedback sampling: %d tile-reading pipelines built; later ones keep the snapshot", FB_TP_MAX); return 0; }
+     g_fb_tp[i].k = k; g_fb_tp[i].ps = nil; g_fb_tp[i].done = 0; g_fb_tp_n++; os_unfair_lock_unlock(&g_fb_tp_lock);
+@@ -26975,8 +27042,7 @@ static id<MTLComputePipelineState> dispatch_pso(NvShader *cs) {
+                  (unsigned long)ps.maxTotalThreadsPerThreadgroup, cs->rf.tg[0], cs->rf.tg[1], cs->rf.tg[2], (unsigned long)want);
+             return nil;
+         }
+-        pso_record("C\t%s\n", cs->key);
+-        if (cs->key[0]) pso_user_record("C\t%s\n", cs->key);
++        if (!sh_alt(cs)) { pso_record("C\t%s\n", cs->key); if (cs->key[0]) pso_user_record("C\t%s\n", cs->key); }
+         hm_put_id(&g_cps, &k, ps);
+     }
+     return ps;
+diff --git a/dm/gfx/tests/Makefile b/dm/gfx/tests/Makefile
+index 835829526..d970b3ba9 100644
+--- a/dm/gfx/tests/Makefile
++++ b/dm/gfx/tests/Makefile
+@@ -1161,6 +1161,12 @@ t_blend_zero: $(OBJ_DIR)/t/t_blend_zero.m.o $(MTL_T_OBJ)
+ 	clang $(CFLAGS) -fobjc-arc -o $@ $^ $(FW)
+ check_t_blend_zero: t_blend_zero
+ 	@set -e; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; python3 test_dmsh_blend_zero.py --fixture "$$work"; MTL_DEBUG_LAYER=1 ./t_blend_zero "$$work"; DM_NVN_BLEND_ZERO=0 MTL_DEBUG_LAYER=1 ./t_blend_zero "$$work"
++# DM_NVN_SHADER_ALT: a shader variant in the DM_AB phases, and the variants refused (t_shader_alt.m; fixtures made with xcrun metal)
++t_shader_alt: $(OBJ_DIR)/t/t_shader_alt.m.o $(MTL_T_OBJ)
++	clang $(CFLAGS) -fobjc-arc -o $@ $^ $(FW)
++.PHONY: check_t_shader_alt
++check_t_shader_alt: t_shader_alt
++	MTL_DEBUG_LAYER=1 ./t_shader_alt
+ # NVIDIA's rounding of a float colour into normalized and 16-bit float targets through the replay (t_rop_round.m), with its shader from test_dmsh_blend_zero.py; probed, forced F16 shader guard, and Apple's conversion as it is
+ t_rop_round: $(OBJ_DIR)/t/t_rop_round.m.o $(MTL_T_OBJ)
+ 	clang $(CFLAGS) -fobjc-arc -o $@ $^ $(FW)
+diff --git a/dm/gfx/tests/t_shader_alt.m b/dm/gfx/tests/t_shader_alt.m
+new file mode 100644
+index 000000000..eba94396f
+--- /dev/null
++++ b/dm/gfx/tests/t_shader_alt.m
+@@ -0,0 +1,60 @@
++// DM_NVN_SHADER_ALT: a shader key with a library in the variant folder draws with it in the switch's DM_AB phases, as a program twin (prog_alt) with the variant's shader object, whose
++// pipelines and archive entries are its own (pso_key holds the shader objects; libraries are keyed by digest); a variant whose side libraries are not the game's set, or whose
++// entry points differ from the game's reflection, is refused and its key stays the game's; a key with no variant stays the game's; phase 0 is always the game's.
++// make GAME=<id> check_t_shader_alt (fixtures made with the SDK's Metal compiler; without it the test says so and passes)
++#include "../nvn/nvn_mtl.m"
++void *front_metal_layer(void) { return NULL; }
++module_t *module_of(const void *p) { (void)p; return NULL; }
++module_t *g_mod; int g_nmod;
++void svc_thread_dump(void) {}
++uint64_t now_ns(void) { return bp_now(); }
++static int checks, failed;
++#define CHECK(c) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); } } while (0)
++static int sh(NSString *cmd) { int r = system(cmd.UTF8String); return WIFEXITED(r) ? WEXITSTATUS(r) : -1; }
++static void put(NSString *path, NSString *text) { [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil]; [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]; }
++static int lib(NSString *dir, NSString *name, NSString *src) {   // <dir>/<name>.metallib from MSL
++    put([NSString stringWithFormat:@"%@/%@.metal", dir, name], src);
++    return sh([NSString stringWithFormat:@"cd '%@' && xcrun -sdk macosx metal -c %@.metal -o %@.air 2>/dev/null && xcrun -sdk macosx metallib %@.air -o %@.metallib && rm %@.metal %@.air", dir, name, name, name, name, name, name]);
++}
++static NvProg *prog_of(prog_t *program, uint64_t serial, NvShader *fs) {
++    NvProg *pr = [NvProg new]; pr->sh[1] = fs; program->magic = MAGIC('P', 'R', 'O', 'G'); program->serial = serial; serial_put(serial, pr); return pr;
++}
++int main(void) { @autoreleasepool {
++    char tmp[PATH_MAX]; snprintf(tmp, sizeof tmp, "%s/t_shader_alt.XXXXXX", getenv("TMPDIR") ?: "/tmp"); if (!mkdtemp(tmp)) abort();
++    NSString *root = @(tmp), *game = [root stringByAppendingPathComponent:@"game"], *alt = [root stringByAppendingPathComponent:@"alt"];
++    NSString *f = @"#include <metal_stdlib>\nusing namespace metal;\nfragment float4 main0() { return float4(%d, %d, 0, 1); }\n";
++    NSString *fu = @"#include <metal_stdlib>\nusing namespace metal;\nfragment float4 main0() { return float4(1); }\nfragment uint4 main0_u() { return uint4(1); }\n";
++    if (lib(game, @"f1_b", [NSString stringWithFormat:f, 1, 0]) || lib(alt, @"f1_b", [NSString stringWithFormat:f, 0, 1]) ||   // f1: a variant
++        lib(game, @"f2_b", [NSString stringWithFormat:f, 1, 1]) ||                                                             // f2: none
++        lib(game, @"fx_b", [NSString stringWithFormat:f, 1, 0]) || lib(game, @"fx_bx", [NSString stringWithFormat:f, 1, 0]) ||   // fx: the variant lacks the game's side library
++        lib(alt, @"fx_b", [NSString stringWithFormat:f, 0, 1]) ||
++        lib(game, @"fu_b", fu) || lib(alt, @"fu_b", [NSString stringWithFormat:f, 0, 1])) {                                    // fu: the variant lacks an entry point
++        printf("t_shader_alt: no Metal compiler (xcrun metal), not run\n"); return 0; }
++    for (NSString *k in @[@"f1", @"f2", @"fx"]) put([game stringByAppendingFormat:@"/%@_b.json", k], [NSString stringWithFormat:@"{\"chain\": \"%s\", \"route\": \"B\", \"entry\": \"main0\", \"bindings\": [], \"vertex_inputs\": []}", DMSH_CHAIN]);
++    put([game stringByAppendingPathComponent:@"fu_b.json"], [NSString stringWithFormat:@"{\"chain\": \"%s\", \"route\": \"B\", \"entry\": \"main0\", \"entry_u\": \"main0_u\", \"bindings\": [], \"vertex_inputs\": []}", DMSH_CHAIN]);
++    setenv("DM_MSL_DIR", game.UTF8String, 1); setenv("DM_AB", "10", 1); setenv("DM_NVN_SHADER_ALT", alt.UTF8String, 1); setenv("DM_NVN_SHADER_ALT_AB", "ab", 1);
++    mtl_init(); g_msl_dir = game;   // the fixture is the library directory itself (no b-<chain> folder)
++    NvShader *s1 = shader_load(@"f1_b", 1, 0), *s2 = shader_load(@"f2_b", 1, 0), *sx = shader_load(@"fx_b", 1, 0), *su = shader_load(@"fu_b", 1, 0);
++    CHECK(s1 && s2 && sx && su);
++    if (!(s1 && s2 && sx && su)) { printf("t_shader_alt: %d checks, %d failed (the fixtures did not load)\n", checks, failed); return 1; }
++    static prog_t p1, p2, px, pu; NvProg *b1 = prog_of(&p1, 98001, s1), *b2 = prog_of(&p2, 98002, s2), *bx = prog_of(&px, 98003, sx), *bu = prog_of(&pu, 98004, su);
++    atomic_store(&g_ab_phase, 0);
++    CHECK(prog_get(&p1) == b1);   // phase 0: the game's
++    atomic_store(&g_ab_phase, 1);
++    NvProg *t1 = prog_get(&p1);
++    CHECK(t1 != b1 && t1->sh[1] != s1 && t1->sh[1] == s1->alt && t1->sh[1]->altdir != nil);   // phase 1: the twin with the variant
++    CHECK(t1->sh[1]->fn != nil && t1->sh[1]->fn != s1->fn);
++    CHECK(prog_get(&p1) == t1);   // the twin is made once
++    CHECK(sh_alt(t1->sh[1]) && !sh_alt(s1));   // its pipelines are not recorded for the prewarm
++    pso_key ka, kb; uint32_t cfmt[8] = {MTLPixelFormatRGBA8Unorm};
++    pso_key_fill(&ka, s2, s1, cfmt, 0, 0, 1, 0); pso_key_fill(&kb, s2, t1->sh[1], cfmt, 0, 0, 1, 0);
++    CHECK(memcmp(&ka, &kb, sizeof ka) != 0);   // its pipelines are other entries
++    CHECK(prog_get(&p2) == b2 && !s2->alt);   // no variant
++    CHECK(prog_get(&px) == bx && !sx->alt);   // side libraries differ: refused
++    CHECK(prog_get(&pu) == bu && !su->alt);   // entry points differ: refused
++    atomic_store(&g_ab_phase, 2);
++    CHECK(prog_get(&p1) == b1);   // back to the game's
++    [NSFileManager.defaultManager removeItemAtPath:root error:nil];
++    printf("t_shader_alt: %d checks, %d failed\n", checks, failed);
++    return failed != 0;
++} }
