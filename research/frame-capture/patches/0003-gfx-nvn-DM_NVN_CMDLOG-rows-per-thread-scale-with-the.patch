@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seedds <seedds@gmail.com>
+Date: Fri, 4 Dec 2026 21:42:26 -0800
+Subject: [PATCH 03/18] gfx/nvn: DM_NVN_CMDLOG: rows per thread scale with the
+ window (Kokiri's replay thread overflowed 64K rows in 300 frames)
+
+---
+ dm/gfx/nvn/nvn_mtl.m | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index 184a7ad82..25d7854e1 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -456,14 +456,15 @@ static void commit_thread_name(char *th, size_t n) {
+ enum { CL_ENC_B, CL_ENC_E, CL_COMMIT, CL_DONE, CL_WAIT_EV, CL_SIGNAL_EV, CL_FWAIT_B, CL_FWAIT_E, CL_SYNC_B, CL_SYNC_E, CL_PRESENT, CL_RES_COMMIT, CL_NOPS };
+ static const char *const cl_op_name[CL_NOPS] = { "enc_begin", "enc_end", "commit", "done", "wait_ev", "signal_ev", "fence_wait_b", "fence_wait_e", "syncwait_b", "syncwait_e", "present", "res_commit" };
+ typedef struct { uint64_t t, cb, fence, arg; uint32_t frame, lbl; uint8_t op, q; uint16_t pad; } cl_row;   // 48 bytes
+-enum { CL_ROWS = 65536, CL_SLOTS = 16, CL_PRE = 8, CL_ARENA = 1 << 18, CL_HASH = 4096 };
++enum { CL_PREROWS = 65536, CL_SLOTS = 16, CL_PRE = 8, CL_ARENA = 1 << 18, CL_HASH = 4096 };
++static uint32_t g_cl_rows;   // rows per thread: 1024 a frame of the window (Kokiri's replay thread writes about 365), only the first CL_PREROWS touched ahead
+ typedef struct { cl_row *r; char *arena; uint32_t n, drop, an; uint64_t tid; char name[64]; uint32_t hash[CL_HASH]; } cl_slot;
+ static cl_slot g_cl_slot[CL_SLOTS]; static _Atomic int g_cl_nslot; static _Atomic uint64_t g_cl_lost, g_cl_cbser;
+ int g_dm_cl_on; static volatile int g_cl_tail; static int g_cl_state = -1; static uint64_t g_cl_f0, g_cl_nf, g_cl_fon; static char g_cl_path[1024];
+ static __thread cl_slot *t_cl; static __thread int t_cl_none;
+ static _Atomic uint64_t g_cur_frame;
+ static int cl_alloc(cl_slot *s) {   // touched now, so the window's first rows do not fault pages in
+-    if (!s->r) { s->r = malloc(sizeof(cl_row) * CL_ROWS); s->arena = malloc(CL_ARENA); if (!s->r || !s->arena) return 0; memset(s->r, 0, sizeof(cl_row) * CL_ROWS); memset(s->arena, 0, CL_ARENA); }
++    if (!s->r) { s->r = malloc(sizeof(cl_row) * g_cl_rows); s->arena = malloc(CL_ARENA); if (!s->r || !s->arena) return 0; memset(s->r, 0, sizeof(cl_row) * (g_cl_rows < CL_PREROWS ? g_cl_rows : CL_PREROWS)); memset(s->arena, 0, CL_ARENA); }
+     return 1;
+ }
+ static uint32_t cl_intern(cl_slot *s, const char *str) {   // a label's offset + 1 in this thread's arena (render pass labels repeat every frame)
+@@ -481,7 +482,7 @@ static void cl_put_(int op, int q, uint64_t t, uint64_t cb, uint64_t fence, uint
+         if (i >= CL_SLOTS || !cl_alloc(&g_cl_slot[i])) { t_cl_none = 1; atomic_fetch_add_explicit(&g_cl_lost, 1, memory_order_relaxed); return; }
+         s = &g_cl_slot[i]; pthread_threadid_np(NULL, &s->tid); commit_thread_name(s->name, sizeof s->name); t_cl = s;
+     }
+-    if (s->n >= CL_ROWS) { s->drop++; return; }
++    if (s->n >= g_cl_rows) { s->drop++; return; }
+     cl_row *r = &s->r[s->n];
+     r->t = t ? t : commit_now(); r->cb = cb; r->fence = fence; r->arg = arg; r->frame = (uint32_t)atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     r->lbl = lbl && *lbl ? cl_intern(s, lbl) : 0; r->op = (uint8_t)op; r->q = (uint8_t)q;
+@@ -521,7 +522,7 @@ static void cl_frame(uint64_t f) {   // the frame boundary (mtl_set_frame)
+         const char *e = getenv("DM_NVN_CMDLOG"); unsigned long long a = 0, b = 0; int used = 0; g_cl_state = 0;
+         if (!e || !*e) return;
+         if (sscanf(e, "%llu:%llu%n", &a, &b, &used) < 2 || !b) { MLOG("[RED] DM_NVN_CMDLOG=%s: expected <start frame>:<frames>[:<file>]; off", e); return; }
+-        g_cl_f0 = a; g_cl_nf = b;
++        g_cl_f0 = a; g_cl_nf = b; g_cl_rows = b > 4096 ? 1u << 22 : (uint32_t)b * 1024 < CL_PREROWS ? CL_PREROWS : (uint32_t)b * 1024;
+         const char *ctl = getenv("DM_CTL");
+         if (e[used] == ':' && e[used + 1]) snprintf(g_cl_path, sizeof g_cl_path, "%s", e + used + 1);
+         else if (ctl && *ctl) { char d[1024]; snprintf(d, sizeof d, "%s", ctl); snprintf(g_cl_path, sizeof g_cl_path, "%s/cmdlog.tsv", dirname(d)); }
+-- 
+2.56.0
+

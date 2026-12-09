@@ -1,4 +1,4 @@
-# T-301 (frame-capture) 4.3 item 3 (worker c9): per render pass with gpu_pre, unstamped encoders before it in its CB,
+# T-301 (frame-capture) 4.3 item 3: per render pass with gpu_pre, unstamped encoders before it in its CB,
 # and where pre lands among stamped encoders (any CB). Usage: item3_where.py <run>   (prints ~40 lines)
 import sys, collections, bisect
 run = sys.argv[1]; E = collections.defaultdict(dict)

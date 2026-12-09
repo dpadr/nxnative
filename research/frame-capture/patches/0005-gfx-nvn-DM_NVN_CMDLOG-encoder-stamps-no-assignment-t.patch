@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seedds <seedds@gmail.com>
+Date: Fri, 4 Dec 2026 22:58:50 -0800
+Subject: [PATCH 05/18] gfx/nvn: DM_NVN_CMDLOG encoder stamps: no assignment to
+ an ARC parameter
+
+---
+ dm/gfx/nvn/nvn_mtl.m | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index 59227b6f8..20d22fec0 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -4102,7 +4102,8 @@ static void cb_seal(void) {
+     up_flush();
+     gmem_commit_patch();
+ }
+-static void cb_commit(DmCommitFB *o, int end) {   // end: the submission ends with this command buffer (rec_commit)
++static void cb_commit(DmCommitFB *given, int end) {   // end: the submission ends with this command buffer (rec_commit)
++    DmCommitFB *o = given;   // not the parameter itself: ARC parameters cannot be assigned
+     cb_seal();
+     res_commit();
+     cb_end(g_cb, nil);
+-- 
+2.56.0
+

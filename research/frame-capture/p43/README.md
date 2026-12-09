@@ -1,4 +1,4 @@
-# T-301 (frame-capture) 4.3 item 3 — late-stamped tiny passes: unstamped encoders refuted (2026-12-09, worker c9)
+# T-301 (frame-capture) 4.3 item 3 — late-stamped tiny passes: unstamped encoders refuted (2026-12-09)
 
 Offline, no run. Captures runs/t301-43-kk (KK) and runs/t301-43-ct (CT), Air M2, host t301 app (same as the 4.3 notes), 12-08.
 Script `t301/p43/item3_where.py <run>` (cmdlog gpu_enc/gpu_pre by eid, CB = commit serial); outputs `t301/p43/item3_where-{kk,ct}.txt`.
