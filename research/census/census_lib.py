@@ -70,8 +70,10 @@ import re
 import sys
 from typing import NoReturn
 
-_TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
-_GFX_TOOLS_DIR = os.path.normpath(os.path.join(_TOOLS_DIR, '..', 'gfx', 'tools'))
+# Lives in research/census/; the chain tools it imports stay in the repo's dm/.
+_REPO_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+_TOOLS_DIR = os.path.join(_REPO_DIR, 'dm', 'tools')
+_GFX_TOOLS_DIR = os.path.join(_REPO_DIR, 'dm', 'gfx', 'tools')
 for _d in (_TOOLS_DIR, _GFX_TOOLS_DIR):
     if _d not in sys.path:
         sys.path.insert(0, _d)
