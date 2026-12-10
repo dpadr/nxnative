@@ -112,6 +112,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             public int RawBaseFunction = -1;
             public readonly Dictionary<(StorageKind, int), int> RawOffFunctions = [];
             public readonly Dictionary<Operation, RawCoalesceMember> RawCoalesced = [];
+            public readonly Dictionary<(StorageKind, int), int> RawDynFunctions = [];
+            public readonly Dictionary<Operation, RawDynCoalesceMember> RawDynCoalesced = [];
 
             public int AddRawHelperFunction(Function function) => _hfm.AddFunction(function);
 
@@ -302,6 +304,43 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             public int Delta => OrigOffset - Group.MinOff;
         }
 
+        // nxnative: a group of >= 3 pure raw global loads sharing one 64-bit base pointer (baseLo, baseHi) with differing dynamic offsets.
+        // One dmsh_raw_base(baseLo, baseHi, 1) at the dominating anchor resolves (h0Lo, h0Hi, r0 = avail_len); each member checks
+        // (offHi == 0 && r0 >= accessBytes && offLo <= r0 - accessBytes) and loads directly at h0 + offLo, falling back to dmsh_raw_find on miss.
+        private sealed class RawDynCoalesceGroup
+        {
+            public readonly Operand BaseLo;
+            public readonly Operand BaseHi;
+            public readonly Operation Anchor;
+
+            public Operand H0Lo;
+            public Operand H0Hi;
+            public Operand R0;
+
+            public RawDynCoalesceGroup(Operand baseLo, Operand baseHi, Operation anchor)
+            {
+                BaseLo = baseLo;
+                BaseHi = baseHi;
+                Anchor = anchor;
+            }
+        }
+
+        private readonly struct RawDynCoalesceMember
+        {
+            public readonly RawDynCoalesceGroup Group;
+            public readonly Operand DynLo;
+            public readonly Operand DynHi;
+            public readonly int ConstOffset;
+
+            public RawDynCoalesceMember(RawDynCoalesceGroup group, Operand dynLo, Operand dynHi, int constOffset)
+            {
+                Group = group;
+                DynLo = dynLo;
+                DynHi = dynHi;
+                ConstOffset = constOffset;
+            }
+        }
+
         public static bool HasGlobalWrites(ControlFlowGraph[] graphs)
         {
             return graphs.SelectMany(graph => graph.Blocks).SelectMany(block => block.Operations).Any(node =>
@@ -428,6 +467,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             if (gtsContext.RawCoalesced.TryGetValue(operation, out RawCoalesceMember member))
             {
                 return GenerateCoalescedRawLoad(gtsContext, resourceManager, gpuAccessor, node, operation, member);
+            }
+
+            if (gtsContext.RawDynCoalesced.TryGetValue(operation, out RawDynCoalesceMember dynMember))
+            {
+                return GenerateDynCoalescedRawLoad(gtsContext, resourceManager, gpuAccessor, node, operation, dynMember);
             }
 
             Operand globalAddress = operation.GetSource(0);
@@ -2162,6 +2206,267 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     }
                 }
             }
+
+            BuildRawDynCoalesceGroups(gtsContext, candidates, hasDom);
+        }
+
+        private const int RawDynCoalesceMinMembers = 3;
+
+        private readonly struct RawBasePair : IEquatable<RawBasePair>
+        {
+            public readonly Operand BaseLo;
+            public readonly Operand BaseHi;
+
+            public RawBasePair(Operand baseLo, Operand baseHi)
+            {
+                BaseLo = baseLo;
+                BaseHi = baseHi;
+            }
+
+            public bool Equals(RawBasePair other) => SameOperand(BaseLo, other.BaseLo) && SameOperand(BaseHi, other.BaseHi);
+            public override bool Equals(object obj) => obj is RawBasePair other && Equals(other);
+            public override int GetHashCode() => HashCode.Combine(OperandHash(BaseLo), OperandHash(BaseHi));
+        }
+
+        private readonly struct RawDynCandidate
+        {
+            public readonly RawLoadCandidate Load;
+            public readonly Operand DynLo;
+            public readonly Operand DynHi;
+            public readonly int ConstOffset;
+
+            public RawDynCandidate(RawLoadCandidate load, Operand dynLo, Operand dynHi, int constOffset)
+            {
+                Load = load;
+                DynLo = dynLo;
+                DynHi = dynHi;
+                ConstOffset = constOffset;
+            }
+        }
+
+        private static bool IsWideOffsetPair(Operand lo, Operand hi)
+        {
+            lo = PeelZeroAdd(lo);
+            hi = PeelZeroAdd(hi);
+            if (lo is not { Type: OperandType.LocalVariable, AsgOp: Operation loOp } ||
+                hi is not { Type: OperandType.LocalVariable, AsgOp: Operation hiOp })
+            {
+                return false;
+            }
+
+            if (loOp.Inst == Instruction.Multiply &&
+                hiOp.Inst is Instruction.MultiplyHighU32 or Instruction.MultiplyHighS32)
+            {
+                Operand l0 = PeelCopy(loOp.GetSource(0));
+                Operand l1 = PeelCopy(loOp.GetSource(1));
+                Operand h0 = PeelCopy(hiOp.GetSource(0));
+                Operand h1 = PeelCopy(hiOp.GetSource(1));
+                return (SameOperand(l0, h0) && SameOperand(l1, h1)) ||
+                       (SameOperand(l0, h1) && SameOperand(l1, h0));
+            }
+
+            if (loOp.Inst == Instruction.ShiftLeft &&
+                hiOp.Inst is Instruction.ShiftRightU32 or Instruction.ShiftRightS32 &&
+                loOp.GetSource(1) is { Type: OperandType.Constant } shL &&
+                hiOp.GetSource(1) is { Type: OperandType.Constant } shR &&
+                shL.Value > 0 && shL.Value < 32 &&
+                shR.Value == 32 - shL.Value)
+            {
+                return SameOperand(PeelCopy(loOp.GetSource(0)), PeelCopy(hiOp.GetSource(0)));
+            }
+
+            if (hiOp.Inst == Instruction.ShiftRightS32 &&
+                hiOp.GetSource(1) is { Type: OperandType.Constant, Value: 31 } &&
+                SameOperand(PeelCopy(hiOp.GetSource(0)), lo))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool TryMatchHiCarryPair(Operand hi, Operand sumLo, Operand termA, Operand termB, out Operand hi0, out Operand hi1)
+        {
+            if (TryMatchHiCarry(hi, sumLo, termA, termB, out Operand hiSum) &&
+                hiSum is { Type: OperandType.LocalVariable, AsgOp: Operation { Inst: Instruction.Add } sumAdd })
+            {
+                hi0 = PeelZeroAdd(sumAdd.GetSource(0));
+                hi1 = PeelZeroAdd(sumAdd.GetSource(1));
+                return true;
+            }
+
+            hi = PeelZeroAdd(hi);
+            if (hi is { Type: OperandType.LocalVariable, AsgOp: Operation { Inst: Instruction.Add } outerAdd })
+            {
+                Operand s0 = outerAdd.GetSource(0);
+                Operand s1 = outerAdd.GetSource(1);
+                if (TryMatchHiCarry(s0, sumLo, termA, termB, out Operand inner0))
+                {
+                    hi0 = inner0;
+                    hi1 = PeelZeroAdd(s1);
+                    return true;
+                }
+                if (TryMatchHiCarry(s1, sumLo, termA, termB, out Operand inner1))
+                {
+                    hi0 = PeelZeroAdd(s0);
+                    hi1 = inner1;
+                    return true;
+                }
+            }
+
+            hi0 = null;
+            hi1 = null;
+            return false;
+        }
+
+        private static void CollectDynRawDecompositions(
+            RawLoadCandidate load,
+            Dictionary<RawBasePair, List<RawDynCandidate>> byBase)
+        {
+            void Add(Operand baseLo, Operand baseHi, Operand dynLo, Operand dynHi, int constOff)
+            {
+                if (baseLo == null || baseHi == null || baseLo.Type != OperandType.LocalVariable)
+                {
+                    return;
+                }
+                RawBasePair key = new(baseLo, baseHi);
+                if (!byBase.TryGetValue(key, out List<RawDynCandidate> list))
+                {
+                    list = [];
+                    byBase[key] = list;
+                }
+                list.Add(new RawDynCandidate(load, dynLo, dynHi, constOff));
+            }
+
+            Operand lo = PeelCopy(load.Op.GetSource(0));
+            Operand hi = PeelZeroAdd(load.Op.GetSource(1));
+            int outerK = 0;
+
+            // Peel optional outer + k (e.g. (base + uint64(idx * 16)) + 12).
+            if (TryExtractAddConst(lo, out Operand innerLo, out int k) &&
+                TryMatchHiCarry(hi, lo, innerLo, Const(k), out Operand innerHi))
+            {
+                lo = innerLo;
+                hi = innerHi;
+                outerK = k;
+            }
+
+            if (lo is { Type: OperandType.LocalVariable, AsgOp: Operation { Inst: Instruction.Add } loAdd })
+            {
+                Operand a = PeelCopy(loAdd.GetSource(0));
+                Operand b = PeelCopy(loAdd.GetSource(1));
+
+                // 64-bit dynamic offset: lo = a + b, hi = (h0 + h1) + carry, where one (loTerm, hiTerm) is a wide offset.
+                if (TryMatchHiCarryPair(hi, lo, a, b, out Operand h0, out Operand h1))
+                {
+                    if (IsWideOffsetPair(a, h0)) { Add(b, h1, a, h0, outerK); return; }
+                    if (IsWideOffsetPair(a, h1)) { Add(b, h0, a, h1, outerK); return; }
+                    if (IsWideOffsetPair(b, h0)) { Add(a, h1, b, h0, outerK); return; }
+                    if (IsWideOffsetPair(b, h1)) { Add(a, h0, b, h1, outerK); return; }
+                }
+
+                // 32-bit dynamic offset (dynHi = 0): lo = a + b, hi = baseHi + carry.
+                if (TryMatchHiCarry(hi, lo, a, b, out Operand baseHi))
+                {
+                    Add(a, baseHi, b, null, outerK);
+                    if (!SameOperand(a, b))
+                    {
+                        Add(b, baseHi, a, null, outerK);
+                    }
+                    return;
+                }
+            }
+
+            // Uncoalesced exact/constant-offset load can also join a >= 3 dynamic-offset group on the same base.
+            Add(lo, hi, Const(0), null, outerK);
+        }
+
+        private static void BuildRawDynCoalesceGroups(GtsContext gtsContext, List<RawLoadCandidate> candidates, bool hasDom)
+        {
+            Dictionary<RawBasePair, List<RawDynCandidate>> byBase = [];
+            int remaining = 0;
+
+            foreach (RawLoadCandidate c in candidates)
+            {
+                if (gtsContext.RawCoalesced.ContainsKey(c.Op))
+                {
+                    continue;
+                }
+                remaining++;
+                CollectDynRawDecompositions(c, byBase);
+            }
+
+            if (remaining < RawDynCoalesceMinMembers || byBase.Count == 0)
+            {
+                return;
+            }
+
+            // Process larger base groups first so symmetric 32-bit (a + b) candidates attach to the shared base.
+            List<(RawBasePair Key, List<RawDynCandidate> List)> ordered = [];
+            foreach ((RawBasePair key, List<RawDynCandidate> list) in byBase)
+            {
+                if (list.Count >= RawDynCoalesceMinMembers)
+                {
+                    ordered.Add((key, list));
+                }
+            }
+
+            ordered.Sort((x, y) =>
+            {
+                int cmp = y.List.Count.CompareTo(x.List.Count);
+                if (cmp != 0)
+                {
+                    return cmp;
+                }
+                int bCmp = x.List[0].Load.BlockIndex.CompareTo(y.List[0].Load.BlockIndex);
+                return bCmp != 0 ? bCmp : x.List[0].Load.Order.CompareTo(y.List[0].Load.Order);
+            });
+
+            HashSet<Operation> claimed = [];
+
+            foreach ((RawBasePair key, List<RawDynCandidate> list) in ordered)
+            {
+                bool[] used = new bool[list.Count];
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (used[i] || claimed.Contains(list[i].Load.Op))
+                    {
+                        continue;
+                    }
+
+                    RawDynCandidate anchor = list[i];
+                    List<RawDynCandidate> members = [anchor];
+                    used[i] = true;
+
+                    for (int j = i + 1; j < list.Count; j++)
+                    {
+                        if (used[j] || claimed.Contains(list[j].Load.Op))
+                        {
+                            continue;
+                        }
+
+                        if (!Dominates(anchor.Load.Block, list[j].Load.Block, hasDom))
+                        {
+                            continue;
+                        }
+
+                        members.Add(list[j]);
+                        used[j] = true;
+                    }
+
+                    if (members.Count < RawDynCoalesceMinMembers)
+                    {
+                        continue;
+                    }
+
+                    RawDynCoalesceGroup group = new(key.BaseLo, key.BaseHi, anchor.Load.Op);
+                    foreach (RawDynCandidate m in members)
+                    {
+                        claimed.Add(m.Load.Op);
+                        gtsContext.RawDynCoalesced[m.Load.Op] = new RawDynCoalesceMember(group, m.DynLo, m.DynHi, m.ConstOffset);
+                    }
+                }
+            }
         }
 
         // Count distinct raw global lookup sites (coalesced groups + uncoalesced raw ops) to enable the 2-entry cache only when needed.
@@ -2172,7 +2477,12 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             {
                 groups.Add(m.Group);
             }
-            int sites = groups.Count;
+            HashSet<RawDynCoalesceGroup> dynGroups = [];
+            foreach (RawDynCoalesceMember m in gtsContext.RawDynCoalesced.Values)
+            {
+                dynGroups.Add(m.Group);
+            }
+            int sites = groups.Count + dynGroups.Count;
             if (sites >= 2)
             {
                 return sites;
@@ -2187,7 +2497,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     {
                         continue;
                     }
-                    if (gtsContext.RawCoalesced.ContainsKey(op))
+                    if (gtsContext.RawCoalesced.ContainsKey(op) || gtsContext.RawDynCoalesced.ContainsKey(op))
                     {
                         continue;
                     }
@@ -2597,6 +2907,198 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             Operand ret = Local();
             Operation callOp = new(Instruction.Call, ret, Const(offFn), g.H0Lo, g.H0Hi, g.R0, g.H1Lo, g.H1Hi, g.Split, g.R1, Const(member.Delta));
+
+            node.List.AddBefore(node, callOp);
+            operation.TurnIntoCopy(ret);
+            if (vectorCount > 1)
+            {
+                ReplaceRawVectorFollowers(resourceManager, node, operation);
+            }
+            return node;
+        }
+
+        // Inline load helper for dynamic-offset single-base coalesced raw loads.
+        // Fast path: wrap-safe unsigned bounds check (offHi == 0 && r0 >= accessBytes && offLo <= r0 - accessBytes) -> direct load at h0 + offLo.
+        // Cold fallback: calls dmsh_raw_find(origLo, origHi) directly without touching thread-local cache slots.
+        private static int GetRawDynLoadFunction(
+            GtsContext gtsContext,
+            ResourceManager resourceManager,
+            int mapBinding,
+            StorageKind kind,
+            int vectorCount)
+        {
+            var key = (kind, vectorCount);
+            if (gtsContext.RawDynFunctions.TryGetValue(key, out int id))
+            {
+                return id;
+            }
+
+            bool isSmall = IsSmallInt(kind);
+            int accessBytes = RawAccessBytes(kind, vectorCount);
+            EmitterContext context = new();
+
+            Operand h0Lo = Argument(0);
+            Operand h0Hi = Argument(1);
+            Operand r0 = Argument(2);
+            Operand offLo = Argument(3);
+            Operand offHi = Argument(4);
+            Operand origLo = Argument(5);
+            Operand origHi = Argument(6);
+
+            Operand MapWord(Operand entry, int word)
+            {
+                return context.Load(StorageKind.StorageBuffer, mapBinding, Const(0), context.IAdd(entry, Const(word)));
+            }
+
+            Operand offHiZero = context.ICompareEqual(offHi, Const(0));
+            Operand hasRoom = context.ICompareGreaterOrEqualUnsigned(r0, Const(accessBytes));
+            Operand maxOff = context.ISubtract(r0, Const(accessBytes));
+            Operand inBounds = context.ICompareLessOrEqualUnsigned(offLo, maxOff);
+            Operand ok = context.BitwiseAnd(offHiZero, context.BitwiseAnd(hasRoom, inBounds));
+
+            Operand lblMiss = Label();
+            context.BranchIfFalse(lblMiss, ok);
+
+            Operand fastRes;
+            if (vectorCount > 1)
+            {
+                fastRes = context.Add(Instruction.Load, StorageKind.GlobalMemoryVector, Local(), h0Lo, h0Hi, Const(vectorCount), Const(resourceManager.GetRawVectorMemory()), offLo);
+            }
+            else if (isSmall)
+            {
+                Operand rawWord = context.Add(Instruction.Load, StorageKind.GlobalMemory, Local(), h0Lo, h0Hi, offLo, Const(1));
+                fastRes = EmitSmallIntExtract(context, kind, rawWord, context.IAdd(h0Lo, offLo));
+            }
+            else
+            {
+                fastRes = context.Add(Instruction.Load, StorageKind.GlobalMemory, Local(), h0Lo, h0Hi, offLo);
+            }
+            context.Return(fastRes);
+
+            context.MarkLabel(lblMiss);
+            Operand foundIdx = context.Call(GetRawFindFunction(gtsContext, mapBinding), true, origLo, origHi);
+            Operand lblZero = Label();
+            context.BranchIfFalse(lblZero, context.ICompareNotEqual(foundIdx, Const(0)));
+
+            Operand found = context.IMultiply(foundIdx, Const(GmemMapEntryWords));
+            Operand dLo = MapWord(found, 4);
+            Operand dHi = MapWord(found, 5);
+            Operand wordLow = isSmall ? context.BitwiseAnd(origLo, Const(~3)) : origLo;
+            Operand hostLow = context.IAdd(wordLow, dLo);
+            Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(hostLow, wordLow), Const(1), Const(0));
+            Operand hostHigh = context.IAdd(context.IAdd(origHi, dHi), carry);
+
+            Operand missRes;
+            if (vectorCount > 1)
+            {
+                missRes = context.Add(Instruction.Load, StorageKind.GlobalMemoryVector, Local(), hostLow, hostHigh, Const(vectorCount), Const(resourceManager.GetRawVectorMemory()));
+            }
+            else if (isSmall)
+            {
+                Operand rawWord = context.Load(StorageKind.GlobalMemory, hostLow, hostHigh);
+                missRes = EmitSmallIntExtract(context, kind, rawWord, origLo);
+            }
+            else
+            {
+                missRes = context.Load(StorageKind.GlobalMemory, hostLow, hostHigh);
+            }
+            context.Return(missRes);
+
+            context.MarkLabel(lblZero);
+            for (int k = 0; k < vectorCount - 1; k++)
+            {
+                context.Store(StorageKind.LocalMemory, resourceManager.GetRawVectorMemory(), Const(k), Const(0));
+            }
+            context.Return(Const(0));
+
+            string name = "LoadRawDyn" + RawKindSuffix(kind, vectorCount);
+            Function function = new(ControlFlowGraph.Create(context.GetOperations()).Blocks, name, true, 7, 0);
+            id = gtsContext.AddRawHelperFunction(function);
+            gtsContext.RawDynFunctions[key] = id;
+            return id;
+        }
+
+        private static LinkedListNode<INode> GenerateDynCoalescedRawLoad(
+            GtsContext gtsContext,
+            ResourceManager resourceManager,
+            IGpuAccessor gpuAccessor,
+            LinkedListNode<INode> node,
+            Operation operation,
+            RawDynCoalesceMember member)
+        {
+            if (!resourceManager.TryGetStorageBufferBinding(GmemMapCbSlot, 0, write: false, out int mapBinding))
+            {
+                return null;
+            }
+
+            resourceManager.Properties.UsesPhysicalPointers = true;
+            gpuAccessor.Log($"Global memory operation \"{operation.Inst}\" traced to no storage buffer: it goes through the memory pool table.");
+            FindPointerSite(resourceManager, gpuAccessor, operation);
+
+            RawDynCoalesceGroup g = member.Group;
+            if (g.R0 == null)
+            {
+                int baseFn = GetRawBaseFunction(gtsContext, resourceManager, mapBinding);
+                int[] baseMem = resourceManager.GetRawBaseMemory();
+                Operand r0 = Local();
+                Operand h0Lo = Local();
+                Operand h0Hi = Local();
+                node.List.AddBefore(node, new Operation(Instruction.Call, r0, Const(baseFn), g.BaseLo, g.BaseHi, Const(1)));
+                node.List.AddBefore(node, new Operation(Instruction.Load, StorageKind.LocalMemory, h0Lo, Const(baseMem[0])));
+                node.List.AddBefore(node, new Operation(Instruction.Load, StorageKind.LocalMemory, h0Hi, Const(baseMem[1])));
+                g.H0Lo = h0Lo;
+                g.H0Hi = h0Hi;
+                g.R0 = r0;
+            }
+
+            Operand offLo;
+            Operand offHi;
+            if (member.ConstOffset == 0)
+            {
+                offLo = member.DynLo;
+                offHi = member.DynHi ?? Const(0);
+            }
+            else if (member.DynLo.Type == OperandType.Constant && member.DynLo.Value == 0 && member.DynHi == null)
+            {
+                offLo = Const(member.ConstOffset);
+                offHi = Const(0);
+            }
+            else
+            {
+                offLo = Local();
+                Operand lt = Local();
+                Operand carry = Local();
+                node.List.AddBefore(node, new Operation(Instruction.Add, offLo, member.DynLo, Const(member.ConstOffset)));
+                node.List.AddBefore(node, new Operation(Instruction.CompareLessU32, lt, offLo, member.DynLo));
+                node.List.AddBefore(node, new Operation(Instruction.ConditionalSelect, carry, lt, Const(1), Const(0)));
+                if (member.DynHi != null)
+                {
+                    offHi = Local();
+                    node.List.AddBefore(node, new Operation(Instruction.BitwiseOr, offHi, member.DynHi, carry));
+                }
+                else
+                {
+                    offHi = carry;
+                }
+            }
+
+            int vectorCount = (operation.StorageKind == StorageKind.GlobalMemory && operation.GlobalVectorCount > 1 && operation.GlobalVectorWord == 0)
+                ? operation.GlobalVectorCount
+                : 1;
+            int dynFn = GetRawDynLoadFunction(gtsContext, resourceManager, mapBinding, operation.StorageKind, vectorCount);
+
+            Operand ret = Local();
+            Operation callOp = new(
+                Instruction.Call,
+                ret,
+                Const(dynFn),
+                g.H0Lo,
+                g.H0Hi,
+                g.R0,
+                offLo,
+                offHi,
+                operation.GetSource(0),
+                operation.GetSource(1));
 
             node.List.AddBefore(node, callOp);
             operation.TurnIntoCopy(ret);

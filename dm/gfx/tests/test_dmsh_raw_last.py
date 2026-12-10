@@ -640,6 +640,149 @@ class BindlessCbCoalesced(Translated):
         self.assertNotIn('dmsh_raw_base(', msl)
 
 
+DYN_COALESCE_RUNNER = '''#import <Metal/Metal.h>
+#include <stdio.h>
+#include <string.h>
+enum { POOLS = 4, WORDS = 1024, CASES = 12 };
+static const uint64_t GUEST[POOLS] = {0x10000000ull, 0x10001000ull, 0x200040000ull, 0x3fffff800ull};
+static uint32_t value(int p, uint64_t off) { return (uint32_t)(p + 1) << 24 | (uint32_t)(off / 4); }
+static int expect(uint64_t a) {
+    for (int p = 0; p < POOLS; p++)
+        if (a >= GUEST[p] && a < GUEST[p] + WORDS * 4) return (int)value(p, a - GUEST[p]);
+    return 0;
+}
+int main(int ac, char **av) { @autoreleasepool {
+    id<MTLDevice> d = MTLCreateSystemDefaultDevice(); NSError *e = nil;
+    id<MTLLibrary> l = [d newLibraryWithURL:[NSURL fileURLWithPath:@(av[1])] error:&e]; if (!l) { puts(e.description.UTF8String); return 2; }
+    id<MTLComputePipelineState> ps = [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"k"] error:&e]; if (!ps) { puts(e.description.UTF8String); return 2; }
+    id<MTLBuffer> pool[POOLS], map = [d newBufferWithLength:8192 * 32 options:MTLResourceStorageModeShared];
+    uint32_t *t = map.contents; memset(t, 0, 8192 * 32); for (int k = 1; k < 8192; k++) memset(t + k * 8, 0xff, 8);
+    for (int p = 0; p < POOLS; p++) {
+        pool[p] = [d newBufferWithLength:WORDS * 4 options:MTLResourceStorageModeShared]; uint32_t *w = pool[p].contents; for (int i = 0; i < WORDS; i++) w[i] = value(p, i * 4);
+        uint64_t s = GUEST[p], end = s + WORDS * 4, delta = pool[p].gpuAddress - s, *ent = (uint64_t *)(t + (p + 1) * 8); ent[0] = s; ent[1] = end; ent[2] = delta;
+        if ((s >> 32) == ((end - 1) >> 32)) t[(p + 1) * 8 + 7] = WORDS * 4;
+    }
+    // Each test case: {base, off64} -> orig = base + off64
+    // Covers: in-bounds hits, exact pool-end boundary, OOB into adjacent pool B, OOB into gap,
+    // 32-bit offLo+4 wraparound (0xfffffffc), 64-bit offHi!=0, unmapped base landing in Pool A,
+    // and 4 GiB-straddling Pool D.
+    static const uint64_t IN[CASES][2] = {
+        {0x10000000ull, 0ull},                  // 0: Pool A hit @ +0
+        {0x10000000ull, 4092ull},               // 1: Pool A last word @ +4092
+        {0x10000000ull, 4096ull},               // 2: Cross-pool A -> B (fallback)
+        {0x10000000ull, 4100ull},               // 3: Cross-pool A -> B + 4 (fallback)
+        {0x10000000ull, 8192ull},               // 4: OOB past B into unmapped gap (0)
+        {0x10000000ull, 0x00000000fffffffcull}, // 5: 32-bit offLo+4 wraparound (must fallback -> 0)
+        {0x10000000ull, 0xfffffffffffffffcull}, // 6: negative -4 offset (offHi!=0 -> fallback -> 0)
+        {0x10001000ull, 0xfffffffffffffffcull}, // 7: Pool B - 4 -> Pool A last word (offHi!=0 -> fallback)
+        {0x10000000ull, 0x00000001f0040000ull}, // 8: offHi=1 landing in Pool C (fallback)
+        {0x0fffff00ull, 0x100ull},              // 9: Unmapped base (r0=0) + 0x100 -> Pool A (fallback)
+        {0x3fffff800ull, 0x800ull},             // 10: 4 GiB-straddling Pool D hit @ +0x800
+        {0x3fffff800ull, 0x1000ull},            // 11: 4 GiB-straddling Pool D OOB (0)
+    };
+    id<MTLBuffer> inp = [d newBufferWithLength:CASES * 16 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> out = [d newBufferWithLength:CASES * 4 options:MTLResourceStorageModeShared];
+    memcpy(inp.contents, IN, sizeof(IN));
+    id<MTLCommandQueue> q = [d newCommandQueue]; id<MTLCommandBuffer> c = [q commandBuffer]; id<MTLComputeCommandEncoder> ce = [c computeCommandEncoder];
+    [ce setComputePipelineState:ps]; [ce setBuffer:map offset:0 atIndex:0]; [ce setBuffer:inp offset:0 atIndex:1]; [ce setBuffer:out offset:0 atIndex:2];
+    for (int p = 0; p < POOLS; p++) [ce useResource:pool[p] usage:MTLResourceUsageRead];
+    [ce dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)]; [ce endEncoding]; [c commit]; [c waitUntilCompleted];
+    const int *got = out.contents; int bad = 0;
+    for (int i = 0; i < CASES; i++) {
+        int want = expect(IN[i][0] + IN[i][1]);
+        if (got[i] != want) { printf("case %d: base=0x%llx off=0x%llx got 0x%x want 0x%x\\n", i, IN[i][0], IN[i][1], got[i], want); bad++; }
+    }
+    printf("bad %d of %d\\n", bad, CASES); return 0;
+} }
+'''
+
+
+@unittest.skipUnless(os.environ.get('DMSH_TEST_XLATE'), 'set DMSH_TEST_XLATE to the offline translator')
+class RawDynCoalesced(Translated):
+    """Dynamic-offset single-base raw global load coalescing (T-326): >= 3 loads sharing (BaseLo, BaseHi) with differing
+    dynamic offsets coalesce onto one dmsh_raw_base(BaseLo, BaseHi, 1) lookup + inline LoadRawDyn helpers with wrap-safe
+    unsigned bounds check and dmsh_raw_find fallback."""
+    @staticmethod
+    def imad_wide(rd, ra, rb, rc):
+        # IMAD.WIDE.U32 R[rd], PT, R[ra], R[rb], R[rc]  -> (R[rd+1]:R[rd]) = (R[rc+1]:R[rc]) + uint64(R[ra]) * uint64(R[rb])
+        return (0x000fe200078e0000 | rc, 0x0000000000007225 | (rd << 16) | (ra << 24) | (rb << 32))
+
+    @staticmethod
+    def ldg_e(rd, ra, off=0):
+        # LDG.E R[rd], [R[ra].64 + off] (unpredicated, URZ; bit 90 = 64-bit .E raPair when bit 91 uniformForm is set)
+        return (LDG_PT[0] | (1 << 26), (LDG_PT[1] & ~(0xff << 16) & ~(0xff << 24) & ~(0xffffff << 40)) | (rd << 16) | (ra << 24) | (off << 40))
+
+    def msl_dyn(self, count=3):
+        # Base pointer in (R4, R5), three distinct dynamic indices in R6, R7, R8, stride in R9.
+        # Compute addr_i = (R5:R4) + uint64(idx_i * R9) [+ 12 on the 3rd load], then LDG.E + STS.
+        code = [s2r_tid(4), s2r_tid(5), s2r_tid(6), s2r_tid(7), s2r_tid(8), s2r_tid(9)]
+        # Make indices distinct via S2R / differing registers: R6, R7, R8 (using different S2R or IMAD pairs)
+        # Note: R4..R9 are distinct S2R loads; give each a distinct stride/index pair (R6*R9, R7*R9, R8*R9)
+        for i in range(count):
+            dst_addr = 10 + i * 2
+            idx_reg = 6 + i
+            off = 12 if i == 2 else 0
+            code.append(self.imad_wide(dst_addr, idx_reg, 9, 4))
+            code.append(self.ldg_e(20 + i, dst_addr, off))
+            code.append(sts(20 + i, i * 4))
+        return self.translate(b''.join(inst(*waiting(i)) for i in code) + inst(*EXIT), shared=0x1000)
+
+    def test_three_same_base_differing_dyn_off_coalesce_to_one_base_lookup(self):
+        msl = self.msl_dyn(count=3)
+        self.assertIn('int dmsh_raw_base(', msl)
+        main = msl[msl.index('kernel void main0'):]
+        # Exactly one dmsh_raw_base call for all 3 differing-dyn_off loads
+        self.assertEqual(len(re.findall(r'dmsh_raw_base\(', main)), 1, main)
+        # LoadRawDyn helper takes 7 int params + gmem_map (no thread-cache uint& refs), checks offHi == 0 and wrap-safe bounds, falls back to dmsh_raw_find
+        dyn_fn = re.search(
+            r'(?m)^int (_\d+)\(thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, const device (_\d+)& \w+\)\n\{',
+            msl)
+        self.assertTrue(dyn_fn, msl[:5000])
+        body = msl[dyn_fn.end():msl.index('\n}\n', dyn_fn.end())]
+        self.assertIn('== 0', body)
+        self.assertIn('>= 4u', body)
+        self.assertIn('- 4;', body)
+        self.assertIn('dmsh_raw_find(', body)
+        self.assertEqual(len(re.findall(rf'\b{dyn_fn.group(1)}\(', main)), 3, main)
+
+    def test_two_same_base_differing_dyn_off_do_not_dyn_coalesce(self):
+        msl = self.msl_dyn(count=2)
+        self.assertNotIn('dmsh_raw_base(', msl)
+
+    @unittest.skipUnless(shutil.which('xcrun') and sys.platform == 'darwin', 'needs Metal')
+    def test_dyn_coalesced_overflow_oob_and_straddle_on_gpu(self):
+        msl = self.msl_dyn(count=3)
+        bm = re.search(r'(?m)^int dmsh_raw_base\(thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, const device (_\d+)& \w+' + CACHE5 + r', thread uint& _\d+, thread uint& _\d+, thread uint& _\d+, thread uint& _\d+, thread uint& _\d+, thread uint& _\d+\)', msl)
+        self.assertTrue(bm, msl[:5000])
+        dyn_fn = re.search(
+            r'(?m)^int (_\d+)\(thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, thread const int& _\d+, const device (_\d+)& \w+\)\n\{',
+            msl)
+        self.assertTrue(dyn_fn, msl[:5000])
+        kernel = (msl[:msl.index('kernel void main0')] +
+                  f'kernel void k(const device {bm.group(1)}& map [[buffer(0)]], const device ulong2* cases [[buffer(1)]], device int* out [[buffer(2)]])\n'
+                  '{\n    uint c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u, c4 = 0u;\n'
+                  '    uint h0lo = 0u, h0hi = 0u, h1lo = 0u, h1hi = 0u, sp = 0u, r1 = 0u;\n'
+                  '    for (int i = 0; i < 12; i++)\n    {\n'
+                  '        ulong base = cases[i].x, off = cases[i].y, orig = base + off;\n'
+                  '        int blo = int(uint(base)), bhi = int(uint(base >> 32));\n'
+                  '        int olo = int(uint(off)), ohi = int(uint(off >> 32));\n'
+                  '        int glo = int(uint(orig)), ghi = int(uint(orig >> 32));\n'
+                  '        int r0 = dmsh_raw_base(blo, bhi, 1, map, c0, c1, c2, c3, c4, h0lo, h0hi, h1lo, h1hi, sp, r1);\n'
+                  f'        out[i] = {dyn_fn.group(1)}(int(h0lo), int(h0hi), r0, olo, ohi, glo, ghi, map);\n'
+                  '    }\n}\n')
+        with tempfile.TemporaryDirectory() as w:
+            w = Path(w)
+            (w / 'k.metal').write_text(kernel)
+            r = subprocess.run(MAC_METAL + [str(w / 'k.metal'), '-o', str(w / 'k.air')], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+            subprocess.run(['xcrun', '-sdk', 'macosx', 'metallib', str(w / 'k.air'), '-o', str(w / 'k.metallib')], check=True)
+            (w / 'r.m').write_text(DYN_COALESCE_RUNNER)
+            subprocess.run(['clang', '-fobjc-arc', '-framework', 'Metal', '-framework', 'Foundation', str(w / 'r.m'), '-o', str(w / 'r')], check=True, capture_output=True)
+            out = subprocess.run([str(w / 'r'), str(w / 'k.metallib')], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn('bad 0 of 12', out.stdout, out.stdout)
+
+
 class RawCacheByValue(unittest.TestCase):
     """raw_cache_by_value copies 10/12-word 2-entry raw cache refs to locals on helper entry and writes them back before every return/exit (#3524)."""
     def test_rewrites_load_atomic_vector_void_and_skips_base_and_single_entry(self):
