@@ -14,6 +14,7 @@
 #include <stdatomic.h>
 #include <pthread.h>
 #include <mach/mach_time.h>
+#include <CommonCrypto/CommonDigest.h>
 
 #if __has_feature(objc_arc)
 #error "build mtlshim without ARC (-fno-objc-arc)"
@@ -26,6 +27,7 @@ static const volatile uint64_t *g_frame_p;      // the host's g_cur_frame (decod
 static uint64_t (*g_frame_fn)(void);            // fallback: dm_nvn_frame_count
 static const char *g_frame_src = "none";
 static const void *g_key_lib_file, *g_key_lib_tag; // the host's associated-object keys for a library's file name / content tag
+static char g_shim_lib_key;                      // the shim's own: the name a library got at load (lib_note)
 static double g_tb;                              // mach ticks -> ms
 static os_unfair_lock g_lk = OS_UNFAIR_LOCK_INIT;
 
@@ -143,7 +145,8 @@ static const char *S(const char *s) { return s && *s ? s : "-"; }
 static char *lib_name(id lib) {
     if (!lib) return strdup("-");
     id n = nil;
-    if (g_key_lib_file) n = objc_getAssociatedObject(lib, g_key_lib_file);
+    if (g_key_lib_file) n = objc_getAssociatedObject(lib, g_key_lib_file);   // the host's file name (set after the load returned)
+    if (!n) n = objc_getAssociatedObject(lib, &g_shim_lib_key);              // a URL's file name, or the content digest (= the host's g_lib_tag)
     if (!n && g_key_lib_tag) n = objc_getAssociatedObject(lib, g_key_lib_tag);
     if (!n && [lib respondsToSelector:@selector(label)]) n = [lib label];
     if ([n isKindOfClass:NSString.class] && [n length]) return strdup([n UTF8String]);
@@ -333,8 +336,36 @@ static id mk_dev_ret(IMP o, SEL s, int g) {   // new* with one object argument a
     return [^id(id self, id a, NSError **e) { return hooked_result(((id (*)(id, SEL, id, NSError **))o)(self, s, a, e), g); } copy]; }
 static id mk_dev_compiler(IMP o, SEL s) { return mk_dev_ret(o, s, G_COMP); }
 static id mk_dev_archive(IMP o, SEL s) { return mk_dev_ret(o, s, G_ARCH); }
-static id mk_dev_lib_err(IMP o, SEL s) { return mk_dev_ret(o, s, G_LIB); }
-static id mk_dev_lib_src(IMP o, SEL s) { return [^id(id self, id src, id opt, NSError **e) { return hooked_result(((id (*)(id, SEL, id, id, NSError **))o)(self, s, src, opt, e), G_LIB); } copy]; }
+// Libraries are named at load, from what the call itself gives, so a name never depends on the host's private symbols: a URL's file name; for data or source, the content digest
+// the host's own g_lib_tag holds (lib_tag_bytes / lib_digest, nvn_mtl.m @4558d6a9: first 16 bytes of SHA-256, lower-case hex). dmhost loads its b-<chain>.img slices with
+// newLibraryWithData (lib_from_slice / lib_from_map) and sets the file name (g_lib_file) only after the call returns, so for its libraries this gives the digest, which the host's
+// pipeline index and the image's slot table key by too; the file name comes from the host key when main_sym finds it.
+static _Atomic int g_n_lib_named;
+static void lib_note(id lib, NSString *name, const char *how) {
+    if (!lib || !name.length) return;
+    objc_setAssociatedObject(lib, &g_shim_lib_key, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (atomic_fetch_add(&g_n_lib_named, 1) < 8) SLOG("library %p named at load: %s (%s)", lib, name.UTF8String, how);
+}
+static NSString *digest_hex(const uint8_t h[CC_SHA256_DIGEST_LENGTH]) {
+    char hex[33]; for (int i = 0; i < 16; i++) snprintf(hex + 2 * i, 3, "%02x", h[i]);
+    return @(hex);
+}
+static NSString *data_digest(id data) {   // dispatch_data_t (the host's) or NSData
+    __block CC_SHA256_CTX c; CC_SHA256_Init(&c); uint8_t h[CC_SHA256_DIGEST_LENGTH];
+    if ([data isKindOfClass:NSData.class]) CC_SHA256_Update(&c, [data bytes], (CC_LONG)[data length]);
+    else dispatch_data_apply((dispatch_data_t)data, ^bool(dispatch_data_t r, size_t off, const void *p, size_t n) { CC_SHA256_Update(&c, p, (CC_LONG)n); return true; });
+    CC_SHA256_Final(h, &c); return digest_hex(h);
+}
+static id mk_dev_lib_err(IMP o, SEL s) {   // newLibraryWithData:error: / newLibraryWithURL:error:
+    int url = !strcmp(sel_getName(s), "newLibraryWithURL:error:");
+    return [^id(id self, id a, NSError **e) {
+        id lib = hooked_result(((id (*)(id, SEL, id, NSError **))o)(self, s, a, e), G_LIB);
+        if (lib && a) lib_note(lib, url ? [(NSURL *)a lastPathComponent] : data_digest(a), url ? "url" : "data digest");
+        return lib; } copy]; }
+static id mk_dev_lib_src(IMP o, SEL s) { return [^id(id self, id src, id opt, NSError **e) {
+    id lib = hooked_result(((id (*)(id, SEL, id, id, NSError **))o)(self, s, src, opt, e), G_LIB);
+    if (lib && src) { const char *u = [(NSString *)src UTF8String]; uint8_t h[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(u, (CC_LONG)strlen(u), h); lib_note(lib, digest_hex(h), "source digest"); }
+    return lib; } copy]; }
 static id mk_dev_cb4(IMP o, SEL s) { return [^id(id self) { return hooked_result(((id (*)(id, SEL))o)(self, s), G_CB4); } copy]; }
 static id mk_dev_q3(IMP o, SEL s) { return [^id(id self) { return hooked_result(((id (*)(id, SEL))o)(self, s), G_Q3); } copy]; }
 static id mk_dev_q3_arg(IMP o, SEL s) { return [^id(id self, uintptr_t a) { return hooked_result(((id (*)(id, SEL, uintptr_t))o)(self, s, a), G_Q3); } copy]; }
@@ -516,9 +547,18 @@ static void hook_class(Class c, int g) {
 }
 
 // ------------------------------------------------------------------------------------------------------------------- host symbols (frame counter, library tags)
-static const void *main_sym(const char *name) {   // a symbol of the main executable, local ones too (dmhost keeps its symbol table)
-    const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(0);
-    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+// A symbol of the host's image, local ones too (dmhost keeps its symbol table). The image is the one that defines mtl_set_frame (dladdr), not dyld image 0: with
+// DYLD_INSERT_LIBRARIES, image 0 is likely not the executable: the T-341 self-test (12-10) logged "library keys file 0x0" though nm lists _g_lib_file, while the frame
+// decoding, which goes through dlsym, worked (find_host logs both images' paths to confirm). Falls back to the MH_EXECUTE image.
+static const void *main_sym(const void *in_image, const char *name) {
+    const struct mach_header_64 *h = NULL; intptr_t slide = 0; Dl_info di;
+    if (in_image && dladdr(in_image, &di)) h = di.dli_fbase;
+    for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++) {
+        const struct mach_header_64 *x = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (h ? x == h : (x && x->filetype == MH_EXECUTE)) { h = x; slide = _dyld_get_image_vmaddr_slide(i); break; }
+        if (i == n - 1) return NULL;
+    }
+    if (!h || h->magic != MH_MAGIC_64) return NULL;
     const struct load_command *lc = (const void *)(h + 1);
     const struct segment_command_64 *le = NULL; const struct symtab_command *st = NULL;
     for (uint32_t i = 0; i < h->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
@@ -559,7 +599,8 @@ static void find_host(void) {
     if (sf) g_frame_p = decode_set_frame(sf);
     if (g_frame_p) g_frame_src = "g_cur_frame (decoded from mtl_set_frame; the frame being encoded, as DM_NVN_PASSDUMP's F)";
     else if (g_frame_fn) g_frame_src = "dm_nvn_frame_count (the game's present count; can lead the encoder by a frame)";
-    g_key_lib_file = main_sym("_g_lib_file"); g_key_lib_tag = main_sym("_g_lib_tag");
+    g_key_lib_file = main_sym(sf, "_g_lib_file"); g_key_lib_tag = main_sym(sf, "_g_lib_tag");
+    { Dl_info di; SLOG("host image: %s; dyld image 0: %s", sf && dladdr(sf, &di) ? di.dli_fname : "?", _dyld_get_image_name(0)); }
     SLOG("frame source: %s; mtl_set_frame %p -> %p, dm_nvn_frame_count %p (now %llu); library keys file %p tag %p", g_frame_src, sf, (const void *)g_frame_p,
          (void *)g_frame_fn, g_frame_fn ? (unsigned long long)g_frame_fn() : 0ULL, g_key_lib_file, g_key_lib_tag);
 }
