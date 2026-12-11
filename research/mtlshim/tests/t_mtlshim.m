@@ -1,5 +1,6 @@
 // t_mtlshim: a small Metal 4 program shaped like dmhost's use of Metal (see ../README.md, "Test"). Run it with mtlshim inserted; check_draws.py reads the output.
-// - exports mtl_set_frame / dm_nvn_frame_count and keeps a static g_lib_file key, as dmhost does, so the shim's frame decoding and library naming are exercised;
+// - exports mtl_set_frame / dm_nvn_frame_count and keeps a static g_lib_file key, as dmhost does, so the shim's frame decoding and library naming are exercised; a second
+//   library ("lib2", main0_u's) has no host key, so its name is the one the shim gives at load (the source digest, as the host's g_lib_tag);
 // - function constants set with setConstantValue:type:atIndex: as fc_set_* does: a "direct" values object (218=0, 219=0), a "pre_fn" one (216=1, 218=0, 219=1) and an
 //   "fn_off" copy of the direct one with 218 and 219 turned on;
 // - an unspecialized base (colour attachment format/blend unspecialized) specialized by MTL4Compiler, a depth-stencil state, draws in frames 0-3.
@@ -36,6 +37,8 @@ int main(void) { @autoreleasepool {
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&e];
     if (!lib) { fprintf(stderr, "t_mtlshim: library: %s\n", e.description.UTF8String); return 1; }
     objc_setAssociatedObject(lib, &g_lib_file, @"testkey_b.metallib", OBJC_ASSOCIATION_COPY_NONATOMIC);
+    id<MTLLibrary> lib2 = [dev newLibraryWithSource:[src stringByAppendingString:@"// lib2\n"] options:nil error:&e];
+    if (!lib2) { fprintf(stderr, "t_mtlshim: library 2: %s\n", e.description.UTF8String); return 1; }
     id<MTL4Compiler> comp = [dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e];
 
     MTLFunctionConstantValues *direct = [MTLFunctionConstantValues new];
@@ -48,7 +51,7 @@ int main(void) { @autoreleasepool {
     MTLFunctionConstantValues *cvs[3] = {direct, pre, off};
     for (int i = 0; i < 3; i++) {
         MTL4RenderPipelineDescriptor *d = [MTL4RenderPipelineDescriptor new];
-        d.vertexFunctionDescriptor = fd(lib, @"main0_vs", nil); d.fragmentFunctionDescriptor = fd(lib, i == 2 ? @"main0_u" : @"main0", cvs[i]);
+        d.vertexFunctionDescriptor = fd(lib, @"main0_vs", nil); d.fragmentFunctionDescriptor = i == 2 ? fd(lib2, @"main0_u", cvs[i]) : fd(lib, @"main0", cvs[i]);
         d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm; d.rasterSampleCount = 1;
         if (i == 1) { d.colorAttachments[0].blendingState = MTL4BlendStateEnabled; d.alphaToCoverageState = MTL4AlphaToCoverageStateEnabled; }
         ps[i] = [comp newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&e];
