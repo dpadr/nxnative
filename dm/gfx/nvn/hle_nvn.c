@@ -333,6 +333,7 @@ static void ft_drop_pool(const void *pool);
 NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) {
     // Dead to the replay first (the magic cleared and its IDs marked gone under g_rmu before owner teardown), then torn down: a texture resolving on the submit thread must not find the page table or the storage already gone, nor resurrect a host texture on a finalizing pool
     pool_t *o = (pool_t *)p;
+    { void mtl_b0_map_bump(void); mtl_b0_map_bump(); }   // DM_NVN_B0 (T-326 diagnostic)
     ft_drop_pool(p);
     o->magic = 0;
     mtl_alias_drop_pool(p);
@@ -4544,6 +4545,7 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
 }
 NVN(nvnMemoryPoolMapVirtual, NVNboolean, NVNmemoryPool *p, int n, const NVNmappingRequest *rq) {
     pool_t *o = (pool_t *)p; const map_req *r = (const map_req *)rq;
+    { void mtl_b0_map_bump(void); mtl_b0_map_bump(); }   // DM_NVN_B0 (T-326 diagnostic)
     pthread_mutex_lock(&g_vp_mu);
     if (o->vp && o->vmode == 0 && n > 0) {   // the first mapping decides (see the sparse pools above)
         int whole = r[0].phys && r[0].voff == 0 && r[0].size == o->size;

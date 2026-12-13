@@ -505,6 +505,24 @@ static void pace_put(uint32_t k, uint64_t t, uint64_t a, uint64_t b) {
     atomic_store_explicit((_Atomic uint32_t *)&p->k, k, memory_order_release);
 }
 void mtl_pace(int k, uint64_t a, uint64_t b) { if (pace_on()) pace_put((uint32_t)k, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), a, b); }   // for hle_nvn.c
+void mtl_pace_at(int k, uint64_t t, uint64_t a, uint64_t b) { if (pace_on()) pace_put((uint32_t)k, t, a, b); }
+// DM_NVN_B0=1 (diagnostic, T-326, with DM_NVN_PACELOG): what a node submitted behind an unresolved wait reads at translation that could differ from what it read when it was
+// submitted (nvn_queue.inc nq_b0_*): its uniform ranges' contents, and any texture / sampler / image registration or memory pool mapping change in between (global generations)
+static _Atomic uint64_t g_b0_reg, g_b0_map;
+int mtl_b0_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_B0"); v = e && atoi(e) > 0; if (v) MLOG("DM_NVN_B0: shadow of the reads of nodes submitted behind a wait"); } return v; }
+uint64_t mtl_b0_reg_gen(void) { return atomic_load_explicit(&g_b0_reg, memory_order_acquire); }
+uint64_t mtl_b0_map_gen(void) { return atomic_load_explicit(&g_b0_map, memory_order_acquire); }
+void mtl_b0_map_bump(void) { atomic_fetch_add_explicit(&g_b0_map, 1, memory_order_release); }
+int mtl_pool_span(uint64_t addr, uint64_t *lo, uint64_t *hi);
+uint64_t mtl_b0_hash(uint64_t addr, uint64_t size) {   // 0: not in a pool (not hashed); otherwise a hash of the bytes, never 0
+    uint64_t lo, hi;
+    if (!mtl_pool_span(addr, &lo, &hi) || addr + size > hi) return 0;
+    const uint8_t *p = (const uint8_t *)(uintptr_t)addr; uint64_t h = 0x9E3779B97F4A7C15ull ^ size, w;
+    size_t i = 0;
+    for (; i + 8 <= size; i += 8) { memcpy(&w, p + i, 8); h = (h ^ w) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
+    for (; i < size; i++) { h = (h ^ p[i]) * 0x100000001b3ull; }
+    return h | 1;
+}
 // A commit on queue q (0 g_q4, 1 dedicated MetalFX, 2 present q, 3 present q's empty ordering buffer): logs C now and G from the commit's feedback; returns the options to commit with
 static MTL4CommitOptions *pace_commit(MTL4CommitOptions *o, uint64_t q) {
     if (!pace_on()) return o;
@@ -12113,6 +12131,7 @@ void mtl_reg_tex_gone(int tid) {
 }
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
+    atomic_fetch_add_explicit(&g_b0_reg, 1, memory_order_release);   // DM_NVN_B0
     os_unfair_lock_lock(&g_rmu);
     if (!t && (id_ >= g_ntreg || !g_treg[id_].ok)) { os_unfair_lock_unlock(&g_rmu); return; }
     if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc_or_die(g_treg, n * sizeof *g_treg, "the texture registrations"); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
@@ -12177,6 +12196,7 @@ void mtl_reg_image(int tid, const tex_t *t, const view_t *v) {
 }
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
+    atomic_fetch_add_explicit(&g_b0_reg, 1, memory_order_release);   // DM_NVN_B0
     void *old[6]; int nold = 0;
     os_unfair_lock_lock(&g_rmu);
     if (!sp && (id_ >= g_nsreg || !g_sreg_ok[id_])) { os_unfair_lock_unlock(&g_rmu); return; }
@@ -29449,14 +29469,45 @@ static int cut_draws(void) { static int v = -1; if (v < 0) { const char *e = get
 static uint64_t g_cut_draw0, g_cuts, g_copy_cuts;
 // The count starts with the submission (mtl_sub_begin). It used to start at the submission's first sub_cut, which only a render target change reaches (OP_SET_RT): the draws a
 // submission makes into the target it inherited, before its first target change, were never counted, and the first segment came that many draws late
-static void sub_cut_begin(void) { g_cut_draw0 = g_stat_draw; }
+static uint64_t g_cut_t0, g_cut_pass0, g_cut_cdraw0;   // the open command buffer's encode start (mach ns), pass and draw counts at its start (cut_idle_ready, cut_diag)
+static void sub_cut_begin(void) { g_cut_draw0 = g_cut_cdraw0 = g_stat_draw; g_cut_pass0 = g_stat_pass; g_cut_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+// DM_NVN_CUT_IDLE=1 / 0 (default) / ab: a segment also ends at a pass boundary, whatever its draw count, when nothing is in flight on g_q4 (rx_inflight() == 0) and it holds at least
+// one draw. The draw threshold (DM_NVN_CUT) bounds the commits made while the GPU still has work; with the GPU idle, waiting for 64 draws only delays work that is already encoded
+// (Ocarina of Time: after a queue park the first node's first segment waited ~2.7 ms of translation for its 64th draw, with the GPU idle, T-326). The cut is the existing segment
+// cut (sub_cut_), at a natural pass boundary only (no pass is split), so the order and contents of the GPU's work are unchanged. DM_NVN_CUT_IDLE_US=<us> (default 0): the segment must
+// also have been encoding at least that long, so that a run of tiny passes does not become one command buffer each
+static int cut_idle_mode(void) { static int m = -1; if (m < 0) { m = sw_mode("DM_NVN_CUT_IDLE", 0); if (m) MLOG("segmented submission: a segment also ends at a pass boundary while the GPU is idle (DM_NVN_CUT_IDLE)"); } return m; }
+static uint64_t cut_idle_ns(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CUT_IDLE_US"); v = e ? (int64_t)atoll(e) * 1000 : 0; if (v < 0) v = 0; } return (uint64_t)v; }
+static int cut_idle_ready(void) {
+    int m = cut_idle_mode();
+    if (!m || !sw_on(m) || g_stat_draw == g_cut_cdraw0 || rx_inflight() != 0) return 0;
+    uint64_t f = cut_idle_ns();
+    return !f || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - g_cut_t0 >= f;
+}
 // DM_FSTEP_PROBE_RAMP=1 (default) / 0 / ab: a frame-step probe's grace is renewed while its frames keep getting cheaper (nvn_fstep.h FSTEP_RAMP), the time macOS's GPU clock takes to rise for the shorter deadline
 static int probe_ramp_mode(void) { static int m = -1; if (m < 0) m = sw_mode("DM_FSTEP_PROBE_RAMP", 1); return m; }
 int mtl_probe_ramp_on(void) { return sw_on(probe_ramp_mode()); }
 // Whether a segment may end here, the pass aside: pass_split_try ends a pass only when the commit after it will be made
 static int sub_cut_ready(void) {
     int n = cut_draws();
-    return g_cb && (g_cut_copy || (n > 0 && g_stat_draw - g_cut_draw0 >= (uint64_t)n)) && !g_rt_merged;
+    return g_cb && (g_cut_copy || (n > 0 && (g_stat_draw - g_cut_draw0 >= (uint64_t)n || cut_idle_ready()))) && !g_rt_merged;
+}
+// DM_NVN_CUTDIAG=1 (diagnostic, with DM_NVN_PACELOG): a pacing record 'X' at each sub_cut_ call (a pass boundary, a copy cut, a pass split): what it decided and why.
+// a: reason (0 commit on the draw count, 1 encoder open, 2 no command buffer, 3 merged targets, 4 below the draw count, 5 held by the busy limit, 6 commit after a copy,
+// 7 forced, 8 commit by DM_NVN_CUT_IDLE) | min(in flight, 255) << 8 | (segment index & 0xffff) << 16 | (passes in this command buffer & 0xffff) << 32 | force << 48;
+// b: draws in this command buffer | draws since the last cut point << 32
+static int cutdiag_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CUTDIAG"); v = e && atoi(e) > 0; } return v; }
+static void cut_diag(int force) {
+    if (!pace_on()) return;
+    int n = cut_draws(), lim = cut_busy_limit(); uint64_t inf = rx_inflight(), r;
+    int thr = n > 0 && g_stat_draw - g_cut_draw0 >= (uint64_t)n;
+    if (g_enc) r = 1; else if (!g_cb) r = 2; else if (force) r = 7;
+    else if (g_rt_merged) r = 3;
+    else if (!g_cut_copy && !thr && !cut_idle_ready()) r = 4;
+    else if (!g_cut_copy && lim > 0 && (!seg_ts() || ts_on()) && (!rec_on() || !rx_merge_on()) && inf >= (uint64_t)lim) r = 5;
+    else r = g_cut_copy ? 6 : thr ? 0 : 8;
+    pace_put('X', clock_gettime_nsec_np(CLOCK_UPTIME_RAW), r | (inf > 255 ? 255 : inf) << 8 | (uint64_t)(g_seg & 0xffff) << 16 | ((g_stat_pass - g_cut_pass0) & 0xffff) << 32 | (uint64_t)!!force << 48,
+             (g_stat_draw - g_cut_cdraw0) | (g_stat_draw - g_cut_draw0) << 32);
 }
 static int cut_busy_limit(void) {
     static int lim = -1;
@@ -29469,6 +29520,7 @@ static int cut_busy_limit(void) {
     return lim;
 }
 static void sub_cut_(int force) {
+    if (cutdiag_on()) cut_diag(force);
     if (g_enc || (!force && !sub_cut_ready())) return;
     // The cut is there so that the GPU does not sit idle while the host encodes. With earlier work still running, queueing many command buffers triggers kernel stalls on Metal's one
     // submission queue (docs/reference/frame-rate.md). Live GPU progress is read from g_q4's shared event (rx_inflight) rather than addFeedbackHandler, which lags GPU completion by
@@ -29505,7 +29557,7 @@ static void sub_cut_(int force) {
     if (rec_on()) rec_publish();   // the segment reaches the encode thread now, not when its block of records fills
     g_cb = rec_cb_new();
     [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];   // one allocator encodes several command buffers in sequence; it is reset only once its fence (the last segment) has passed, when a later submission starts
-    g_cut_draw0 = g_stat_draw;
+    g_cut_draw0 = g_cut_cdraw0 = g_stat_draw; g_cut_pass0 = g_stat_pass; g_cut_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (!g_cuts++) MLOG("segmented submission: first segment submitted at frame %llu pass %llu", (unsigned long long)f, (unsigned long long)g_stat_pass);
 }
 static void sub_cut(void) { sub_cut_(0); }
