@@ -466,9 +466,58 @@ static void commit_thread_name(char *th, size_t n) {
     th[0] = 0; pthread_getname_np(pthread_self(), th, n);
     if (!th[0]) snprintf(th, n, "%#x", pthread_mach_thread_np(pthread_self()));
 }
+// ---------- Pacing log (DM_NVN_PACELOG=<file>, diagnostic) ----------
+// A binary event log of how a frame's CPU and GPU take turns: every Metal queue commit (C, its own id), each commit's GPU start and end from its feedback (G), the fence each
+// submission signals (F), the game's submits (S entry before the submit lock, s after the graphics gate, E exit), its blocking SyncWaits (W, w) and presents (P). One clock for all:
+// mach_absolute_time in ns (now_ns, CLOCK_UPTIME_RAW; Metal's GPUStartTime/GPUEndTime and Instruments' timeline are the same clock in seconds). Each event is 32 bytes in a ring a
+// thread of its own writes to the file every 250 ms (no file I/O on the game's threads). DM_NVN_PACELOG_AB=ab records only in the odd DM_AB phases (its own cost, measured in-run)
+typedef struct { uint64_t t; uint32_t k, th; uint64_t a, b; } pace_ev;
+enum { PACE_N = 1 << 20, PACE_LAG = 512 };
+static pace_ev *g_pace; static _Atomic uint64_t g_pace_head, g_pace_drop, g_pace_cb; static uint64_t g_pace_tail; static FILE *g_pace_f; static int g_pace_on, g_pace_mode = 1;
+static pthread_once_t g_pace_once = PTHREAD_ONCE_INIT;
+static int sw_mode(const char *name, int dflt); static inline int sw_on(int m);
+static void *pace_writer(void *arg) {
+    (void)arg; pthread_setname_np("dm-pacelog");
+    for (;;) {
+        usleep(250000);
+        uint64_t h = atomic_load_explicit(&g_pace_head, memory_order_acquire), end = h > PACE_LAG ? h - PACE_LAG : 0;
+        while (g_pace_tail < end) {
+            uint64_t i = g_pace_tail & (PACE_N - 1), n = end - g_pace_tail; if (n > PACE_N - i) n = PACE_N - i;
+            fwrite(&g_pace[i], sizeof *g_pace, n, g_pace_f); g_pace_tail += n;
+        }
+        fflush(g_pace_f);
+    }
+    return NULL;
+}
+static void pace_init(void) {
+    const char *e = getenv("DM_NVN_PACELOG"); if (!e || !*e) return;
+    g_pace = calloc(PACE_N, sizeof *g_pace); g_pace_f = fopen(e, "wb");
+    if (!g_pace || !g_pace_f) { MLOG("[RED] DM_NVN_PACELOG: cannot open %s", e); return; }
+    if (getenv("DM_NVN_PACELOG_AB")) g_pace_mode = sw_mode("DM_NVN_PACELOG_AB", 0);
+    pthread_t th; pthread_create(&th, NULL, pace_writer, NULL); pthread_detach(th);
+    g_pace_on = 1; MLOG("DM_NVN_PACELOG: pacing events to %s (%zu-byte records: t_ns kind thread a b)", e, sizeof(pace_ev));
+}
+static inline int pace_on(void) { pthread_once(&g_pace_once, pace_init); return g_pace_on && sw_on(g_pace_mode); }
+static void pace_put(uint32_t k, uint64_t t, uint64_t a, uint64_t b) {
+    uint64_t i = atomic_fetch_add_explicit(&g_pace_head, 1, memory_order_relaxed);
+    if (i - g_pace_tail >= PACE_N - 2 * PACE_LAG) { atomic_fetch_add(&g_pace_drop, 1); return; }   // the writer is behind: dropped (counted), never overwritten
+    pace_ev *p = &g_pace[i & (PACE_N - 1)]; p->t = t; p->th = pthread_mach_thread_np(pthread_self()); p->a = a; p->b = b;
+    atomic_store_explicit((_Atomic uint32_t *)&p->k, k, memory_order_release);
+}
+void mtl_pace(int k, uint64_t a, uint64_t b) { if (pace_on()) pace_put((uint32_t)k, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), a, b); }   // for hle_nvn.c
+// A commit on queue q (0 g_q4, 1 dedicated MetalFX, 2 present q, 3 present q's empty ordering buffer): logs C now and G from the commit's feedback; returns the options to commit with
+static MTL4CommitOptions *pace_commit(MTL4CommitOptions *o, uint64_t q) {
+    if (!pace_on()) return o;
+    MTL4CommitOptions *r = o ? o : [MTL4CommitOptions new];
+    uint64_t cid = atomic_fetch_add(&g_pace_cb, 1) + 1;
+    [r addFeedbackHandler:^(id<MTL4CommitFeedback> f) { pace_put('G', (uint64_t)(f.GPUStartTime * 1e9), cid, (uint64_t)(f.GPUEndTime * 1e9)); }];
+    pace_put('C', clock_gettime_nsec_np(CLOCK_UPTIME_RAW), cid, q);
+    return r;
+}
 static inline uint64_t q4_commit_elapsed(const id<MTL4CommandBuffer> *buffers, NSUInteger count, MTL4CommitOptions *options) {
+    MTL4CommitOptions *po = pace_commit(options, 0);
     uint64_t start = commit_now();
-    if (options) [g_q4 commit:buffers count:count options:options];
+    if (po) [g_q4 commit:buffers count:count options:po];
     else [g_q4 commit:buffers count:count];
     return commit_now() - start;
 }
@@ -4585,6 +4634,7 @@ uint64_t mtl_sub_commit(void) {
     rt_preserve_bound();   // The game may reuse completed command memory; queue bindings must not point into its texture snapshots.
     queue_program_preserve(); // Submitted metadata may retire while these programs remain bound.
     uint64_t fence = ++g_fence;
+    if (pace_on()) pace_put('F', clock_gettime_nsec_np(CLOCK_UPTIME_RAW), fence, atomic_load(&g_cur_frame));   // DM_NVN_PACELOG: the next main commit on this thread carries it
     if (g_nvs) vis_post(VIS_FOLD, 0);   // this submission's slots after its last report: read at its completion (Occlusion queries)
     gw_commit(fence); rc_commit(fence);
     if (g_vis_ring_i >= 0) g_vis_ring[g_vis_ring_i].fence = fence;
@@ -29024,7 +29074,7 @@ static int dlss_queue_encode(void (^encode)(id<MTL4CommandBuffer>)) {
         id<MTL4CommandBuffer> buffers[] = {cb};
         // g_q4's wait under g_res_commit_mu too, as mtl_wait_gl_event's: not between a present's copy and its signal (present_copy), where the present would wait for the scaler
         pthread_mutex_lock(&g_res_commit_mu);
-        [queue commit:buffers count:1 options:opts];
+        [queue commit:buffers count:1 options:pace_commit(opts, 1)];
         [queue signalEvent:event value:done];
         [g_q4 waitForEvent:event value:done];
         pthread_mutex_unlock(&g_res_commit_mu);
@@ -31608,7 +31658,7 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
             [eo addFeedbackHandler:^(id<MTL4CommitFeedback> f) { (void)src; present_completed(ticket, alloc_i, f, -1, 0, pin_serial); }];
             pthread_mutex_lock(&g_pq_mu); g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
             pthread_mutex_lock(&g_res_commit_mu);
-            [q commit:buffers count:1 options:eo];
+            [q commit:buffers count:1 options:pace_commit(eo, 3)];
             pthread_mutex_unlock(&g_res_commit_mu);
             g_present_alloc_fence[alloc_i] = ticket;
             g_pq_used_q4 = 0;
@@ -31633,6 +31683,7 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
     }];
     pthread_mutex_lock(&g_pq_mu); g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
     pthread_mutex_lock(&g_res_commit_mu);
+    o = pace_commit(o, 2);
     committed = CACurrentMediaTime();
     [q commit:buffers count:1 options:o];
     pthread_mutex_unlock(&g_res_commit_mu);

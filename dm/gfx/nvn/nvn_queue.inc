@@ -263,7 +263,7 @@ static void *nq_worker(void *unused) {
             nvn_rt_tick(rt);
             dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush();
             dm_host_work++; mtl_prepare(); dm_host_work--;
-            gfx_enter(); nq_cost cost=nq_cost_begin();
+            gfx_enter(); nq_cost cost=nq_cost_begin(); mtl_pace('R',n->kind,j->frame);   // DM_NVN_PACELOG: the replay worker translates a node
             if(frame!=j->frame) { frame=j->frame; mtl_set_frame(frame); }
             mtl_queue_activate(q->serial); mtl_set_queue_origin_lower_left(q->origin);
             if (wait_gl) {
@@ -281,7 +281,7 @@ static void *nq_worker(void *unused) {
                 present=mtl_present(&n->texture,n->period,n->crop,n->present_flags,&copy); mtl_tex_unpin(n->texture.serial);
                 { void dm_vi_frame_ticket(uint64_t,uint64_t); dm_vi_frame_ticket(j->frame+1,present); }
             }
-            nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
+            mtl_pace('r',fence,n->kind); nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
         }
         if(n->ubq) { mtl_ubq_release(n->ubq, fence); n->ubq=NULL; }
         if(n->b2tq) { mtl_b2tq_release(n->b2tq, fence); n->b2tq=NULL; }
@@ -465,11 +465,12 @@ static void nq_enqueue(nq_queue *q,nq_job *j) { if(q->last) q->last->next=j; els
 // Publish the job before copying so the worker can replay closed nodes while
 // the game thread still owns the recording and copies its remaining commands.
 void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
+    mtl_pace('S',(uint64_t)count,dm_nvn_frame_count());   // DM_NVN_PACELOG: the game thread's submit (s: past the submit lock, E: its copy done)
     pthread_once(&nq_once,nq_start); nq_job *j=calloc(1,sizeof *j); if(!j) die("queue job allocation failed"); j->receipt=nq_new();
     j->objects.klen=16; j->frame=dm_nvn_frame_count(); j->submitted=guest_ns();
     if (atomic_load_explicit(&nq_pending_events, memory_order_acquire)) j->waits = 1;   // an unresolved WaitEvent / GL sync ahead lets CPU/GL write uniforms before signaling
     // No scheduler lock while copying descriptors or resolving shader libraries.
-    dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); dm_host_work++; mtl_prepare(); dm_host_work--; nq_cost cost=nq_cost_begin();
+    dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); dm_host_work++; mtl_prepare(); dm_host_work--; nq_cost cost=nq_cost_begin(); mtl_pace('s',0,0);
     int stream=mtl_sub_stream_on();
     if(stream) {
         j->open=1;
@@ -484,6 +485,7 @@ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
     else nq_enqueue(nq_get(q),j);
     pthread_mutex_unlock(&nq_mu);
     if(!stream) pthread_mutex_unlock(&g_sub_mu);
+    mtl_pace('E',(uint64_t)stream,0);
 }
 // The window retains this logical receipt until it reacquires or finalizes that image.
 // Only replay turns it into a physical display ticket; present never waits on the guest thread.
@@ -586,6 +588,7 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
         else { uint64_t left=timeout-elapsed; struct timespec ts={(time_t)(left/1000000000ull),(long)(left%1000000000ull)}; pthread_cond_timedwait_relative_np(&nq_cv,&nq_mu,&ts); }
     }
     pthread_mutex_unlock(&nq_mu); uint64_t elapsed=now_ns()-start;
+    if(timeout) mtl_pace('e',fence,mtl_last_fence());   // DM_NVN_PACELOG: the queue sync's fence is known (its submission replayed and committed)
     return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);
 }
 void nvn_queue_wait_sync(queue_t *q,const sync_t *s) {
