@@ -340,12 +340,20 @@ int main(int argc, char **argv) { @autoreleasepool {
         NSError *e = nil; id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
         NSString *fn = argc > 3 ? @(argv[3]) : @"main0";
         id<MTLFunction> F = [L newFunctionWithName:fn constantValues:fcv() error:&e]; if (!F) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
-        { MTLComputePipelineDescriptor *cpd = [MTLComputePipelineDescriptor new]; cpd.computeFunction = F; archive_add(nil, cpd); }
+        // FSBENCH_MAXTG=<n> (T-337): tell Metal the kernel's real threadgroup size (NVN local x*y*z) through
+        // MTLComputePipelineDescriptor.maxTotalThreadsPerThreadgroup, so register planning sees it; unset: the plain function pipeline, as before
+        const char *mtg = getenv("FSBENCH_MAXTG"); unsigned long maxtg = mtg && *mtg ? strtoul(mtg, NULL, 10) : 0;
+        MTLComputePipelineDescriptor *cpd = [MTLComputePipelineDescriptor new]; cpd.computeFunction = F;
+        if (maxtg) cpd.maxTotalThreadsPerThreadgroup = maxtg;
+        archive_add(nil, cpd);
         MTLAutoreleasedComputePipelineReflection refl = nil;
-        id<MTLComputePipelineState> p = [D newComputePipelineStateWithFunction:F options:OPT_STATS reflection:&refl error:&e];
+        id<MTLComputePipelineState> p = maxtg ? [D newComputePipelineStateWithDescriptor:cpd options:OPT_STATS reflection:&refl error:&e]
+                                              : [D newComputePipelineStateWithFunction:F options:OPT_STATS reflection:&refl error:&e];
         if (!p) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
         NSDictionary *st = [(id)refl respondsToSelector:@selector(performanceStatistics)] ? find_stats(((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics)), 0) : nil;
-        printf("%s\t%sthreads=%lu width=%lu tgstatic=%lu\n", argv[2], stat_line(st).UTF8String, (unsigned long)p.maxTotalThreadsPerThreadgroup, (unsigned long)p.threadExecutionWidth, (unsigned long)p.staticThreadgroupMemoryLength);
+        printf("%s\t%sthreads=%lu width=%lu tgstatic=%lu", argv[2], stat_line(st).UTF8String, (unsigned long)p.maxTotalThreadsPerThreadgroup, (unsigned long)p.threadExecutionWidth, (unsigned long)p.staticThreadgroupMemoryLength);
+        if (maxtg) printf(" maxtg=%lu", maxtg);
+        printf("\n");
         if (getenv("FSBENCH_REMARKS")) printf("%s\n", [st[@"Remarks"] description].UTF8String);
         return 0;
     }
@@ -388,11 +396,24 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (argc >= 4 && !strcmp(argv[1], "mstats")) {   // mstats <mesh lib> <fragment lib> [object lib]: the mesh pipeline's statistics, each stage (entry main0 in each)
         NSError *e = nil; id<MTLFunction> f[3] = {nil, nil, nil};
         for (int i = 0; i < 3 && 2 + i < argc; i++) {
+            if (i == 1 && !strcmp(argv[3], "-")) {   // T-337: "-" = a null fragment (no inputs) when the mesh shader's real pixel shader is unknown
+                id<MTLLibrary> FL = [D newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\nstruct o_t { float4 c [[color(0)]]; };\nfragment o_t fmnull() { return o_t{float4(0.25, 0.5, 0.75, 1)}; }\n" options:nil error:&e];
+                if (!FL) { fprintf(stderr, "null fragment: %s\n", e.description.UTF8String); return 1; }
+                f[1] = [FL newFunctionWithName:@"fmnull"]; continue;
+            }
             id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2 + i])] error:&e]; if (!L) { fprintf(stderr, "%s: %s\n", argv[2 + i], e.description.UTF8String); return 1; }
             NSError *fe = nil; f[i] = [L newFunctionWithName:@"main0" constantValues:fcv() error:&fe]; if (!f[i]) { fprintf(stderr, "%s: no main0 (%s)\n", argv[2 + i], [L.functionNames componentsJoinedByString:@" "].UTF8String); return 1; }
         }
         MTLMeshRenderPipelineDescriptor *md = [MTLMeshRenderPipelineDescriptor new];
         md.meshFunction = f[0]; md.fragmentFunction = f[1]; md.objectFunction = f[2];
+        // T-337: FSBENCH_MAXTG_MESH / FSBENCH_MAXTG_OBJ = the threads the host dispatches (json mesh_stage.threads), set as the host's mtk_pso does
+        // (nvn_geometry.inc: maxTotalThreadsPerMeshThreadgroup / maxTotalThreadsPerObjectThreadgroup); FSBENCH_PAYLOAD = the task's payload bytes
+        // (host: payloadMemoryLength = (payload + 15) & ~15). Unset: as before.
+        const char *mm = getenv("FSBENCH_MAXTG_MESH"), *mo = getenv("FSBENCH_MAXTG_OBJ"), *mp = getenv("FSBENCH_PAYLOAD");
+        unsigned long tg_m = mm && *mm ? strtoul(mm, NULL, 10) : 0, tg_o = mo && *mo ? strtoul(mo, NULL, 10) : 0, pay = mp && *mp ? strtoul(mp, NULL, 10) : 0;
+        if (tg_m) md.maxTotalThreadsPerMeshThreadgroup = tg_m;
+        if (tg_o && f[2]) md.maxTotalThreadsPerObjectThreadgroup = tg_o;
+        if (pay && f[2]) md.payloadMemoryLength = (pay + 15u) & ~15ul;
         md.colorAttachments[0].pixelFormat = MTLPixelFormatRG11B10Float; md.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         MTLAutoreleasedRenderPipelineReflection refl = nil;
         id p = [D newRenderPipelineStateWithMeshDescriptor:md options:OPT_STATS reflection:&refl error:&e];
@@ -400,6 +421,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         NSDictionary *st = ((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics));
         if (getenv("FSBENCH_STATSKEYS")) fprintf(stderr, "performanceStatistics keys: %s\n", [[st allKeys] componentsJoinedByString:@" | "].UTF8String);
         print_stages(argv[2], st, @"");
+        if (tg_m || tg_o || pay) printf("%s\tmstats-opts\tmaxtg_mesh=%lu maxtg_obj=%lu payload=%lu\n", argv[2], tg_m, f[2] ? tg_o : 0, f[2] ? pay : 0);
         return 0;
     }
     if (argc >= 5 && !strcmp(argv[1], "crun")) {   // crun <scene.json> <out dir> <lib>...: a compute kernel: outputs against the first library (fresh inputs from one seed each), time a dispatch
