@@ -15,3 +15,7 @@ First used on OoT Castle Town (T-326 (vertex-stage-stall), 2026-12-13): gate pas
   registration/mapping changes between submit and translation), plus option A `DM_NVN_CUT_IDLE` (a general host change, default off; its PR comes from the host branch).
 - `cutdiag.py <run> [--from F] [--ab N --phases even|odd|all]`: the first node after each park (cut points before its first commit, reasons, u -> first idle point),
   cut points per frame, and the B0 shadow summary.
+- `incb_gaps.py <run> <pace_join.py>` (env as pace_join: `PHASES`, `SKIP`, `FROM`, `AB`; `TOP` boundaries, default 30): runs the joiner in-process, then
+  classifies every inside-command-buffer GPU idle hole of the trace windows by the MST rows on each side (render/compute/blit/MetalFX, size change,
+  next pass tiny or big, channel) and lists the top encoder boundaries by ms a frame. Its class sum equals the joiner's inside_cb (first used T-326, 12-13:
+  1.3 ms/f closable at host compute/blit encoders, 3.5 ms/f inherent per pass).
