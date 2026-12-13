@@ -6,3 +6,5 @@ Host patch `0001-gfx-nvn-DM_NVN_PACELOG.patch` (base nxnative 4558d6a95) adds `D
 - `mst_cb.py`: command-buffer spans from the MST export.
 
 First used on OoT Castle Town (T-326 (vertex-stage-stall), 2026-12-13): gate passed; GPU idle 8.5 ms/frame = 3.9 inside command buffers + 3.1 at the frame start (replay translating the first node after the queue park) + 1.5 launch gaps.
+- `arm_stats.py <run>`: per-arm figures of an in-run DM_AB A/B (frame p50/p95, GPU MHz and active share, PWR_ZONE %, die temp, GPU W and mJ a frame), each odd phase differenced against its two even neighbours.
+- `pic_diff.py <dir> <even frames> <odd frames>`: compares DM_NVN_SHOT pictures (dHash, mean |RGB|, % of pixels > 8) within each arm (the null) and across arms; sips only, no PIL.
