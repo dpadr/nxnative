@@ -111,9 +111,22 @@ def scene(a):
             args.append({'id': i, 'kind': 'buffer', 'file': wfile('cbsize.bin', struct.pack('<1024I', *([65536] * 1024))), 'size': 4096})
         elif k == 'border': args.append({'id': i, 'kind': 'buffer', 'file': wfile('border.bin', bytes(16 + 32 * 16)), 'size': 528})   # mask 0: Metal's own border colours
         else: print(f'binding {b["msl_name"]}: kind {k} left unset', file=sys.stderr)
+    sblen_arg(j, args, wfile)
     sc = {'key': a.key, 'frame': a.frame, 'pass': a.pas, 'draw': a.draw, 'fill': a.fill, 'lights': a.lights, 'w': att[0][2] if att else 1440, 'h': att[0][3] if att else 810,
           'color': [x[1] for x in att] or [92], 'msl': os.path.abspath(a.msl), 'fn': 'main0', 'args': args}
     json.dump(sc, open(a.out, 'w'), indent=1); print(f'{a.out}: {sc["w"]}x{sc["h"]} colour {sc["color"]}, {len(args)} arguments ({len(tex)} textures, {len(cb)} uniform blocks), fill {a.fill}')
+
+def sblen_arg(j, args, wfile):
+    """T-200 dec1 (12-02): the Dec 1 chain's (a9991526, PR #3126) length table of bounded storage buffers (kind sblen, c[27]): DMSH_SBLEN_SLOTS 32 slots of two u32
+    as the host's sblen_put_len fills them: word 2*sbx = the binding's offset in its buffer in words (0 here, each scene buffer starts at it), word 2*sbx+1 = offset + length
+    in words. A shader reads (index + x) < y and selects 0 past it, so a zero table reads 0 everywhere and an unbound one faults (0x0). No-op on older reflections."""
+    sl = [b for b in j['bindings'] if b.get('kind') == 'sblen']
+    if not sl: return
+    t = [0] * 64; size = {x['id']: x.get('size', 0) for x in args}
+    for b in j['bindings']:
+        if b.get('sbx') is not None and b['arg_id'] in size: t[2 * b['sbx']] = 0; t[2 * b['sbx'] + 1] = min(size[b['arg_id']] // 4, 0xFFFFFFFF)
+    args[:] = [x for x in args if x['id'] != sl[0]['arg_id']]
+    args.append({'id': sl[0]['arg_id'], 'kind': 'buffer', 'file': wfile('sblen.bin', struct.pack('<192I', *(t + [0] * 128))), 'size': 768})   # T-269: DMSH_SBLEN_BYTES 768 since chain 88e3be: 256 B bounds + one page-table uint4 per slot, zero as the host leaves it for a non-sparse buffer (nvn_mtl.m memset + sblen_put_len)
 
 def cscene(a):
     """A compute dispatch's scene from a pass dump: its K .. X lines (the nth dispatch of the key in the frame). Uniform blocks: the --cb dump when there is one (F<frame>_p<pass>_st5_cb<reg>_<addr>.bin),
@@ -176,6 +189,7 @@ def cscene(a):
         elif kd == 'cbsize':   # as scene(): the constant-buffer size table; unbound, its bounds checks read through a null pointer
             args.append({'id': i, 'kind': 'buffer', 'file': wfile('cbsize.bin', struct.pack('<1024I', *([65536] * 1024))), 'size': 4096})
         else: notes.append(f'binding {b.get("msl_name")} ({kd}, reg {reg}): not in the dump or not handled, left unbound')
+    sblen_arg(j, args, wfile)
     sc = {'kind': 'compute', 'key': a.key, 'frame': a.frame, 'pass': int(lines[0].split()[3]), 'draw': a.draw, 'fill': a.fill, 'groups': groups, 'tg': j.get('threadgroup_size') or [1, 1, 1],
           'msl': os.path.abspath(a.msl), 'fn': 'main0', 'args': args, 'notes': notes}
     json.dump(sc, open(a.out, 'w'), indent=1); print(f'{a.out}: groups {groups} of {sc["tg"]}, {len(args)} arguments; ' + ('; '.join(notes) or 'everything from the dump'))
@@ -226,6 +240,7 @@ def synth(a):
             args.append({'id': i, 'kind': 'buffer', 'file': wfile('cbsize.bin', struct.pack('<1024I', *([65536] * 1024))), 'size': 4096})
         elif k == 'border': args.append({'id': i, 'kind': 'buffer', 'file': wfile('border.bin', bytes(16 + 32 * 16)), 'size': 528})
         else: notes.append(f'binding {b.get("msl_name")} ({k}): left unset')
+    sblen_arg(j, args, wfile)
     sc = {'key': a.key, 'frame': 0, 'pass': 0, 'draw': 0, 'fill': 'synthetic-zero' if zero else 'synthetic', 'lights': 0, 'w': a.w, 'h': a.h, 'color': color, 'msl': os.path.abspath(a.msl), 'fn': 'main0', 'args': args, 'notes': notes}
     json.dump(sc, open(a.out, 'w'), indent=1); print(f'{a.out}: SYNTHETIC{" zero-fill" if zero else ""} {a.w}x{a.h} colour {color}, {len(args)} arguments; ' + '; '.join(notes))
 
