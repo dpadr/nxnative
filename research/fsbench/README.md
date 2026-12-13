@@ -80,3 +80,46 @@ Each `args` entry has an `id` (the `[[id(n)]]` of `spvDescriptorSet0`) and a `ki
 - Time comes from the GPU's own clock, after warm-up rounds. Compare variants within one `run`, where they share the scene and the clock, rather than across runs.
 - The ratio between variants carries over to the game better than the absolute time. A scene's random textures can send a shader down a cheaper path than the game's: one that discards or returns early on sky depth runs much faster on random depth.
 - A variant that is not bit-exact changes behaviour. Read its `diff` line before taking its time.
+
+## Function constants: `fsbench_fc.py`, `fsbench_fc.sh`
+
+The function constants `FSBENCH_FC` must carry to time what a game runs: `IN_GAME_FC = "216=1,218=1,219=1"` (border off, pool mark off, sparse off: the host's specialization on the common non-sparse path), and `FALLBACK_FC = "216=1"` (only the unspecialized fallback pipeline; say so in the output if you use it). One copy: import it or source it, never hardcode an FC string; the module docstring says why (216=1 alone keeps code the game removes) and when to re-check it (a change to the specialization in `dm/gfx/nvn/nvn_mtl.m`). Reads, prints and writes nothing.
+
+```sh
+. research/fsbench/fsbench_fc.sh; FSBENCH_FC=$IN_GAME_FC fsbench stats <lib.metallib>
+python3 -c 'import sys; sys.path.insert(0, "research/fsbench"); from fsbench_fc import IN_GAME_FC; print(IN_GAME_FC)'
+```
+
+## Pair runner: `pairbench.py`
+
+Times two chains' libraries of the same fragment shaders straight from two library images (no translation or compile), on scenes built from a run's pass dump (T-191, T-269).
+
+```
+pairbench.py <run name>[,<run name>...] <out dir> [--max N] [--var DIR TAG] [--keys FILE]
+```
+
+For each fragment shader drawn at frame `PAIR_FRAME` of the named runs (most draws first), whose MSL differs between the base and R2 images: copies `<key>_b.{metallib,metal,json}` of both into `<out dir>/<key[:8]>/`, builds the scene (`fsbench.py scene`, base reflection, the run's `cb/` dumps), runs the reference once under Metal API + shader validation (a failure is written, not timed), then `fsbench run` in both arm orders (seeded random order). A reference that renders one constant value is skipped as a degenerate scene. `--var DIR TAG` instead compares the R2 image against `DIR/<key>.TAG.metallib` (+ `.metal`, and `DIR/<key>.TAG.direct.txt` as a direct-binding plan when present); `--keys` keeps only the listed keys (first column); `--max` stops after N timed shaders. Keys already in `summary.tsv` are skipped (resumable).
+
+Writes (appends) `<out dir>/summary.tsv`: `key, run, draws, change order 1, change order 2, diff order 1, diff order 2, rf|vf` (columns 4/5 are always variant vs reference; column 8 `rf` = reference ran first in column 4's order), or a reason (`no scene`, `validation`, `constant reference`) in column 4. Prints a line per timed shader and `<n> timed into <out dir>/summary.tsv`.
+
+Inputs: each run folder `PAIR_RUNS/<name>/` holds `game.log` from a run with `DM_NVN_PASSDUMP=<frame> DM_NVN_PASSDUMP_ALL=1` and the CB dump (`cb/`), as for `fsbench.py scene`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PAIR_REF` | required | base library image (`b-<chain>` folder or `.img`); in `--var` mode the reference |
+| `PAIR_R2` | `PAIR_REF` | the second image (the original tool always used `PAIR_REF` for both, so only `--var` compared anything; set this for a base vs R2 pass) |
+| `PAIR_RUNS` | required | folder holding the run folders |
+| `PAIR_FRAME` | required | the pass-dump frame (OoT example: `2400`) |
+| `PAIR_FB` | required | the `fsbench` binary built from `fsbench.m` |
+| `PAIR_SHADER_LIB` | `<repo>/dm/tools` | folder holding nxnative's `shader_lib.py` (its `view()` reads a library image) |
+| `PAIR_PY` | this Python | interpreter for `fsbench.py scene` |
+| `PAIR_FC` | `216=1` | `FSBENCH_FC` for every run; pass `$IN_GAME_FC` (above) to time the game's specialization (the default is kept from the original for its old callers) |
+| `PAIR_MODE` | empty | `spec`: every arm as `<lib>@spec` (an MTL4 base with open colour state, then specialized) |
+| `PAIR_SEED` | `1202` | seed of the arm-order shuffle |
+
+```sh
+PAIR_REF=<app>/Contents/Resources/msl/b-<chain> PAIR_RUNS=<work>/runs PAIR_FRAME=2400 PAIR_FB=<fsbench> \
+PAIR_FC=$IN_GAME_FC python3 research/fsbench/pairbench.py <run> <out> --var <variant dir> N3 --max 20
+```
+
+Tests: `python3 research/fsbench/tests/test_merged_tools.py` (FC constants, shell copy, pairbench's env check and its nothing-to-time path with a stub `shader_lib`).
