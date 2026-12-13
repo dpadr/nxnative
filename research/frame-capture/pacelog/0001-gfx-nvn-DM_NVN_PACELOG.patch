@@ -1,0 +1,220 @@
+From 338388515d9e713e5a821c95809847294831846f Mon Sep 17 00:00:00 2001
+From: seedds <seedds@gmail.com>
+Date: Sun, 13 Dec 2026 00:42:48 -0800
+Subject: [PATCH] gfx/nvn: DM_NVN_PACELOG, a pacing event log of commits, GPU
+ times, submits, replay, SyncWaits and presents (diagnostic, T-326)
+
+---
+ dm/gfx/nvn/hle_nvn.c     |  8 +++++-
+ dm/gfx/nvn/nvn_mtl.m     | 57 +++++++++++++++++++++++++++++++++++++---
+ dm/gfx/nvn/nvn_queue.inc |  9 ++++---
+ docs/env_switches.tsv    |  2 ++
+ 4 files changed, 69 insertions(+), 7 deletions(-)
+
+diff --git a/dm/gfx/nvn/hle_nvn.c b/dm/gfx/nvn/hle_nvn.c
+index af77f24e9..ce752794e 100644
+--- a/dm/gfx/nvn/hle_nvn.c
++++ b/dm/gfx/nvn/hle_nvn.c
+@@ -1094,6 +1094,7 @@ NVN(nvnCommandBufferSaveZCullData, void, NVNcommandBuffer *c, NVNbufferAddress a
+ // The stencil test ZCull's stencil cull assumes (a stencil function, then its reference and mask): only a hint for culling ahead of the real stencil test, which the draws'
+ // depth-stencil state still does. The host does no ZCull, so there is nothing to set (Donkey Kong Bananza: EQUAL, 0xff)
+ NVN_NOPROTO(nvnCommandBufferSetStencilCullCriteria, void, NVNcommandBuffer *c, int func, int ref) { (void)c; (void)func; (void)ref; }
++void mtl_pace(int k, uint64_t a, uint64_t b);   // DM_NVN_PACELOG (nvn_mtl.m): one pacing event
+ static _Atomic uint64_t g_sync_ns;
+ __attribute__((weak)) void *dm_gl_event(void) { return NULL; }
+ __attribute__((weak)) void *dm_gl_sync_publish(uint64_t serial, int from_nvn) { (void)serial; (void)from_nvn; return NULL; }
+@@ -1153,15 +1154,19 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
+         if (!gf || mtl_wait_acq(gf, 0)) return waited ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
+         if (!timeout) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
+         uint64_t el = now_ns() - t0, rem = timeout == UINT64_MAX ? UINT64_MAX : el >= timeout ? 0 : timeout - el;
++        mtl_pace('W', gf, 4ull << 56 | mtl_last_fence());
+         uint64_t w0 = now_ns();
+         ok = mtl_wait_acq(gf, rem);
++        mtl_pace('w', gf, mtl_completed_fence());
+         atomic_fetch_add(&g_sync_ns, now_ns() - w0);
+         return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : sync_expired(o, timeout, now_ns() - t0);
+     }
+-    if(o->fenced==3) { if(nvn_sync_wait(o,0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; uint64_t t0=now_ns(); int ok=nvn_sync_wait(o,timeout); atomic_fetch_add(&g_sync_ns,now_ns()-t0); return ok?NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED:sync_expired(o,timeout,now_ns()-t0); }
++    if(o->fenced==3) { if(nvn_sync_wait(o,0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; mtl_pace('W',0,3ull<<56|mtl_last_fence()); uint64_t t0=now_ns(); int ok=nvn_sync_wait(o,timeout); mtl_pace('w',0,mtl_completed_fence()); atomic_fetch_add(&g_sync_ns,now_ns()-t0); return ok?NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED:sync_expired(o,timeout,now_ns()-t0); }
+     int (*w)(uint64_t, uint64_t) = o->fenced == 2 ? mtl_wait_acq : mtl_wait;
+     if (w(o->fence, 0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
++    mtl_pace('W', o->fence, (uint64_t)o->fenced << 56 | mtl_last_fence());   // DM_NVN_PACELOG: a blocking wait, its fence and the newest committed
+     uint64_t t0 = now_ns(); int ok = w(o->fence, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
++    mtl_pace('w', o->fence, mtl_completed_fence());
+     return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : sync_expired(o, timeout, now_ns() - t0);
+ }
+ NVN(nvnEventBuilderSetDefaults, void, NVNeventBuilder *b) { memset(b, 0, sizeof(ev_builder_t)); }
+@@ -3741,6 +3746,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
+     }
+     gfx_enter();
+     uint64_t t0 = now_ns();
++    mtl_pace('P', g_frame, (uint64_t)idx);   // DM_NVN_PACELOG: the @frame_ms stamp
+     int presented = 0;
+     if (idx >= 0 && idx < o->ntex && idx < 4) {   // enqueue only, return immediately
+         presented = 1;
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index 5ea2a4524..02656eff9 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -466,9 +466,58 @@ static void commit_thread_name(char *th, size_t n) {
+     th[0] = 0; pthread_getname_np(pthread_self(), th, n);
+     if (!th[0]) snprintf(th, n, "%#x", pthread_mach_thread_np(pthread_self()));
+ }
++// ---------- Pacing log (DM_NVN_PACELOG=<file>, diagnostic) ----------
++// A binary event log of how a frame's CPU and GPU take turns: every Metal queue commit (C, its own id), each commit's GPU start and end from its feedback (G), the fence each
++// submission signals (F), the game's submits (S entry before the submit lock, s after the graphics gate, E exit), its blocking SyncWaits (W, w) and presents (P). One clock for all:
++// mach_absolute_time in ns (now_ns, CLOCK_UPTIME_RAW; Metal's GPUStartTime/GPUEndTime and Instruments' timeline are the same clock in seconds). Each event is 32 bytes in a ring a
++// thread of its own writes to the file every 250 ms (no file I/O on the game's threads). DM_NVN_PACELOG_AB=ab records only in the odd DM_AB phases (its own cost, measured in-run)
++typedef struct { uint64_t t; uint32_t k, th; uint64_t a, b; } pace_ev;
++enum { PACE_N = 1 << 20, PACE_LAG = 512 };
++static pace_ev *g_pace; static _Atomic uint64_t g_pace_head, g_pace_drop, g_pace_cb; static uint64_t g_pace_tail; static FILE *g_pace_f; static int g_pace_on, g_pace_mode = 1;
++static pthread_once_t g_pace_once = PTHREAD_ONCE_INIT;
++static int sw_mode(const char *name, int dflt); static inline int sw_on(int m);
++static void *pace_writer(void *arg) {
++    (void)arg; pthread_setname_np("dm-pacelog");
++    for (;;) {
++        usleep(250000);
++        uint64_t h = atomic_load_explicit(&g_pace_head, memory_order_acquire), end = h > PACE_LAG ? h - PACE_LAG : 0;
++        while (g_pace_tail < end) {
++            uint64_t i = g_pace_tail & (PACE_N - 1), n = end - g_pace_tail; if (n > PACE_N - i) n = PACE_N - i;
++            fwrite(&g_pace[i], sizeof *g_pace, n, g_pace_f); g_pace_tail += n;
++        }
++        fflush(g_pace_f);
++    }
++    return NULL;
++}
++static void pace_init(void) {
++    const char *e = getenv("DM_NVN_PACELOG"); if (!e || !*e) return;
++    g_pace = calloc(PACE_N, sizeof *g_pace); g_pace_f = fopen(e, "wb");
++    if (!g_pace || !g_pace_f) { MLOG("[RED] DM_NVN_PACELOG: cannot open %s", e); return; }
++    if (getenv("DM_NVN_PACELOG_AB")) g_pace_mode = sw_mode("DM_NVN_PACELOG_AB", 0);
++    pthread_t th; pthread_create(&th, NULL, pace_writer, NULL); pthread_detach(th);
++    g_pace_on = 1; MLOG("DM_NVN_PACELOG: pacing events to %s (%zu-byte records: t_ns kind thread a b)", e, sizeof(pace_ev));
++}
++static inline int pace_on(void) { pthread_once(&g_pace_once, pace_init); return g_pace_on && sw_on(g_pace_mode); }
++static void pace_put(uint32_t k, uint64_t t, uint64_t a, uint64_t b) {
++    uint64_t i = atomic_fetch_add_explicit(&g_pace_head, 1, memory_order_relaxed);
++    if (i - g_pace_tail >= PACE_N - 2 * PACE_LAG) { atomic_fetch_add(&g_pace_drop, 1); return; }   // the writer is behind: dropped (counted), never overwritten
++    pace_ev *p = &g_pace[i & (PACE_N - 1)]; p->t = t; p->th = pthread_mach_thread_np(pthread_self()); p->a = a; p->b = b;
++    atomic_store_explicit((_Atomic uint32_t *)&p->k, k, memory_order_release);
++}
++void mtl_pace(int k, uint64_t a, uint64_t b) { if (pace_on()) pace_put((uint32_t)k, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), a, b); }   // for hle_nvn.c
++// A commit on queue q (0 g_q4, 1 dedicated MetalFX, 2 present q, 3 present q's empty ordering buffer): logs C now and G from the commit's feedback; returns the options to commit with
++static MTL4CommitOptions *pace_commit(MTL4CommitOptions *o, uint64_t q) {
++    if (!pace_on()) return o;
++    MTL4CommitOptions *r = o ? o : [MTL4CommitOptions new];
++    uint64_t cid = atomic_fetch_add(&g_pace_cb, 1) + 1;
++    [r addFeedbackHandler:^(id<MTL4CommitFeedback> f) { pace_put('G', (uint64_t)(f.GPUStartTime * 1e9), cid, (uint64_t)(f.GPUEndTime * 1e9)); }];
++    pace_put('C', clock_gettime_nsec_np(CLOCK_UPTIME_RAW), cid, q);
++    return r;
++}
+ static inline uint64_t q4_commit_elapsed(const id<MTL4CommandBuffer> *buffers, NSUInteger count, MTL4CommitOptions *options) {
++    MTL4CommitOptions *po = pace_commit(options, 0);
+     uint64_t start = commit_now();
+-    if (options) [g_q4 commit:buffers count:count options:options];
++    if (po) [g_q4 commit:buffers count:count options:po];
+     else [g_q4 commit:buffers count:count];
+     return commit_now() - start;
+ }
+@@ -4585,6 +4634,7 @@ uint64_t mtl_sub_commit(void) {
+     rt_preserve_bound();   // The game may reuse completed command memory; queue bindings must not point into its texture snapshots.
+     queue_program_preserve(); // Submitted metadata may retire while these programs remain bound.
+     uint64_t fence = ++g_fence;
++    if (pace_on()) pace_put('F', clock_gettime_nsec_np(CLOCK_UPTIME_RAW), fence, atomic_load(&g_cur_frame));   // DM_NVN_PACELOG: the next main commit on this thread carries it
+     if (g_nvs) vis_post(VIS_FOLD, 0);   // this submission's slots after its last report: read at its completion (Occlusion queries)
+     gw_commit(fence); rc_commit(fence);
+     if (g_vis_ring_i >= 0) g_vis_ring[g_vis_ring_i].fence = fence;
+@@ -29024,7 +29074,7 @@ static int dlss_queue_encode(void (^encode)(id<MTL4CommandBuffer>)) {
+         id<MTL4CommandBuffer> buffers[] = {cb};
+         // g_q4's wait under g_res_commit_mu too, as mtl_wait_gl_event's: not between a present's copy and its signal (present_copy), where the present would wait for the scaler
+         pthread_mutex_lock(&g_res_commit_mu);
+-        [queue commit:buffers count:1 options:opts];
++        [queue commit:buffers count:1 options:pace_commit(opts, 1)];
+         [queue signalEvent:event value:done];
+         [g_q4 waitForEvent:event value:done];
+         pthread_mutex_unlock(&g_res_commit_mu);
+@@ -31608,7 +31658,7 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
+             [eo addFeedbackHandler:^(id<MTL4CommitFeedback> f) { (void)src; present_completed(ticket, alloc_i, f, -1, 0, pin_serial); }];
+             pthread_mutex_lock(&g_pq_mu); g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
+             pthread_mutex_lock(&g_res_commit_mu);
+-            [q commit:buffers count:1 options:eo];
++            [q commit:buffers count:1 options:pace_commit(eo, 3)];
+             pthread_mutex_unlock(&g_res_commit_mu);
+             g_present_alloc_fence[alloc_i] = ticket;
+             g_pq_used_q4 = 0;
+@@ -31633,6 +31683,7 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
+     }];
+     pthread_mutex_lock(&g_pq_mu); g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
+     pthread_mutex_lock(&g_res_commit_mu);
++    o = pace_commit(o, 2);
+     committed = CACurrentMediaTime();
+     [q commit:buffers count:1 options:o];
+     pthread_mutex_unlock(&g_res_commit_mu);
+diff --git a/dm/gfx/nvn/nvn_queue.inc b/dm/gfx/nvn/nvn_queue.inc
+index 114edb9f8..e0f16bd76 100644
+--- a/dm/gfx/nvn/nvn_queue.inc
++++ b/dm/gfx/nvn/nvn_queue.inc
+@@ -263,7 +263,7 @@ static void *nq_worker(void *unused) {
+             nvn_rt_tick(rt);
+             dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush();
+             dm_host_work++; mtl_prepare(); dm_host_work--;
+-            gfx_enter(); nq_cost cost=nq_cost_begin();
++            gfx_enter(); nq_cost cost=nq_cost_begin(); mtl_pace('R',n->kind,j->frame);   // DM_NVN_PACELOG: the replay worker translates a node
+             if(frame!=j->frame) { frame=j->frame; mtl_set_frame(frame); }
+             mtl_queue_activate(q->serial); mtl_set_queue_origin_lower_left(q->origin);
+             if (wait_gl) {
+@@ -281,7 +281,7 @@ static void *nq_worker(void *unused) {
+                 present=mtl_present(&n->texture,n->period,n->crop,n->present_flags,&copy); mtl_tex_unpin(n->texture.serial);
+                 { void dm_vi_frame_ticket(uint64_t,uint64_t); dm_vi_frame_ticket(j->frame+1,present); }
+             }
+-            nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
++            mtl_pace('r',fence,n->kind); nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
+         }
+         if(n->ubq) { mtl_ubq_release(n->ubq, fence); n->ubq=NULL; }
+         if(n->b2tq) { mtl_b2tq_release(n->b2tq, fence); n->b2tq=NULL; }
+@@ -465,11 +465,12 @@ static void nq_enqueue(nq_queue *q,nq_job *j) { if(q->last) q->last->next=j; els
+ // Publish the job before copying so the worker can replay closed nodes while
+ // the game thread still owns the recording and copies its remaining commands.
+ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
++    mtl_pace('S',(uint64_t)count,dm_nvn_frame_count());   // DM_NVN_PACELOG: the game thread's submit (s: past the submit lock, E: its copy done)
+     pthread_once(&nq_once,nq_start); nq_job *j=calloc(1,sizeof *j); if(!j) die("queue job allocation failed"); j->receipt=nq_new();
+     j->objects.klen=16; j->frame=dm_nvn_frame_count(); j->submitted=guest_ns();
+     if (atomic_load_explicit(&nq_pending_events, memory_order_acquire)) j->waits = 1;   // an unresolved WaitEvent / GL sync ahead lets CPU/GL write uniforms before signaling
+     // No scheduler lock while copying descriptors or resolving shader libraries.
+-    dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); dm_host_work++; mtl_prepare(); dm_host_work--; nq_cost cost=nq_cost_begin();
++    dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); dm_host_work++; mtl_prepare(); dm_host_work--; nq_cost cost=nq_cost_begin(); mtl_pace('s',0,0);
+     int stream=mtl_sub_stream_on();
+     if(stream) {
+         j->open=1;
+@@ -484,6 +485,7 @@ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
+     else nq_enqueue(nq_get(q),j);
+     pthread_mutex_unlock(&nq_mu);
+     if(!stream) pthread_mutex_unlock(&g_sub_mu);
++    mtl_pace('E',(uint64_t)stream,0);
+ }
+ // The window retains this logical receipt until it reacquires or finalizes that image.
+ // Only replay turns it into a physical display ticket; present never waits on the guest thread.
+@@ -586,6 +588,7 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
+         else { uint64_t left=timeout-elapsed; struct timespec ts={(time_t)(left/1000000000ull),(long)(left%1000000000ull)}; pthread_cond_timedwait_relative_np(&nq_cv,&nq_mu,&ts); }
+     }
+     pthread_mutex_unlock(&nq_mu); uint64_t elapsed=now_ns()-start;
++    if(timeout) mtl_pace('e',fence,mtl_last_fence());   // DM_NVN_PACELOG: the queue sync's fence is known (its submission replayed and committed)
+     return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);
+ }
+ void nvn_queue_wait_sync(queue_t *q,const sync_t *s) {
+diff --git a/docs/env_switches.tsv b/docs/env_switches.tsv
+index 5c7c04ef3..b484fbd7b 100644
+--- a/docs/env_switches.tsv
++++ b/docs/env_switches.tsv
+@@ -246,6 +246,8 @@ DM_NVN_MEM_PRESSURE	switch	Level at which OS memory pressure events (`DISPATCH_S
+ DM_NVN_METALWA	switch	`0` / `1`: turns KosmicKrisp's KK3 ballot rewrite (`dm_mwa3_fc`, `DMSH_MWA_FC`) off / on at runtime; off by default (`issue #3405`: enabling KK3 on macOS 26.7.3 / M2 Max corrupted Ocarina of Time), `1` opts in for testing or affected titles
+ DM_NVN_MFX_DIRECT	switch	`0` copies the game's colour into MetalFX's RGBA16F input (DM_UPSCALER=metalfx) unless it is RGBA16F; by default an input that is the whole rectangle MetalFX reads is taken in its own format (ab with DM_AB)
+ DM_NVN_MISSING_KEYS	path	`=<file>`: appends the key of each shader the library lacks to that file, once per key, for the next `--seen-shaders` build. The Mac launcher sets it to `shader_missing.txt` in the Application Support folder, the partial run command to `run/shader_missing.txt`; unset, nothing is written
++DM_NVN_PACELOG	diagnostic	`=<file>` writes a binary pacing log: every Metal queue commit and its GPU start and end, each submission's fence, the game's submits (entry, past the submit lock, end), the replay worker's nodes, blocking SyncWaits with their fence, and presents, as 32-byte records `t_ns kind thread a b` on the mach clock (Instruments' clock)
++DM_NVN_PACELOG_AB	diagnostic	`ab` records `DM_NVN_PACELOG` only in the odd `DM_AB` phases, to measure its own cost in the same run
+ DM_NVN_PARTIAL_UPLOAD	switch	`0` reads a texture whole from its storage at every re-upload; by default a re-upload reads only the images (a layer's level) with a page written since the last upload and copies the others from the texture it replaces
+ DM_NVN_PASSDUMP	diagnostic	`=<f>`, `<f1>-<f2>` or `every:<n>`: logs every render pass of those frames (attachments, clears, shader keys, bindings, draw state, presents, and the host function and line that ended each pass) for the `tbdr_*.py` tools
+ DM_NVN_PASSDUMP_ALL	diagnostic	`=1` makes `DM_NVN_PASSDUMP` record every draw and binding change, not only the first per pass and stage, including copies and inline uniform updates
+-- 
+2.56.0
+
