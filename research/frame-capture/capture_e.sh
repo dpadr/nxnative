@@ -13,7 +13,7 @@ setopt no_bg_nice
 #   TEMPLATE     REQUIRED: the Instruments template set up by hand (path to a .tracetemplate, or a template name). The counter profile cannot
 #                be set from the CLI, so it lives in the template. No default: the script stops without it.
 #   At frame F0+CNT_AT (60): `xctrace record --template $TEMPLATE --attach <own dmhost> --time-limit ${CNT_S}s` into runs/<tag>/cnt.trace.
-#   Watchdog: SIGINT to our own xctrace pid CNT_WD (120) s past its limit. END is set high so the host stays alive >= 60 s past the trace
+#   Watchdog: past its limit, SIGINT to our own xctrace pid once the trace stops growing (below). END is set high so the host stays alive >= 60 s past the trace
 #   (an earlier run's host exited before the trace finalised); the post step checks it from game.log's mtime vs xctrace's exit.
 #   Then (spec A.3) a 2 s attach with TEMPLATE2 ('Game Performance Overview'), --toc + schemas only, deleted.
 #   Then export (cnt_export.sh) to runs/<tag>/cnt/*.tsv, delete cnt.trace unless KEEP=1, counters_join.py join + ratio vs REF (when set). Needs >= 25 GB free.
@@ -30,15 +30,19 @@ setopt no_bg_nice
 # T-332 (12-09; t301-42-ct: xctrace stuck in "Stopping recording..." after the host reached END and exited, SIGINT ignored, killed only at the
 #   job cap 3 h later, 40K trace): (1) the run no longer ends at END: route4/capture_dk get END+END_EXTRA (12000) and cnt_run ends it through
 #   abort.txt ("capture_e end", not a guard) once every xctrace has exited, HOLD_S (60) s have passed and frame END is reached (bounds: the
-#   watchdogs below, TMO 2400 s). (2) watchdog per recording: SIGINT at limit+CNT_WD (120) s, SIGKILL CNT_KILL (60) s later, both in cnt.txt.
+#   watchdogs below, TMO 2400 s). (2) watchdog per recording, bounded by progress past the limit: SIGINT once the trace has not grown for CNT_STALL (300) s, or at
+#   limit+CNT_MAX (900) s; SIGKILL CNT_KILL (60) s later, both in cnt.txt. xctrace's log is block-buffered, so its phase lines cannot be used,
+#   and a fixed SIGINT at limit+120 s killed slow stops and saves.
 #   (3) [RED] + exit 4 when the counter trace was SIGKILLed or is under CNT_MINKB (1024) KB. XCTRACE overrides "xcrun xctrace" (smoke stubs).
+# CAP_VOL=<dir> (optional): the run folder lives in <dir>/<tag> with runs/<tag> a symlink to it; the 25 GB check applies to <dir>,
+#   the work volume needs 8 GB (pipeline archive copy, logs).
 # DRY=1: checks only. Run alone under a run lock (RQ_LOCKED=1).
 set -u
 W=${WORK:?WORK (the folder for runs and scratch)}; H=${HARNESS:-$W}; D=${0:A:h}; CD=${CHECK_DIR:-$W/checks}; mkdir -p $CD
 EXT=${EXT_RUNNER:-}; COND=${CONDITIONS:-}; REF=${REF:-}
 SCENE=${SCENE:?SCENE label}; TAG=${TAG:?TAG}; TEMPLATE=${TEMPLATE:-}; TEMPLATE2=${TEMPLATE2:-Game Performance Overview}
-SHADER_PROF=${SHADER_PROF:-0}; CNT_AT=${CNT_AT:--60}; CNT_S=${CNT_S:-$([ $SHADER_PROF = 1 ] && echo 12 || echo 3)}; CNT_WD=${CNT_WD:-120}; KEEP=${KEEP:-0}; R=$W/runs/$TAG
-CNT_KILL=${CNT_KILL:-60}; HOLD_S=${HOLD_S:-60}; END_EXTRA=${END_EXTRA:-12000}; CNT_MINKB=${CNT_MINKB:-1024}; XC=${XCTRACE:-xcrun xctrace}
+SHADER_PROF=${SHADER_PROF:-0}; CNT_AT=${CNT_AT:--60}; CNT_S=${CNT_S:-$([ $SHADER_PROF = 1 ] && echo 12 || echo 3)}; KEEP=${KEEP:-0}; R=$W/runs/$TAG
+CNT_KILL=${CNT_KILL:-60}; CNT_STALL=${CNT_STALL:-300}; CNT_MAX=${CNT_MAX:-900}; HOLD_S=${HOLD_S:-60}; END_EXTRA=${END_EXTRA:-12000}; CNT_MINKB=${CNT_MINKB:-1024}; XC=${XCTRACE:-xcrun xctrace}
 APP=${APP:-}; PSO=${PSO:-}; KEYS=${KEYS:-}; SAVE=${SAVE:-}; HB=${HB:-}; WIN=${WIN:-1800:300}
 COMMON="DM_OPMODE=0 DM_DYNAMIC_RESOLUTION=0 DM_UPSCALER=metalfx DM_FPS_HOLD=off DM_FPS_TARGET=60 DM_FRAMEGEN=0 DM_PSO_PREPARE=$([ $SHADER_PROF = 1 ] && echo 0 || echo 1) DM_GUEST_FILE=1"
 F0=${WIN%%:*}; NF=${WIN#*:}; END=${END:-$((F0 + 4200))}   # ~140 s past F0 at ~30 fps (DK used F0 + 6000)
@@ -48,12 +52,17 @@ for x in $H/ownhost.sh $D/cnt_export.sh $D/mst_parse.py $D/frame_capture.py $D/c
 if [ -n "$EXT" ]; then [ -e "$EXT" ] && [ -x "$HB" ] || { echo "capture_e: EXT_RUNNER needs the runner and HB (its dmhost)"; exit 2; }
 else [ -n "$APP" ] && [ -n "$KEYS" ] && [ -n "$SAVE" ] && { [ $SHADER_PROF = 1 ] || [ -n "$PSO" ]; } || { echo "capture_e: set APP, KEYS, SAVE and PSO (PSO not with SHADER_PROF=1)"; exit 2; }
   for x in "$APP/Contents/MacOS/dmhost" ${PSO:+$PSO} $KEYS $SAVE $H/route4.sh; do [ -e "$x" ] || { echo "capture_e: missing $x"; exit 2; }; done; fi
-free=$(df -g $W | awk 'NR==2{print $4}')
+CAP_VOL=${CAP_VOL:-}; if [ -n "$CAP_VOL" ]; then [ -d "$CAP_VOL" ] || { echo "capture_e: CAP_VOL $CAP_VOL is not mounted"; exit 2; }
+  free=$(df -g "$CAP_VOL" | awk 'NR==2{print $4}'); wfree=$(df -g $W | awk 'NR==2{print $4}')
+else free=$(df -g $W | awk 'NR==2{print $4}'); wfree=$free; fi
 [ $SHADER_PROF = 1 ] && [ -n "$EXT" ] && { echo "capture_e: SHADER_PROF=1 is for the route4.sh path (an EXT_RUNNER sets its own archive)"; exit 2; }
-[ "${DRY:-0}" = 1 ] && { echo "DRY OK: $TAG scene $SCENE win $WIN end $END (+$END_EXTRA, held until xctrace exits + ${HOLD_S}s) watchdog +${CNT_WD}s INT +${CNT_KILL}s KILL template '$TEMPLATE' at F0+$CNT_AT (frame $((F0 + CNT_AT))) for ${CNT_S}s, shader_prof $SHADER_PROF, keep $KEEP, free ${free} GB"; exit 0; }
+[ "${DRY:-0}" = 1 ] && { echo "DRY OK: $TAG scene $SCENE win $WIN end $END (+$END_EXTRA, held until xctrace exits + ${HOLD_S}s) watchdog stall ${CNT_STALL}s / max +${CNT_MAX}s INT +${CNT_KILL}s KILL template '$TEMPLATE' at F0+$CNT_AT (frame $((F0 + CNT_AT))) for ${CNT_S}s, shader_prof $SHADER_PROF, keep $KEEP, free ${free} GB"; exit 0; }
 [ "${RQ_LOCKED:-0}" = 1 ] || { echo "capture_e: run it alone on an idle machine under a run lock (set RQ_LOCKED=1 to confirm)"; exit 1; }
-[ "$free" -ge 25 ] || { echo "capture_e: ${free} GB free < 25"; exit 1; }
+[ "$free" -ge 25 ] || { echo "capture_e: ${free} GB free < 25${CAP_VOL:+ on $CAP_VOL}"; exit 1; }
 [ -e $R ] && { echo "capture_e: runs/$TAG exists"; exit 2; }
+[ "$wfree" -ge 8 ] || { echo "capture_e: work volume ${wfree} GB free < 8"; exit 1; }
+if [ -n "$CAP_VOL" ]; then [ -e "$CAP_VOL/$TAG" ] && { echo "capture_e: $CAP_VOL/$TAG exists"; exit 2; }
+  mkdir -p "$CAP_VOL/$TAG" && ln -s "$CAP_VOL/$TAG" $R || { echo "capture_e: cannot place runs/$TAG on $CAP_VOL"; exit 1; }; echo "capture_e: runs/$TAG -> $CAP_VOL/$TAG"; fi
 cd $W || exit 97
 fr() { awk -F'\t' '$2=="@frame_ms"{f=$1} END{print f+0}' $R/frames.tsv 2>/dev/null; }
 cnt() {   # waits for F0+CNT_AT, attaches the counter trace, then the 2 s overview; writes $R/cnt.txt
@@ -72,12 +81,16 @@ cnt() {   # waits for F0+CNT_AT, attaches the counter trace, then the 2 s overvi
     [ -d $R/gpo.trace ] && { ${=XC} export --input $R/gpo.trace --toc > $R/gpo-toc.xml 2>/dev/null; rm -rf $R/gpo.trace; } }
   return 0
 }
-xrec() {   # <label> <limit s> <template> <out> <log>: one attach to $p, bounded (T-332): SIGINT at limit+CNT_WD, SIGKILL CNT_KILL s later
+xrec() {   # <label> <limit s> <template> <out> <log>: one attach to $p, bounded (T-332): SIGINT past the limit on CNT_STALL s without trace growth or at limit+CNT_MAX, SIGKILL CNT_KILL s later
   local lab=$1 lim=$2 xp wd rc
   ${=XC} record --template "$3" --attach $p --time-limit ${lim}s --output $4 > $5 2>&1 & xp=$!
-  ( s=0; i=0; while kill -0 $xp 2>/dev/null; do sleep 2; s=$((s + 2))
-      if [ $i = 0 ] && [ $s -ge $((lim + CNT_WD)) ]; then i=1; echo "$lab: watchdog SIGINT xctrace $xp at ${s} s ($(date +%T), frame $(fr))" >> $R/cnt.txt; kill -INT $xp 2>/dev/null
-      elif [ $i = 1 ] && [ $s -ge $((lim + CNT_WD + CNT_KILL)) ]; then echo "$lab: watchdog SIGKILL xctrace $xp at ${s} s ($(date +%T)): still running ${CNT_KILL} s after SIGINT" >> $R/cnt.txt; kill -KILL $xp 2>/dev/null; break; fi
+  ( s=0; i=0; sz=-1; gs=0; while kill -0 $xp 2>/dev/null; do sleep 2; s=$((s + 2))
+      if [ $i = 0 ] && [ $s -ge $lim ]; then
+        if [ $((s % 10)) = 0 ]; then n=$(du -sk $4 2>/dev/null | cut -f1); [ "${n:-0}" != "$sz" ] && { sz=${n:-0}; gs=$s; }; fi
+        [ $gs -lt $lim ] && gs=$lim
+        if [ $((s - gs)) -ge $CNT_STALL ] || [ $s -ge $((lim + CNT_MAX)) ]; then i=1; ks=$s; echo "$lab: watchdog SIGINT xctrace $xp at ${s} s ($(date +%T), frame $(fr)): trace ${sz} KB, no growth for $((s - gs)) s" >> $R/cnt.txt; kill -INT $xp 2>/dev/null; fi
+        continue; fi
+      if [ $i = 1 ] && [ $s -ge $((ks + CNT_KILL)) ]; then echo "$lab: watchdog SIGKILL xctrace $xp at ${s} s ($(date +%T)): still running ${CNT_KILL} s after SIGINT" >> $R/cnt.txt; kill -KILL $xp 2>/dev/null; break; fi
     done ) & wd=$!
   wait $xp; rc=$?; kill $wd 2>/dev/null; wait $wd 2>/dev/null
   return $rc

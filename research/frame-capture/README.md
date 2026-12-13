@@ -21,7 +21,7 @@ Status: research tooling. The host side (`DM_NVN_CMDLOG`) is not on upstream `ma
 | `cnt_export.sh <run> [trace] [out]` | Exports the counter / shader-profiler / GPU-interval tables of an Instruments trace to TSV (via `mst_parse.py`). |
 | `mst_parse.py <xml> <tsv>` | One `xctrace export` table (XML) to TSV. |
 | `mst_join.py <metal-gpu-intervals.tsv> <cmdlog.tsv>` | Joins Instruments' GPU intervals to the capture's `gpu_enc` rows by encoder label: clock offset and labeled frames in the window. |
-| `counters_join.py join <run> [cnt dir]` | Splits GPU-wide counter samples and shader-profiler time over the capture's `timeline.tsv`: `counters_pass.tsv`, `counters_slices.tsv`, `programs.tsv`, `cnt_summary.txt`. Env `STALL_TH` (30), `BW_PEAK` (100 GB/s), `BW_SCALE` (1), `SHADER_PROF_REQ` (0). |
+| `counters_join.py join <run> [cnt dir]` | Splits GPU-wide counter samples and shader-profiler time over the capture's `timeline.tsv`: `counters_pass.tsv`, `counters_slices.tsv`, `programs.tsv`, `cnt_summary.txt`, and (with a shader-profiler list) `pipeline_ms.tsv` (shader ms a frame per FS / CS / mesh key, its top VS keys beside it) and `vs_fs_pairs.tsv` (real VS-FS pairs with draw counts, from `progs.tsv`). Its `RESOLVED_WEIGHT_PCT` line gives the share resolved by pipeline label and by eid vote; `LABELS` says whether the profiler rows carry `v:/f:/c:` keys or only Instruments' `<function> (<id>)` form. Env `STALL_TH` (30), `BW_PEAK` (100 GB/s), `BW_SCALE` (1), `SHADER_PROF_REQ` (0). |
 | `counters_join.py aa <runA> <runB> [out]`, `ratio <cnt run> <plain run>` | Counter A/A spread on the top passes; perturbation of a counter run vs an uninstrumented capture. |
 | `join_counters.sh <runA> <runB> [run ...]` | Joins several counter runs, A/A of the first two, overlap / coverage gate. |
 | `p43/` | Phase 4.3 analyses of the `gpu_pre` stamp: `split.py` (pre vs prior end vs after-vertex, by class), `item3_where.py`, `item3_count.py` (late stamps); results in `p43/README.md` and `notes/`. |
@@ -121,7 +121,9 @@ CLI cannot set it) and >= 25 GB free. Variables (no defaults point into a game f
 | `TEMPLATE2` | `Game Performance Overview` | second 2 s attach, table of contents only |
 | `WIN`, `END` | `1800:300`, F0+4200 | CMDLOG window; last frame (the run is held past it until `xctrace` exits + `HOLD_S`) |
 | `CNT_AT`, `CNT_S` | -60, 3 (12 with `SHADER_PROF=1`) | attach frame relative to F0; recording seconds |
-| `CNT_WD`, `CNT_KILL`, `HOLD_S`, `END_EXTRA`, `CNT_MINKB` | 120, 60, 60, 12000, 1024 | watchdog SIGINT / SIGKILL seconds, hold after the trace, END slack, minimum trace size |
+| `CNT_STALL`, `CNT_MAX`, `CNT_KILL` | 300, 900, 60 | watchdog past the limit: SIGINT after this long without trace growth or at limit + `CNT_MAX`; SIGKILL `CNT_KILL` s later |
+| `HOLD_S`, `END_EXTRA`, `CNT_MINKB` | 60, 12000, 1024 | hold after the trace, END slack, minimum trace size |
+| `CAP_VOL` | unset | run folder on another volume (`<dir>/<tag>`, `runs/<tag>` a symlink); 25 GB free there, 8 GB on the work volume |
 | `SHADER_PROF` | 0 | 1 = cold pipelines (compiled in the run) and a second shader-list snapshot |
 | `KEEP` | 0 | 1 keeps `cnt.trace` |
 | `CHECK_DIR` | `$WORK/checks` | where `check-<TAG>.txt` (the gate lines) goes |
@@ -144,7 +146,8 @@ Counter-run frame times are never a verdict: Instruments' counter profiler halve
 - **Empty shader-profiler shader list -> pipeline labels.** Instruments' `metal-shader-profiler-shader-list` is a
   snapshot taken ~1 s into a recording and often comes out empty for the process, so PC samples cannot be mapped to
   shaders (`SHADER_PROF=1` takes a second snapshot). The planned fix is host-side: label each pipeline with its stage
-  keys (`v:<key> f:<key>`, `c:<key>`), which `counters_join.py` already reads (`id_conf`); not in these patches yet.
+  keys (`v:<key> f:<key>`, `c:<key>`), which `counters_join.py` already reads (`label` or `pso-label` column; `id_conf`); not in these patches
+  yet. Without it the `LABELS` line reports the `<function> (<id>)` form and the share falls back to the eid vote.
 - Not covered: the second NVN queue, guest CPU vs host translation time, more scenes, an Xcode GPU frame capture cross-check.
 
 ## Tests
