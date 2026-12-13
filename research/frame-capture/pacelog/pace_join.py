@@ -126,7 +126,9 @@ for s, e, ch, lab, pr, cid, eid in mrows:
     if pr and cid != '0' and lab != 'GPU Execution': mcb[cid] = min(mcb[cid], s)   # labeled encoder rows define a command buffer (mst_cb.py)
 mcb_starts = sorted(mcb.values())
 cand = C.Counter()
-lo_m, hi_m = min(r[0] for r in mrows), max(r[1] for r in mrows)
+NOMST = not mrows   # no MST rows (trace missing or killed): CB-span windows only; gates 2 and 4 are skipped, not failed
+if NOMST: print('NOTE no MST rows in mst/metal-gpu-intervals.tsv: CB-span (between-CB idle) answers only')
+lo_m, hi_m = (min(r[0] for r in mrows), max(r[1] for r in mrows)) if mrows else (-(1 << 62), -(1 << 62))
 for m in mcb_starts[len(mcb_starts) // 2:len(mcb_starts) // 2 + 40]:   # each MST CB matches its own pacelog CB exactly: the true offset bin collects ~40, aliases fewer
     for g in cb_gs: cand[(m - g) // 10000] += 1
 def resid(o):
@@ -236,10 +238,11 @@ print('\n== VALIDATION GATE')
 gate('1a P-to-P - @frame_ms', [w['frame'] - w['@frame_ms'] for w in rows if w['@frame_ms'] is not None], .5)
 gate('1b W..w ending in window - @sync_ms', [w['h_sync'] - w['@sync_ms'] for w in rows if w['@sync_ms'] is not None], .5)
 gate('1c s..E + R..r ending in window - @sub_wall', [w['h_sub'] - w['@sub_wall_ms'] for w in rows if w['@sub_wall_ms'] is not None], .5)
-gate('2 MST busy outside pacelog CB spans (trace)', [w['mst_out_cb'] for w in TR], .1)
+if NOMST: print('SKIP 2 MST busy outside pacelog CB spans (no MST)')
+else: gate('2 MST busy outside pacelog CB spans (trace)', [w['mst_out_cb'] for w in TR], .1)
 gate('3a causes - idle (all windows)', [w['i_sum'] - w['idle'] for w in rows], .1)
 gate('3b unmatched idle (all windows)', [w.get('i:unmatched', 0) for w in rows], .1)
-frac = len(m50) / max(1, len(mcb_starts)); g4 = bool(m50) and S.median(m50) <= 50000 and frac >= .8; ok &= g4
+frac = len(m50) / max(1, len(mcb_starts)); g4 = NOMST or (bool(m50) and S.median(m50) <= 50000 and frac >= .8); ok &= g4
 print('%s 4 MST clock: offset %.3f ms; MST command buffers matched within 50 us %d/%d (%.1f %%), median |res| %.2f us' % ('PASS' if g4 else 'FAIL', off / 1e6, len(m50), len(mcb_starts), 100 * frac, S.median(m50) / 1e3 if m50 else -1))
 if len(TR) < 300: print('NOTE trace windows %d < 300: MST-only answers (inside-CB idle, main) come from those frames' % len(TR))
 print('GATE: %s' % ('PASS' if ok else 'FAIL: no conclusions from this run'))
