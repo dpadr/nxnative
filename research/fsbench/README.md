@@ -18,8 +18,16 @@ fsbench run <scene.json> <out dir> <lib.metallib>…                         # t
 python3 research/fsbench/fsbench.py cscene --log game.log --frame F --key K --json K_b.json --msl K_b.metal [--cb DIR] [--draw N] --out scene.json   # a compute dispatch's scene
 fsbench cstats <lib.metallib> [fn]                                         # a compute kernel's statistics, threadgroup memory, threads a threadgroup
 fsbench crun <scene.json> <out dir> <lib.metallib>…                        # a compute kernel: time a dispatch; written resources against the first library
-fsbench mstats <mesh lib> <fragment lib> [object lib]                      # a mesh pipeline's statistics (Metal reports the fragment stage only)
+fsbench mstats <mesh lib> <fragment lib>|- [object lib]                    # a mesh pipeline's statistics (Metal reports the fragment stage only); "-" = a null fragment
+fsbench vstats <lib.metallib> [fn]                                         # a vertex function's statistics beside a null fragment (the "Vertex Shader" row)
+fsbench stats-batch <list>                                                 # many stats / cstats / vstats lines in one process (format below)
 ```
+
+`stats-batch`: each line of `<list>` is `mode <TAB> lib [<TAB> fn|-] [<TAB> extra]...`; an extra `NAME=value` (`FSBENCH_FC=...`, `FSBENCH_MAXTG=...`) sets that variable for the line only, any other extra is one more argument. Each line prints `@@begin <TAB> i <TAB> lib`, the mode's own output, then `@@end <TAB> i <TAB> rc=<n> <TAB> ms=<t>`. An error ends the line, not the batch; a line still compiling after `FSBENCH_ITEM_TIMEOUT` seconds (default 120) prints `rc=124 timeout` and ends the process (Metal's compile cannot be cancelled), so the caller restarts at the next line.
+
+A fragment that writes depth or stencil gets a depth / stencil attachment in `stats` (Depth32Float, Stencil8, or both: the host's real format is the bound target's, which the shader does not name); its line then carries `depthfmt=` / `stencilfmt=`.
+
+`run` takes a per-library direct-binding plan: `<lib>.direct.txt` beside `<lib>.metallib` (same format as `FSBENCH_DIRECT`; empty = no direct slots) replaces `FSBENCH_DIRECT` for that library only, so arms whose plans differ are timed in one process.
 
 `stats`, `run`, `mstats` and `cstats` specialize a library's function constants with none set (their defaults): a cut's libraries declare some (`dm_border_off`), and Metal refuses a plain function from such a library.
 
@@ -31,7 +39,9 @@ Environment:
 - `FSBENCH_R` sets the rounds (default 40) and `FSBENCH_P` the passes in a command buffer (default 20).
 - `FSBENCH_CAPTURE=<path>.gputrace` writes a capture of one draw per library, which Xcode's shader profiler can replay (needs `MTL_CAPTURE_ENABLED=1`).
 - `FSBENCH_PERFSTATE=<n>` asks for a GPU performance state; this needs an entitlement that a tool usually lacks.
-- `FSBENCH_REMARKS=1` prints the compiler's remarks with `stats`.
+- `FSBENCH_REMARKS=1` prints the compiler's remarks with `stats` and `cstats`.
+- `FSBENCH_TIMING=1` prints device, load and compile times to stderr with `stats`.
+- `FSBENCH_MAXTG=<n>` (`cstats`): the kernel's real threadgroup size, given to Metal as `maxTotalThreadsPerThreadgroup` so register planning sees it. `FSBENCH_MAXTG_MESH`, `FSBENCH_MAXTG_OBJ` and `FSBENCH_PAYLOAD` (`mstats`): the mesh / object threads and payload bytes the host sets. Unset: the plain pipeline, as before.
 
 ## Inputs from a run
 
