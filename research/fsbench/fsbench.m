@@ -26,6 +26,12 @@
 #define OPT_STATS ((MTLPipelineOption)(1u << 18))
 static id<MTLDevice> D;
 static id<MTLLibrary> g_vlib;   // the last vertex_fn's library (the Metal 4 arms name their functions by library)
+// T-340: stats-batch runs many keys in one process: an error there returns to the batch (nil / 1) instead of exiting it
+static int g_batch;
+static MTLPixelFormat g_depthfmt, g_stencilfmt;   // stats: the depth / stencil attachment of a fragment that writes them (pipeline())
+static double g_main_ms, g_dev_ms;   // FSBENCH_TIMING: main() entry, device creation (ms, process clock)
+#include <time.h>
+static double now_ms(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
 
 static NSString *vary_struct(NSString *msl) {   // the interpolants: struct main0_in of the shader's source
     NSRange r = [msl rangeOfString:@"struct main0_in\n{"];
@@ -54,7 +60,7 @@ static id<MTLFunction> vertex_fn(NSString *msl, NSDictionary *vary) {
         "    float2 p = float2((vid << 1) & 2, vid & 2);\n    o.pos = float4(p * 2 - 1, 0.5, 1);\n    float2 uv = p;   // 0..1 across the target\n%@    return o;\n}\n", st, body];
     NSError *e = nil;
     id<MTLLibrary> L = [D newLibraryWithSource:src options:nil error:&e];
-    if (!L) { fprintf(stderr, "vertex function: %s\n%s\n", e.description.UTF8String, src.UTF8String); exit(1); }
+    if (!L) { fprintf(stderr, "vertex function: %s\n%s\n", e.description.UTF8String, src.UTF8String); if (g_batch) return nil; exit(1); }
     g_vlib = L;
     return [L newFunctionWithName:@"vmain"];
 }
@@ -84,9 +90,10 @@ static id<MTLRenderPipelineState> pipeline(id<MTLFunction> vf, id<MTLFunction> f
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
     pd.vertexFunction = vf; pd.fragmentFunction = ff;
     for (NSUInteger i = 0; i < fmts.count; i++) pd.colorAttachments[i].pixelFormat = (MTLPixelFormat)[fmts[i] integerValue];
+    pd.depthAttachmentPixelFormat = g_depthfmt; pd.stencilAttachmentPixelFormat = g_stencilfmt;   // T-340: Invalid (none) unless stats found a depth / stencil write
     NSError *e = nil; MTLAutoreleasedRenderPipelineReflection refl = nil;
     id<MTLRenderPipelineState> p = [D newRenderPipelineStateWithDescriptor:pd options:OPT_STATS reflection:&refl error:&e];
-    if (!p) { fprintf(stderr, "pipeline: %s\n", e.description.UTF8String); exit(1); }
+    if (!p) { fprintf(stderr, "pipeline: %s\n", e.description.UTF8String); if (g_batch) return nil; exit(1); }
     archive_add(pd, nil);
     if (stats) *stats = [(id)refl respondsToSelector:@selector(performanceStatistics)] ? ((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics))[@"Fragment Shader"] : nil;
     return p;
@@ -319,80 +326,171 @@ static void write_png(NSString *path, const float *rgba, NSUInteger w, NSUIntege
 
 static int cmp_d(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
 
-int main(int argc, char **argv) { @autoreleasepool {
-    D = MTLCreateSystemDefaultDevice(); g_res = [NSMutableArray array];
-    if (argc >= 3 && !strcmp(argv[1], "stats")) {   // stats <lib> [fn] [format] [--msl <file>]
-        // The generated vertex stage writes the fragment's interpolants, read from its source (struct main0_in): <lib>.metal beside the library, or --msl <file>. Without it the
-        // vertex stage would write none, and AGX refuses any fragment with user inputs ("Fragment input(s) user(locnN) ... not written by vertex shader")
-        NSString *mpath = [[@(argv[2]) stringByDeletingPathExtension] stringByAppendingPathExtension:@"metal"];
-        for (int i = 3; i + 1 < argc; i++) if (!strcmp(argv[i], "--msl")) { mpath = @(argv[i + 1]); for (int j = i; j + 2 < argc; j++) argv[j] = argv[j + 2]; argc -= 2; break; }
-        NSString *msl = [NSString stringWithContentsOfFile:mpath encoding:NSUTF8StringEncoding error:nil];
-        if (!msl) { fprintf(stderr, "stats: no MSL source at %s (the fragment's interpolants come from it): put the .metal beside the library or pass --msl <file>\n", mpath.UTF8String); return 1; }
-        NSError *e = nil;
-        id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
-        id<MTLFunction> F = [L newFunctionWithName:argc > 3 ? @(argv[3]) : @"main0" constantValues:fcv() error:nil];   // specialized with none set: a library with function constants (dm_border_off) refuses a plain function
-        NSDictionary *st = nil; pipeline(vertex_fn(msl, @{}), F, @[@(argc > 4 ? atoi(argv[4]) : MTLPixelFormatRG11B10Float)], &st);
-        printf("%s\t%s\n", argv[2], stat_line(st).UTF8String);
-        if (getenv("FSBENCH_REMARKS")) printf("%s\n", [st[@"Remarks"] UTF8String]);
-        return 0;
-    }
-    if (argc >= 3 && !strcmp(argv[1], "cstats")) {   // cstats <lib> [fn]: a compute kernel's statistics, its threadgroup memory and the threads Metal allows a threadgroup at that register use
-        NSError *e = nil; id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
-        NSString *fn = argc > 3 ? @(argv[3]) : @"main0";
-        id<MTLFunction> F = [L newFunctionWithName:fn constantValues:fcv() error:&e]; if (!F) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
-        // FSBENCH_MAXTG=<n> (T-337): tell Metal the kernel's real threadgroup size (NVN local x*y*z) through
-        // MTLComputePipelineDescriptor.maxTotalThreadsPerThreadgroup, so register planning sees it; unset: the plain function pipeline, as before
-        const char *mtg = getenv("FSBENCH_MAXTG"); unsigned long maxtg = mtg && *mtg ? strtoul(mtg, NULL, 10) : 0;
-        MTLComputePipelineDescriptor *cpd = [MTLComputePipelineDescriptor new]; cpd.computeFunction = F;
-        if (maxtg) cpd.maxTotalThreadsPerThreadgroup = maxtg;
-        archive_add(nil, cpd);
-        MTLAutoreleasedComputePipelineReflection refl = nil;
-        id<MTLComputePipelineState> p = maxtg ? [D newComputePipelineStateWithDescriptor:cpd options:OPT_STATS reflection:&refl error:&e]
-                                              : [D newComputePipelineStateWithFunction:F options:OPT_STATS reflection:&refl error:&e];
-        if (!p) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
-        NSDictionary *st = [(id)refl respondsToSelector:@selector(performanceStatistics)] ? find_stats(((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics)), 0) : nil;
-        printf("%s\t%sthreads=%lu width=%lu tgstatic=%lu", argv[2], stat_line(st).UTF8String, (unsigned long)p.maxTotalThreadsPerThreadgroup, (unsigned long)p.threadExecutionWidth, (unsigned long)p.staticThreadgroupMemoryLength);
-        if (maxtg) printf(" maxtg=%lu", maxtg);
-        printf("\n");
-        if (getenv("FSBENCH_REMARKS")) printf("%s\n", [st[@"Remarks"] description].UTF8String);
-        return 0;
-    }
-    if (argc >= 3 && !strcmp(argv[1], "vstats")) {   // vstats <lib> [fn]: a vertex function's statistics, beside a null fragment (every stage printed: the "Vertex Shader" row is the one)
-        // A render pipeline's performanceStatistics holds one dictionary per stage; stats reads only the fragment's. The vertex function's stage inputs get a vertex descriptor
-        // built from its own reflection (one buffer, 16 bytes an attribute), so a translated vertex shader that reads attributes still forms a pipeline.
-        NSError *e = nil; id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
-        id<MTLFunction> F = [L newFunctionWithName:argc > 3 ? @(argv[3]) : @"main0" constantValues:fcv() error:&e];
-        if (!F || F.functionType != MTLFunctionTypeVertex) { fprintf(stderr, "%s: not a vertex function (%s)\n", argv[2], e ? e.description.UTF8String : "wrong type"); return 1; }
-        id<MTLLibrary> FL = [D newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\nstruct o_t { float4 c [[color(0)]]; };\nfragment o_t fvnull() { return o_t{float4(0.25, 0.5, 0.75, 1)}; }\n" options:nil error:&e];
-        if (!FL) { fprintf(stderr, "null fragment: %s\n", e.description.UTF8String); return 1; }
-        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-        pd.vertexFunction = F; pd.fragmentFunction = [FL newFunctionWithName:@"fvnull"];
-        pd.colorAttachments[0].pixelFormat = MTLPixelFormatRG11B10Float; pd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-        MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor]; NSUInteger na = 0;
-        for (MTLVertexAttribute *a in F.vertexAttributes) {
-            if (!a.active) continue;
-            MTLVertexFormat f;
-            switch (a.attributeType) {
-                case MTLDataTypeFloat: f = MTLVertexFormatFloat; break;   case MTLDataTypeFloat2: f = MTLVertexFormatFloat2; break;
-                case MTLDataTypeFloat3: f = MTLVertexFormatFloat3; break; case MTLDataTypeFloat4: f = MTLVertexFormatFloat4; break;
-                case MTLDataTypeInt: f = MTLVertexFormatInt; break;       case MTLDataTypeInt2: f = MTLVertexFormatInt2; break;
-                case MTLDataTypeInt3: f = MTLVertexFormatInt3; break;     case MTLDataTypeInt4: f = MTLVertexFormatInt4; break;
-                case MTLDataTypeUInt: f = MTLVertexFormatUInt; break;     case MTLDataTypeUInt2: f = MTLVertexFormatUInt2; break;
-                case MTLDataTypeUInt3: f = MTLVertexFormatUInt3; break;   case MTLDataTypeUInt4: f = MTLVertexFormatUInt4; break;
-                case MTLDataTypeHalf: f = MTLVertexFormatHalf; break;     case MTLDataTypeHalf2: f = MTLVertexFormatHalf2; break;
-                case MTLDataTypeHalf3: f = MTLVertexFormatHalf3; break;   case MTLDataTypeHalf4: f = MTLVertexFormatHalf4; break;
-                default: f = MTLVertexFormatFloat4; break;
-            }
-            vd.attributes[a.attributeIndex].format = f; vd.attributes[a.attributeIndex].offset = 16 * na; vd.attributes[a.attributeIndex].bufferIndex = 30; na++;
+static int mode_stats(int argc, char **argv) { @autoreleasepool {   // stats <lib> [fn] [format] [--msl <file>]
+    // The generated vertex stage writes the fragment's interpolants, read from its source (struct main0_in): <lib>.metal beside the library, or --msl <file>. Without it the
+    // vertex stage would write none, and AGX refuses any fragment with user inputs ("Fragment input(s) user(locnN) ... not written by vertex shader")
+    NSString *mpath = [[@(argv[2]) stringByDeletingPathExtension] stringByAppendingPathExtension:@"metal"];
+    for (int i = 3; i + 1 < argc; i++) if (!strcmp(argv[i], "--msl")) { mpath = @(argv[i + 1]); for (int j = i; j + 2 < argc; j++) argv[j] = argv[j + 2]; argc -= 2; break; }
+    NSString *msl = [NSString stringWithContentsOfFile:mpath encoding:NSUTF8StringEncoding error:nil];
+    if (!msl) { fprintf(stderr, "stats: no MSL source at %s (the fragment's interpolants come from it): put the .metal beside the library or pass --msl <file>\n", mpath.UTF8String); return 1; }
+    NSError *e = nil;
+    double t_load = now_ms();
+    id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
+    double t_comp = now_ms();
+    id<MTLFunction> F = [L newFunctionWithName:argc > 3 ? @(argv[3]) : @"main0" constantValues:fcv() error:nil];   // specialized with none set: a library with function constants (dm_border_off) refuses a plain function
+    // T-340: a fragment that writes depth ([[depth(any|greater|less)]]) or stencil ([[stencil]]) needs a depth / stencil attachment, or AGX refuses the pipeline
+    // ("depthAttachmentPixelFormat is not valid and shader writes to depth": 126 OoT pixel shaders). The host's format is the bound target's (nvn_mtl.m: the pso key's
+    // dfmt / sfmt, per draw), which the shader alone does not name, so Depth32Float (Stencil8 for a stencil-only write, Depth32Float_Stencil8 for both); the stats line
+    // then carries depthfmt= / stencilfmt= (Metal pixel format numbers). A shader that writes neither keeps the pipeline and line it always had.
+    BOOL wd = [msl rangeOfString:@"[[depth("].location != NSNotFound, ws = [msl rangeOfString:@"[[stencil]]"].location != NSNotFound;
+    g_depthfmt = wd ? (ws ? MTLPixelFormatDepth32Float_Stencil8 : MTLPixelFormatDepth32Float) : MTLPixelFormatInvalid;
+    g_stencilfmt = ws ? (wd ? MTLPixelFormatDepth32Float_Stencil8 : MTLPixelFormatStencil8) : MTLPixelFormatInvalid;
+    NSDictionary *st = nil; id<MTLFunction> V = vertex_fn(msl, @{});
+    id p = V ? pipeline(V, F, @[@(argc > 4 ? atoi(argv[4]) : MTLPixelFormatRG11B10Float)], &st) : nil;
+    MTLPixelFormat dfmt = g_depthfmt, sfmt = g_stencilfmt; g_depthfmt = g_stencilfmt = MTLPixelFormatInvalid;
+    if (!p) return 1;   // only in a batch: pipeline() and vertex_fn() exit otherwise
+    double t_end = now_ms();
+    printf("%s\t%s", argv[2], stat_line(st).UTF8String);
+    if (dfmt) printf("depthfmt=%lu ", (unsigned long)dfmt);
+    if (sfmt) printf("stencilfmt=%lu ", (unsigned long)sfmt);
+    printf("\n");
+    if (getenv("FSBENCH_TIMING")) fprintf(stderr, "timing\tdevice_ms=%.2f main_to_load_ms=%.2f load_ms=%.2f compile_ms=%.2f\n", g_dev_ms, t_load - g_main_ms, t_comp - t_load, t_end - t_comp);
+    if (getenv("FSBENCH_REMARKS")) printf("%s\n", [st[@"Remarks"] UTF8String]);
+    return 0;
+}}
+
+static int mode_cstats(int argc, char **argv) { @autoreleasepool {   // cstats <lib> [fn]: a compute kernel's statistics, its threadgroup memory and the threads Metal allows a threadgroup at that register use
+    NSError *e = nil; id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
+    NSString *fn = argc > 3 ? @(argv[3]) : @"main0";
+    id<MTLFunction> F = [L newFunctionWithName:fn constantValues:fcv() error:&e]; if (!F) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
+    // FSBENCH_MAXTG=<n> (T-337): tell Metal the kernel's real threadgroup size (NVN local x*y*z) through
+    // MTLComputePipelineDescriptor.maxTotalThreadsPerThreadgroup, so register planning sees it; unset: the plain function pipeline, as before
+    const char *mtg = getenv("FSBENCH_MAXTG"); unsigned long maxtg = mtg && *mtg ? strtoul(mtg, NULL, 10) : 0;
+    MTLComputePipelineDescriptor *cpd = [MTLComputePipelineDescriptor new]; cpd.computeFunction = F;
+    if (maxtg) cpd.maxTotalThreadsPerThreadgroup = maxtg;
+    archive_add(nil, cpd);
+    MTLAutoreleasedComputePipelineReflection refl = nil;
+    id<MTLComputePipelineState> p = maxtg ? [D newComputePipelineStateWithDescriptor:cpd options:OPT_STATS reflection:&refl error:&e]
+                                          : [D newComputePipelineStateWithFunction:F options:OPT_STATS reflection:&refl error:&e];
+    if (!p) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
+    NSDictionary *st = [(id)refl respondsToSelector:@selector(performanceStatistics)] ? find_stats(((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics)), 0) : nil;
+    printf("%s\t%sthreads=%lu width=%lu tgstatic=%lu", argv[2], stat_line(st).UTF8String, (unsigned long)p.maxTotalThreadsPerThreadgroup, (unsigned long)p.threadExecutionWidth, (unsigned long)p.staticThreadgroupMemoryLength);
+    if (maxtg) printf(" maxtg=%lu", maxtg);
+    printf("\n");
+    if (getenv("FSBENCH_REMARKS")) printf("%s\n", [st[@"Remarks"] description].UTF8String);
+    return 0;
+}}
+
+static int mode_vstats(int argc, char **argv) { @autoreleasepool {   // vstats <lib> [fn]: a vertex function's statistics, beside a null fragment (every stage printed: the "Vertex Shader" row is the one)
+    // A render pipeline's performanceStatistics holds one dictionary per stage; stats reads only the fragment's. The vertex function's stage inputs get a vertex descriptor
+    // built from its own reflection (one buffer, 16 bytes an attribute), so a translated vertex shader that reads attributes still forms a pipeline.
+    NSError *e = nil; id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
+    id<MTLFunction> F = [L newFunctionWithName:argc > 3 ? @(argv[3]) : @"main0" constantValues:fcv() error:&e];
+    if (!F || F.functionType != MTLFunctionTypeVertex) { fprintf(stderr, "%s: not a vertex function (%s)\n", argv[2], e ? e.description.UTF8String : "wrong type"); return 1; }
+    id<MTLLibrary> FL = [D newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\nstruct o_t { float4 c [[color(0)]]; };\nfragment o_t fvnull() { return o_t{float4(0.25, 0.5, 0.75, 1)}; }\n" options:nil error:&e];
+    if (!FL) { fprintf(stderr, "null fragment: %s\n", e.description.UTF8String); return 1; }
+    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    pd.vertexFunction = F; pd.fragmentFunction = [FL newFunctionWithName:@"fvnull"];
+    pd.colorAttachments[0].pixelFormat = MTLPixelFormatRG11B10Float; pd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor]; NSUInteger na = 0;
+    for (MTLVertexAttribute *a in F.vertexAttributes) {
+        if (!a.active) continue;
+        MTLVertexFormat f;
+        switch (a.attributeType) {
+            case MTLDataTypeFloat: f = MTLVertexFormatFloat; break;   case MTLDataTypeFloat2: f = MTLVertexFormatFloat2; break;
+            case MTLDataTypeFloat3: f = MTLVertexFormatFloat3; break; case MTLDataTypeFloat4: f = MTLVertexFormatFloat4; break;
+            case MTLDataTypeInt: f = MTLVertexFormatInt; break;       case MTLDataTypeInt2: f = MTLVertexFormatInt2; break;
+            case MTLDataTypeInt3: f = MTLVertexFormatInt3; break;     case MTLDataTypeInt4: f = MTLVertexFormatInt4; break;
+            case MTLDataTypeUInt: f = MTLVertexFormatUInt; break;     case MTLDataTypeUInt2: f = MTLVertexFormatUInt2; break;
+            case MTLDataTypeUInt3: f = MTLVertexFormatUInt3; break;   case MTLDataTypeUInt4: f = MTLVertexFormatUInt4; break;
+            case MTLDataTypeHalf: f = MTLVertexFormatHalf; break;     case MTLDataTypeHalf2: f = MTLVertexFormatHalf2; break;
+            case MTLDataTypeHalf3: f = MTLVertexFormatHalf3; break;   case MTLDataTypeHalf4: f = MTLVertexFormatHalf4; break;
+            default: f = MTLVertexFormatFloat4; break;
         }
-        if (na) { vd.layouts[30].stride = 16 * na; pd.vertexDescriptor = vd; }
-        MTLAutoreleasedRenderPipelineReflection refl = nil;
-        id p = [D newRenderPipelineStateWithDescriptor:pd options:OPT_STATS reflection:&refl error:&e];
-        if (!p) { fprintf(stderr, "%s: pipeline: %s\n", argv[2], e.description.UTF8String); return 1; }
-        archive_add(pd, nil);
-        print_stages(argv[2], ((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics)), @"");
-        return 0;
+        vd.attributes[a.attributeIndex].format = f; vd.attributes[a.attributeIndex].offset = 16 * na; vd.attributes[a.attributeIndex].bufferIndex = 30; na++;
     }
+    if (na) { vd.layouts[30].stride = 16 * na; pd.vertexDescriptor = vd; }
+    MTLAutoreleasedRenderPipelineReflection refl = nil;
+    id p = [D newRenderPipelineStateWithDescriptor:pd options:OPT_STATS reflection:&refl error:&e];
+    if (!p) { fprintf(stderr, "%s: pipeline: %s\n", argv[2], e.description.UTF8String); return 1; }
+    archive_add(pd, nil);
+    print_stages(argv[2], ((id(*)(id, SEL))objc_msgSend)((id)refl, @selector(performanceStatistics)), @"");
+    return 0;
+}}
+
+// stats-batch <list> (T-340): many stats / cstats / vstats calls in one process, so process start, Metal's device and the compiler connection are paid once.
+// Each line of <list>: mode <TAB> lib [<TAB> fn|-] [<TAB> extra]...; an extra of the form NAME=value (FSBENCH_FC=..., FSBENCH_MAXTG=...) sets that variable for this
+// line only (the process's own value comes back after it), any other extra is one more argument (stats' format, --msl, file). Each line prints
+//   @@begin <TAB> i <TAB> lib, then exactly what the per-process mode prints (stdout and stderr, which the batch sends to stdout), then @@end <TAB> i <TAB> rc=<n> <TAB> ms=<t>
+// An error ends that line (rc 1), not the batch. A line still compiling after FSBENCH_ITEM_TIMEOUT seconds (default 120, the per-process timeout stats_chain.py used)
+// prints @@end i rc=124 timeout and ends the process (exit 124): Metal's compile cannot be cancelled, so the caller restarts the batch at the next line.
+#include <pthread.h>
+#include <stdatomic.h>
+static _Atomic double g_deadline; static _Atomic long g_item = -1;
+static void *watchdog(void *arg) {
+    for (;;) {
+        usleep(200000);
+        double d = atomic_load(&g_deadline);
+        if (d > 0 && now_ms() > d) {
+            char b[96]; int n = snprintf(b, sizeof b, "\n@@end\t%ld\trc=124\ttimeout\n", atomic_load(&g_item));
+            fflush(stdout); write(1, b, n); _exit(124);
+        }
+    }
+    return NULL;
+}
+static int mode_batch(const char *list) {
+    NSString *txt = [NSString stringWithContentsOfFile:@(list) encoding:NSUTF8StringEncoding error:nil];
+    if (!txt) { fprintf(stderr, "stats-batch: cannot read %s\n", list); return 2; }
+    g_batch = 1; setvbuf(stdout, NULL, _IOLBF, 0); fflush(stderr); dup2(1, 2);
+    const char *to = getenv("FSBENCH_ITEM_TIMEOUT"); double tmo = (to && *to ? atof(to) : 120) * 1000;
+    pthread_t th; pthread_create(&th, NULL, watchdog, NULL); pthread_detach(th);
+    long i = 0, bad = 0;
+    for (NSString *ln in [txt componentsSeparatedByString:@"\n"]) {
+        if (!ln.length || [ln hasPrefix:@"#"]) continue;
+        NSArray<NSString *> *f = [ln componentsSeparatedByString:@"\t"];
+        if (f.count < 2) { printf("@@begin\t%ld\t?\nstats-batch: bad line: %s\n@@end\t%ld\trc=2\tms=0\n", i, ln.UTF8String, i); i++; bad++; continue; }
+        NSMutableArray *args = [NSMutableArray arrayWithObjects:@"fsbench", f[0], f[1], nil];
+        NSMutableDictionary *saved = [NSMutableDictionary dictionary];
+        for (NSUInteger k = 2; k < f.count; k++) {
+            NSString *x = f[k]; NSRange eq = [x rangeOfString:@"="];
+            if (k == 2 && [x isEqualToString:@"-"]) continue;
+            if (eq.location != NSNotFound && eq.location > 0 && [[x substringToIndex:eq.location] rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"] invertedSet]].location == NSNotFound) {
+                NSString *nm = [x substringToIndex:eq.location]; const char *old = getenv(nm.UTF8String);
+                if (!saved[nm]) saved[nm] = old ? @(old) : [NSNull null];
+                setenv(nm.UTF8String, [x substringFromIndex:eq.location + 1].UTF8String, 1);
+            } else [args addObject:x];
+        }
+        // a stats line without an fn before its format / --msl: the per-process modes read argv[3] as the function, so keep "-" -> main0 explicit
+        if (f.count > 2 && [f[2] isEqualToString:@"-"] && args.count > 3) [args insertObject:@"main0" atIndex:3];
+        int ac = (int)args.count; char **av = calloc(ac + 1, sizeof(char *));
+        for (int k = 0; k < ac; k++) av[k] = strdup([args[k] UTF8String]);
+        char **keep = calloc(ac + 1, sizeof(char *)); memcpy(keep, av, ac * sizeof(char *));   // mode_stats shifts argv on --msl
+        printf("@@begin\t%ld\t%s\n", i, f[1].UTF8String);
+        double t0 = now_ms(); atomic_store(&g_item, i); atomic_store(&g_deadline, t0 + tmo);
+        int rc;
+        const char *m = av[1];
+        if (!strcmp(m, "stats")) rc = mode_stats(ac, av);
+        else if (!strcmp(m, "cstats")) rc = mode_cstats(ac, av);
+        else if (!strcmp(m, "vstats")) rc = mode_vstats(ac, av);
+        else { fprintf(stderr, "stats-batch: unknown mode %s (stats, cstats, vstats)\n", m); rc = 2; }
+        atomic_store(&g_deadline, 0);
+        fflush(stdout); fflush(stderr);
+        printf("@@end\t%ld\trc=%d\tms=%.1f\n", i, rc, now_ms() - t0);
+        for (NSString *nm in saved) { if (saved[nm] == [NSNull null]) unsetenv(nm.UTF8String); else setenv(nm.UTF8String, [saved[nm] UTF8String], 1); }
+        for (int k = 0; k < ac; k++) free(keep[k]);
+        free(keep); free(av);
+        bad += rc != 0; i++;
+    }
+    printf("@@done\t%ld\tbad=%ld\n", i, bad);
+    return 0;
+}
+
+int main(int argc, char **argv) { @autoreleasepool {
+    g_main_ms = now_ms(); D = MTLCreateSystemDefaultDevice(); g_res = [NSMutableArray array]; g_dev_ms = now_ms() - g_main_ms;
+    if (argc >= 3 && !strcmp(argv[1], "stats-batch")) return mode_batch(argv[2]);
+    if (argc >= 3 && !strcmp(argv[1], "stats")) return mode_stats(argc, argv);
+    if (argc >= 3 && !strcmp(argv[1], "cstats")) return mode_cstats(argc, argv);
+    if (argc >= 3 && !strcmp(argv[1], "vstats")) return mode_vstats(argc, argv);
     if (argc >= 4 && !strcmp(argv[1], "mstats")) {   // mstats <mesh lib> <fragment lib> [object lib]: the mesh pipeline's statistics, each stage (entry main0 in each)
         NSError *e = nil; id<MTLFunction> f[3] = {nil, nil, nil};
         for (int i = 0; i < 3 && 2 + i < argc; i++) {
@@ -510,7 +608,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         printf("setup\tgroups %lux%lux%lu of %lux%lux%lu, %d dispatches a command buffer, %d rounds, %s\n", (unsigned long)grid.width, (unsigned long)grid.height, (unsigned long)grid.depth, (unsigned long)tgs.width, (unsigned long)tgs.height, (unsigned long)tgs.depth, P, R, D.name.UTF8String);
         return 0;
     }
-    if (argc < 5 || strcmp(argv[1], "run")) { fprintf(stderr, "usage: fsbench stats <lib> [fn] [format] [--msl <file>] | run <scene.json> <out dir> <lib>... | cstats <lib> [fn] | crun <scene.json> <out dir> <lib>... | mstats <mesh lib> <fragment lib> [object lib] | vstats <lib> [fn]\n"); return 2; }
+    if (argc < 5 || strcmp(argv[1], "run")) { fprintf(stderr, "usage: fsbench stats <lib> [fn] [format] [--msl <file>] | stats-batch <list> | run <scene.json> <out dir> <lib>... | cstats <lib> [fn] | crun <scene.json> <out dir> <lib>... | mstats <mesh lib> <fragment lib> [object lib] | vstats <lib> [fn]\n"); return 2; }
     NSDictionary *sc = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:@(argv[2])] options:0 error:nil];
     NSString *out = @(argv[3]); [[NSFileManager defaultManager] createDirectoryAtPath:out withIntermediateDirectories:YES attributes:nil error:nil];
     NSUInteger W = [sc[@"w"] unsignedIntegerValue], H = [sc[@"h"] unsignedIntegerValue];
