@@ -186,7 +186,8 @@ def programs(run, cnt, off, tl, t0s, acc, grp, bw_names):
         for r in rows(spi):
             if not r.get('process', '').startswith('dmhost'): continue
             m = re.search(r'\((\d+)\)', r.get('name', ''))
-            if m: smp.append((int(num(r['start'])) + off, int(num(r['duration'])), m.group(1), r.get('shader-type', '-'), r.get('pso-label', ''))); src = 'metal-shader-profiler-intervals'
+            # T-333: the host's pipeline label may land in 'label' or 'pso-label'; both carry it to the resolver (t333-ct 12-09: both are '<function> (<id>)' or empty)
+            if m: smp.append((int(num(r['start'])) + off, int(num(r['duration'])), m.group(1), r.get('shader-type', '-'), (r.get('label', '') + ' ' + r.get('pso-label', '')).strip())); src = 'metal-shader-profiler-intervals'
     nsl = 0
     if not smp:   # Phase 4.2: the shader list is a snapshot ~1 s into a recording and can be empty; capture_e SHADER_PROF=1 takes a second one (cnt/sl/)
         for d_ in (cnt, os.path.join(cnt, 'sl')):
@@ -209,7 +210,8 @@ def programs(run, cnt, off, tl, t0s, acc, grp, bw_names):
         for part in r['program'].split('/'): progs[(r['frame'], r['eid'])][part] += int(r['count'] or 1)
     vote = C.defaultdict(C.Counter); sid_w = C.Counter(); sid_t = {}; sid_eids = C.defaultdict(set); unj = 0
     pre = {'Vertex': 'v', 'Fragment': 'f', 'Compute': 'c', 'Mesh': 'm', 'Object': 'o'}
-    labw = 0.0
+    labw = 0.0; nlab = sum(1 for x in smp if re.search(r'(?:^|\s)[vfcmo]:[0-9a-f]{8}', x[4] or '')); fn_form = sum(1 for x in smp if re.fullmatch(r'\S+ \(\d+\)', x[4] or ''))
+    sid_fr = C.defaultdict(set); frs = set()
     for t, w, sid, typ, lab in smp:
         i = bisect.bisect_right(t0s, t) - 1
         if i < 0 or t >= tl[i][1] or tl[i][4] not in 'abcf': unj += w; continue
@@ -218,7 +220,7 @@ def programs(run, cnt, off, tl, t0s, acc, grp, bw_names):
         # (progs.tsv's form, the key's first 8 hex), with no vote; an unlabelled pipeline (an older host, a host-internal one) goes to the eid vote as before
         lm = re.search(r'(?:^|\s)' + pre.get(typ, '?') + r':([0-9a-f]{8})', lab or '')
         if lm: sid = f"L{pre[typ]}{lm.group(1)}"; vote[sid][pre[typ] + lm.group(1)] += w; labw += w
-        sid_w[sid] += w; sid_t[sid] = typ; sid_eids[sid].add((fr, eid))
+        sid_w[sid] += w; sid_t[sid] = typ; sid_eids[sid].add((fr, eid)); frs.add(fr)
         if lm: continue
         cands = [p for p in progs.get((fr, eid), {}) if p[:1] == pre.get(typ, '?')]
         for p in cands: vote[sid][p] += w / len(cands)
@@ -251,10 +253,36 @@ def programs(run, cnt, off, tl, t0s, acc, grp, bw_names):
     lowc = sum(1 for d in P.values() if min(d['conf']) < 0.5)
     resw = 100 * sum(d['w'] for p, d in P.items() if not p.startswith('?')) / totw   # Phase 4.2: weight on a named v/f/c program key
     resc = 100 * sum(d['w'] for p, d in P.items() if not p.startswith('?') and min(d['conf']) >= 0.5) / totw
-    ln = f"RESOLVED_WEIGHT_PCT {resw:.1f} % of dmhost shader-profiler weight in busy slices on a named v/f/c key ({resc:.1f} % with id_conf >= 0.5; gate >= 80 %)"
-    if os.environ.get('SHADER_PROF_REQ', '0') == '1' and resw < 80: print('[RED] ' + ln); sys.exit(5)
-    ln += f"; by pipeline label {100 * labw / totw:.1f} %"
-    return [ln, f"PROGRAMS from {src}: {len(sid_w)} shader ids -> {len(P)} programs; samples outside busy slices {unj}; ids resolved with vote share < 0.5: {lowc}"]
+    # T-333: both paths' shares in one line, printed before the gate; LABELS says what the profiler's label columns hold (a key, or Instruments' '<function> (<id>)')
+    pipeline_ms(run, P, progs, frs, src)
+    labp = 100 * labw / totw; votp = resw - labp
+    ln = (f"RESOLVED_WEIGHT_PCT {resw:.1f} % of dmhost shader-profiler weight in busy slices on a named v/f/c key ({resc:.1f} % with id_conf >= 0.5; gate >= 80 %)"
+          f"; by pipeline label {labp:.1f} %; by eid vote {votp:.1f} %")
+    lab_ln = f"LABELS: {nlab} of {len(smp)} profiler rows carry a v:/f:/c:/m:/o: key; {fn_form} are Instruments' '<function> (<id>)' form (no pipeline label exported)"
+    if os.environ.get('SHADER_PROF_REQ', '0') == '1' and resw < 80: print(lab_ln); print('[RED] ' + ln); sys.exit(5)
+    if nlab == 0 and fn_form: ln += ' [labels absent: ' + lab_ln[8:] + ']'
+    return [ln, lab_ln, f"PROGRAMS from {src}: {len(sid_w)} shader ids -> {len(P)} programs; samples outside busy slices {unj}; ids resolved with vote share < 0.5: {lowc}"]
+
+def pipeline_ms(run, P, progs, frs, src):   # T-333: per-pipeline shader ms a frame keyed by its FS / CS key with the VS keys beside it (T-323's input), and the real VS-FS pairs
+    nf = max(len(frs), 1); ms = src.startswith('metal')
+    pair = C.Counter()   # (v, f) -> draws, from progs.tsv's 'v<key>/f<key>' programs
+    for r in rows(os.path.join(run, 'progs.tsv')):   # each row's program is one real pipeline; an eid's programs are not crossed
+        pp = r['program'].split('/'); v = [x for x in pp if x[:1] == 'v']; f = [x for x in pp if x[:1] == 'f']
+        if v and f: pair[(v[0], f[0])] += int(r['count'] or 1)
+    with open(os.path.join(run, 'vs_fs_pairs.tsv'), 'w') as o:
+        o.write('vs\tfs\tdraws\n')
+        for (v, f), n in pair.most_common(): o.write(f"{v}\t{f}\t{n}\n")
+    vby = C.defaultdict(C.Counter)
+    for (v, f), n in pair.items(): vby[f][v] += n
+    with open(os.path.join(run, 'pipeline_ms.tsv'), 'w') as o:
+        o.write('key\tstage\tms_per_frame\tshare_pct\tid_conf\tvs_keys\tvs_ms_per_frame\tpasses\tframes\n')
+        tot = sum(d['w'] for d in P.values()) or 1
+        for p, d in sorted(P.items(), key=lambda x: -x[1]['w']):
+            if p[:1] not in 'fcm': continue
+            vk = [v for v, _ in vby.get(p, C.Counter()).most_common(4)]
+            vms = sum(P[v]['w'] for v in vk if v in P)
+            sc = (lambda w: w / 1e6 / nf) if ms else (lambda w: w / nf)
+            o.write(f"{p}\t{d['type']}\t{sc(d['w']):.4f}\t{100*d['w']/tot:.2f}\t{min(d['conf']):.2f}\t{','.join(vk) or '-'}\t{sc(vms):.4f}\t{len(d['eids'])}\t{nf}\n")
 
 def per_rkey(run, progs=None):   # ckey|stage|class -> mean per frame of each counters_pass column (rkey on files from before Phase 4.1)
     agg = C.defaultdict(lambda: C.defaultdict(list)); frames = set(); pg = C.defaultdict(C.Counter)
