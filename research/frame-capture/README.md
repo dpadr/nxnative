@@ -25,7 +25,12 @@ Status: research tooling. The host side (`DM_NVN_CMDLOG`) is not on upstream `ma
 | `counters_join.py aa <runA> <runB> [out]`, `ratio <cnt run> <plain run>` | Counter A/A spread on the top passes; perturbation of a counter run vs an uninstrumented capture. |
 | `join_counters.sh <runA> <runB> [run ...]` | Joins several counter runs, A/A of the first two, overlap / coverage gate. |
 | `p43/` | Phase 4.3 analyses of the `gpu_pre` stamp: `split.py` (pre vs prior end vs after-vertex, by class), `item3_where.py`, `item3_count.py` (late stamps); results in `p43/README.md` and `notes/`. |
+| `pass_census.py <run> [sum \| tiny [limit_us] [top]]` | Render-pass census of a `frame_capture.py` run (T-330): reads `passes.tsv`, `edges.tsv`, `reads.tsv`. `sum` (default) prints encoders a frame, render passes by whole-time bucket (<20, 20-50, 50-200, >200 us) with stage-A and whole ms a frame, and the `split` / `same_att` / `idle_class` / `role` / `kind` / `alias` shares; `tiny` groups passes under `limit_us` (20) by label / loadstore / split / same_att with their neighbours, hazards and reads. Writes nothing. |
+| `framegraph.py <game.log> <frame> [--raw KEYS\|@FILE] [--sites FILE] [--list] [--trans] [--optimistic]` | Encoder-boundary audit and frame-graph bound from one `DM_NVN_PASSDUMP(_ALL)` frame with `DM_NVN_GPUPROF` on it (no CMDLOG patches needed): the host's encoder sequence and why each boundary is there, the dependency graph's critical path vs the summed node time, and a greedy schedule's encoder count; `--list` names each host-split pass, `--trans` the compute <-> render transitions without a dependency. `--raw` (env `FRAMEGRAPH_RAW`): compute key prefixes whose dispatches do raw memory stores (they read / write every buffer); default none. `--sites`: TSV `<end site>\t<reason>` for `E ... pass ends in <site>` lines, replacing the built-in table (source line numbers of the host it was written on: refresh it for another host). Depth passes with no level / slice never merge unless `--optimistic`. Writes nothing. |
+| `rank.py <game.log> --key-frame F [--frames F1-F2] [--top N] [--keys-out FILE] [--tsv FILE] [--exp FILE] [--passes LO-HI]` | Ranked per-encoder GPU table (median over frames, matched by frame-local index, kind and size) and per-shader-key attributed ms, as markdown, from `DM_NVN_GPUPROF=<f1>-<f2>` and `DM_NVN_PASSDUMP=<key frame>` (+ `_ALL=1`). `--keys-out` writes `key\tus`; `--tsv` every key-frame encoder with its keys; `--exp` adds an expansion table's columns. |
+| `replayprof.py <time-profile.xml> [top]` | CPU samples of the `NVN queue replay` thread from a Time Profiler export (`xctrace export` of the `time-profile` table): innermost dmhost function (and the system library under it), inclusive dmhost functions, and the "option (a)" split (binding resolution / Metal encoding / commit / planning / parse). Writes nothing. |
 | `tests/test_frame_capture.py` | Cheap checks: compile, shell parse, CLI usage, `capture_e.sh` path guards, no local paths. |
+| `tests/test_merged_tools.py` | `framegraph.py`, `rank.py`, `replayprof.py`, `pass_census.py` on tiny synthetic logs / tables. |
 
 ## Host patches
 
@@ -150,8 +155,22 @@ Counter-run frame times are never a verdict: Instruments' counter profiler halve
   yet. Without it the `LABELS` line reports the `<function> (<id>)` form and the share falls back to the eid vote.
 - Not covered: the second NVN queue, guest CPU vs host translation time, more scenes, an Xcode GPU frame capture cross-check.
 
+## Log tools without the capture patches
+
+`framegraph.py`, `rank.py` and `replayprof.py` read a plain host's log or a Time Profiler export. Examples:
+
+```sh
+# OoT example: a run with DM_NVN_GPUPROF=2400-2459 DM_NVN_PASSDUMP=2400 DM_NVN_PASSDUMP_ALL=1
+python3 rank.py <run>/game.log --key-frame 2400 --frames 2400-2459 --top 40 --keys-out <run>/keys.tsv
+# OoT example of --raw: the compute shaders with direct raw stores (#1833) on its 11-09 chain
+python3 framegraph.py <run>/game.log 2400 --raw 58f47abf,e855420a,cee08c63,510c344f,92247831,5a2e3705,83df46a0 --trans
+python3 replayprof.py <tp.xml> 40
+python3 pass_census.py <capture run> tiny 20 18
+```
+
 ## Tests
 
 ```sh
 python3 research/frame-capture/tests/test_frame_capture.py
+python3 research/frame-capture/tests/test_merged_tools.py
 ```
