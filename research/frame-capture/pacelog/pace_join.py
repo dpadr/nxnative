@@ -20,6 +20,10 @@ Gate: 1 P-P vs @frame_ms, sum W..w (all threads) vs @sync_ms, sum S..E (all thre
 """
 import struct, sys, os, csv, re, bisect, statistics as S, collections as C
 R = sys.argv[1]; AB = int(os.environ.get('AB', '900')); EDGE = 10; PREKEY = '00ce4088'
+# Window selection (T-326 barrier A/B, 12-13): PHASES=odd (default: the pacelog-on phases of DM_NVN_PACELOG_AB=ab) | even | all; SKIP=<frames> dropped at each phase
+# start (default EDGE; an in-run A/B uses its settle quarter); FROM=<frame>: no window before it. Pacelog must be on in the phases read.
+PHASES = os.environ.get('PHASES', 'odd'); SKIP = int(os.environ.get('SKIP', str(EDGE))); FROM = int(os.environ.get('FROM', '0'))
+def phase_ok(f): return f >= FROM and (PHASES == 'all' or (f // AB) % 2 == (1 if PHASES == 'odd' else 0)) and SKIP <= f % AB <= AB - EDGE
 def pct(v, q):
     v = sorted(v); return v[min(len(v) - 1, max(0, int(round(q * (len(v) - 1)))))] if v else float('nan')
 def ms(x): return x / 1e6
@@ -183,7 +187,7 @@ def cause_pieces(a, b_, tc, running):
     return out
 rows = []
 for (t0, f0), (t1, f1) in zip(P, P[1:]):
-    if f1 != f0 + 1 or (f1 // AB) % 2 == 0 or not (EDGE <= f1 % AB <= AB - EDGE): continue
+    if f1 != f0 + 1 or not phase_ok(f1): continue
     w = {'f': f1, 't0': t0, 't1': t1, 'frame': ms(t1 - t0)}
     w['sub'] = ms(sum(min(t1, e) - max(t0, s) for s, e, _ in subs if e > t0 and s < t1))
     w['sync'] = ms(sum(min(t1, e) - max(t0, s) for s, e, _ in syncs if e > t0 and s < t1))
@@ -220,7 +224,7 @@ for (t0, f0), (t1, f1) in zip(P, P[1:]):
     for kk in ('@frame_ms', '@sync_ms', '@sub_wall_ms', '@sub_cpu_ms'): w[kk] = h.get(kk)
     rows.append(w)
 TR = [w for w in rows if w['trace']]
-print('frames: %d on-phase windows, %d inside the MST trace (%.2f s); main key %s (render size %s)' % (len(rows), len(TR), (tr_hi - tr_lo) / 1e9, mk, size))
+print('windows: PHASES=%s SKIP=%d FROM=%d AB=%d' % (PHASES, SKIP, FROM, AB)); print('frames: %d on-phase windows, %d inside the MST trace (%.2f s); main key %s (render size %s)' % (len(rows), len(TR), (tr_hi - tr_lo) / 1e9, mk, size))
 
 # ---------------- gate
 ok = True
