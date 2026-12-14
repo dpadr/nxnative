@@ -16,6 +16,7 @@ a = sys.argv[1:]
 def opt(n, d):
     return type(d)(a[a.index(n) + 1]) if n in a else d
 ROOT, OUT = a[0], a[1]; FB = opt('--fsbench', W + '/toolkit-bin/fsbench-' + open(W + '/toolkit/PIN').read().strip()[:9]); N = opt('--sample', 150); SEED = opt('--seed', 'T350')
+ARMS = opt('--arms', 'main,b3').split(','); PART = opt('--part', 'all'); SH = tuple(map(int, opt('--shard', '0/1').split('/'))); TAG = '' if SH == (0, 1) else f'-s{SH[0]}of{SH[1]}'   # quick jobs (300 s cap): --part stats --arms main | b3, --part exact; then --part summary
 ONLY = set(open(opt('--only-keys', '')).read().split()) if '--only-keys' in a else None
 os.makedirs(OUT, exist_ok=True); FORCE = set(open(ROOT + '/force.txt').read().split()) if os.path.exists(ROOT + '/force.txt') else set()
 rows = [l.rstrip('\n').split('\t') for l in open(ROOT + '/manifest.tsv') if l.strip()]
@@ -23,8 +24,9 @@ if ONLY is not None: rows = [r for r in rows if r[1] in ONLY]
 oot_diff = sorted(r[1] for r in rows if r[0] == 'oot' and r[5] == 'diff' and r[1] not in FORCE)
 pick = set(random.Random(SEED).sample(oot_diff, min(N, len(oot_diff))))
 sel = [r for r in rows if r[0] != 'oot' or r[1] in FORCE or r[1] in pick]
+sel = [r for n, r in enumerate(sel) if n % SH[1] == SH[0]]   # --shard i/n: every n-th row from i (stats and pixel keys)
 MODE = {'ps': 'stats', 'fs': 'stats', 'vs': 'vstats', 'cs': 'cstats', 'ms': 'mstats'}   # ts (task/object) rows: no stats mode, skipped and counted
-print(f'FSBENCH_FC={IN_GAME_FC} fsbench={FB} rows {len(rows)} selected {len(sel)} (oot diff {len(oot_diff)}, sampled {len(pick)}, seed {SEED}; no stats mode, skipped: {sum(1 for r in sel if r[2] not in MODE)})', flush=True)
+print(f'FSBENCH_FC={IN_GAME_FC} fsbench={FB} rows {len(rows)} selected {len(sel)} part {PART} arms {ARMS} shard {SH} (oot diff {len(oot_diff)}, sampled {len(pick)}, seed {SEED}; no stats mode, skipped: {sum(1 for r in sel if r[2] not in MODE)})', flush=True)
 def lib(r, arm): return f'{ROOT}/{r[0]}/{arm}/{r[1]}_b.metallib'
 def parse(txt, mode):   # the AGX stage row: the fragment line for stats/cstats, the "Vertex"/"Mesh" row for vstats/mstats
     ls = [l for l in txt.splitlines() if 'regs=' in l]
@@ -43,38 +45,41 @@ if '--dry' in a:   # smoke at the desk (no Metal compile): libraries present, th
         for r in rows:
             if r[0] == 'oot' and r[2] in ('ps', 'fs') and r[1] in FORCE and r[1] in ks and r[1] not in sc: sc[r[1]] = s
     print('pixel keys with a scene', len(sc), 'of', sum(1 for r in rows if r[0] == 'oot' and r[2] in ('ps', 'fs') and r[1] in FORCE)); sys.exit(0)
-S = open(OUT + '/stats.tsv', 'w'); S.write('game\tkey\tstage\tarm\tregs\tspill\tinstr\n'); RAW = open(OUT + '/stats-raw.txt', 'w')
-for arm in ('main', 'b3'):
-    batch = [r for r in sel if MODE.get(r[2]) in ('stats', 'vstats', 'cstats')]
-    i = 0
-    while i < len(batch):
-        L = OUT + f'/batch-{arm}.txt'
-        with open(L, 'w') as f:
-            for r in batch[i:]:
-                ex = [f'FSBENCH_FC={IN_GAME_FC}']
-                if MODE[r[2]] == 'cstats' and r[4]:
-                    n = 1
-                    for x in re.split(r'[x, ]+', r[4]):
-                        n *= int(x) if x.isdigit() else 1
-                    ex.append(f'FSBENCH_MAXTG={n}')
-                f.write('\t'.join([MODE[r[2]], lib(r, arm), r[3] or '-'] + ex) + '\n')
-        q = subprocess.run([FB, 'stats-batch', L], capture_output=True, text=True, timeout=7200)
-        RAW.write(q.stdout + q.stderr); done = -1
-        for m in re.finditer(r'@@begin\t(\d+)\t[^\n]*\n(.*?)@@end\t\d+\trc=(\d+)', q.stdout, re.S):
-            j = int(m[1]); r = batch[i + j]; done = j; v = parse(m[2], MODE[r[2]])
-            S.write('\t'.join([r[0], r[1], r[2], arm] + ([str(x) for x in v] if v and m[3] == '0' else ['ERR rc=' + m[3], '', ''])) + '\n')
-        if i + done + 1 < len(batch):   # the process ended at line done+1 (a timeout or a crash): record it, restart after it
-            r = batch[i + done + 1]; S.write('\t'.join([r[0], r[1], r[2], arm, 'ERR batch end', '', '']) + '\n')
-        S.flush(); i += done + 2
-    for r in [r for r in sel if r[2] == 'ms']:
-        q = subprocess.run([FB, 'mstats', lib(r, arm), '-'], capture_output=True, text=True, timeout=1200, env=dict(os.environ, FSBENCH_FC=IN_GAME_FC))
-        RAW.write(f'@@mstats {r[1]} {arm}\n' + q.stdout + q.stderr); v = parse(q.stdout, 'mstats')
-        S.write('\t'.join([r[0], r[1], r[2], arm] + ([str(x) for x in v] if v and q.returncode == 0 else [f'ERR rc={q.returncode}', '', ''])) + '\n')
-S.close()
+SF = OUT + '/stats.tsv' if PART == 'all' else OUT + '/stats-' + '-'.join(ARMS) + TAG + '.tsv'
+if PART in ('all', 'stats'):
+  S = open(SF, 'w'); S.write('game\tkey\tstage\tarm\tregs\tspill\tinstr\n'); RAW = open(SF[:-4] + '-raw.txt', 'w')
+  for arm in ARMS:
+      batch = [r for r in sel if MODE.get(r[2]) in ('stats', 'vstats', 'cstats')]
+      i = 0
+      while i < len(batch):
+          L = OUT + f'/batch-{arm}{TAG}.txt'
+          with open(L, 'w') as f:
+              for r in batch[i:]:
+                  ex = [f'FSBENCH_FC={IN_GAME_FC}']
+                  if MODE[r[2]] == 'cstats' and r[4]:
+                      n = 1
+                      for x in re.split(r'[x, ]+', r[4]):
+                          n *= int(x) if x.isdigit() else 1
+                      ex.append(f'FSBENCH_MAXTG={n}')
+                  f.write('\t'.join([MODE[r[2]], lib(r, arm), r[3] or '-'] + ex) + '\n')
+          q = subprocess.run([FB, 'stats-batch', L], capture_output=True, text=True, timeout=7200)
+          RAW.write(q.stdout + q.stderr); done = -1
+          for m in re.finditer(r'@@begin\t(\d+)\t[^\n]*\n(.*?)@@end\t\d+\trc=(\d+)', q.stdout, re.S):
+              j = int(m[1]); r = batch[i + j]; done = j; v = parse(m[2], MODE[r[2]])
+              S.write('\t'.join([r[0], r[1], r[2], arm] + ([str(x) for x in v] if v and m[3] == '0' else ['ERR rc=' + m[3], '', ''])) + '\n')
+          if i + done + 1 < len(batch):   # the process ended at line done+1 (a timeout or a crash): record it, restart after it
+              r = batch[i + done + 1]; S.write('\t'.join([r[0], r[1], r[2], arm, 'ERR batch end', '', '']) + '\n')
+          S.flush(); i += done + 2
+      for r in [r for r in sel if r[2] == 'ms']:
+          q = subprocess.run([FB, 'mstats', lib(r, arm), '-'], capture_output=True, text=True, timeout=1200, env=dict(os.environ, FSBENCH_FC=IN_GAME_FC))
+          RAW.write(f'@@mstats {r[1]} {arm}\n' + q.stdout + q.stderr); v = parse(q.stdout, 'mstats')
+          S.write('\t'.join([r[0], r[1], r[2], arm] + ([str(x) for x in v] if v and q.returncode == 0 else [f'ERR rc={q.returncode}', '', ''])) + '\n')
+  S.close()
 # 2. bit-exactness
-E = open(OUT + '/exact.tsv', 'w'); E.write('key\tscene\tdiff_b3\tdiff_aa\tnote\n')
+E = open(OUT + f'/exact{TAG}.tsv', 'w') if PART in ('all', 'exact') else open(os.devnull, 'w'); E.write('key\tscene\tdiff_b3\tdiff_aa\tnote\n')
 pix = [r for r in rows if r[0] == 'oot' and r[2] in ('ps', 'fs') and r[1] in FORCE]
-if '--no-run' in a: pix = []
+pix = [r for n, r in enumerate(pix) if n % SH[1] == SH[0]]
+if '--no-run' in a or PART not in ('all', 'exact'): pix = []
 where = {}
 for sc in ('kokiri', 'zora', 'town', 'dodongo', 'house'):
     lg = f'{W}/runs/t191sc2-{sc}/game.log'
@@ -107,7 +112,8 @@ for r in pix:
 E.close()
 # summary
 st = collections.defaultdict(dict)
-for l in list(open(OUT + '/stats.tsv'))[1:]:
+import glob as _g
+for l in [l for f in sorted(_g.glob(OUT + '/stats*.tsv')) for l in list(open(f))[1:]]:
     f = l.rstrip('\n').split('\t'); st[(f[0], f[1], f[2])][f[3]] = f[4:]
 out = []
 for g in ('oot', 'prag', 'dk', 'sr', 'orb'):
@@ -119,7 +125,7 @@ for g in ('oot', 'prag', 'dk', 'sr', 'orb'):
     out.append(f'{g}: n {len(ks)} err {err} | instr {tm[2]} {sum(x[2] for x in d):+d} ({sum(x[2] for x in d) / max(tm[2], 1) * 100:+.1f} %) '
                f'| regs sum {tm[0]} {sum(x[0] for x in d):+d}, up {sum(x[0] > 0 for x in d)} down {sum(x[0] < 0 for x in d)} '
                f'| spill B {tm[1]} {sum(x[1] for x in d):+d}, up {sum(x[1] > 0 for x in d)} down {sum(x[1] < 0 for x in d)}')
-ex = [l.rstrip('\n').split('\t') for l in list(open(OUT + '/exact.tsv'))[1:]]
+ex = [l.rstrip('\n').split('\t') for f in sorted(_g.glob(OUT + '/exact*.tsv')) for l in list(open(f))[1:]]
 out.append(f'pixel bit-exact: {sum(1 for e in ex if e[2].startswith("bit-exact"))} of {len(ex)} b3 vs main; A/A bit-exact {sum(1 for e in ex if e[3].startswith("bit-exact"))}; '
            f'not run {sum(1 for e in ex if not e[2])}')
 open(OUT + '/summary.txt', 'w').write('\n'.join(out) + '\n'); print('\n'.join(out))
