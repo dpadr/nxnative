@@ -10,12 +10,14 @@ the call runs as usual, then for each job in the batch:
   - the research translator (LEDGER_IRXLATE, dmsh_xlate.dll built from the same source plus ryujinx/0001-ir-ledger-dump*.patch,
     run with `dotnet`) translates the job alone with DMSH_IRDUMP=LEDGER_DIR/cap/<key>.ir.jsonl, and
     LEDGER_DIR/cap/<key>.spvmatch records whether its SPIR-V is byte-identical to the stock one ('same' / 'differs' / 'missing').
-Nothing the research translator writes reaches dmsh_build. Env: LEDGER_DIR, LEDGER_IRXLATE, LEDGER_DOTNET (default dotnet).
+Nothing the research translator writes reaches dmsh_build. Env: LEDGER_DIR, LEDGER_IRXLATE, LEDGER_DOTNET (default dotnet), LEDGER_KEYS (keys file: IR only for those).
 """
 import json, os, runpy, shutil, subprocess, sys, tempfile
 
 cap = os.path.join(os.environ['LEDGER_DIR'], 'cap'); os.makedirs(cap, exist_ok=True)
 irx, dotnet = os.environ.get('LEDGER_IRXLATE'), os.environ.get('LEDGER_DOTNET', 'dotnet')
+# LEDGER_KEYS=<keys file>: only these keys get the IR re-translation (pair dependencies of a key are built too, and a dotnet start each is slow)
+only = {l.split()[0][:16] for l in open(os.environ['LEDGER_KEYS']) if l.strip() and not l.startswith('#')} if os.environ.get('LEDGER_KEYS') else None
 _run = subprocess.run
 
 
@@ -28,7 +30,7 @@ def capture(jobs_path, outdir):
         for ext in ('.spv', '.res.json'):
             p = os.path.join(outdir, key + ext)
             if os.path.exists(p): shutil.copyfile(p, os.path.join(cap, key + ext))
-        if not irx: continue
+        if not irx or (only is not None and key not in only): continue
         with tempfile.TemporaryDirectory() as td:
             one = os.path.join(td, 'job.json'); json.dump([job], open(one, 'w'))
             ir = os.path.join(cap, key + '.ir.jsonl')
