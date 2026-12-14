@@ -23,8 +23,8 @@ if ONLY is not None: rows = [r for r in rows if r[1] in ONLY]
 oot_diff = sorted(r[1] for r in rows if r[0] == 'oot' and r[5] == 'diff' and r[1] not in FORCE)
 pick = set(random.Random(SEED).sample(oot_diff, min(N, len(oot_diff))))
 sel = [r for r in rows if r[0] != 'oot' or r[1] in FORCE or r[1] in pick]
-print(f'FSBENCH_FC={IN_GAME_FC} fsbench={FB} rows {len(rows)} selected {len(sel)} (oot diff {len(oot_diff)}, sampled {len(pick)}, seed {SEED})', flush=True)
-MODE = {'ps': 'stats', 'fs': 'stats', 'vs': 'vstats', 'cs': 'cstats', 'ms': 'mstats'}
+MODE = {'ps': 'stats', 'fs': 'stats', 'vs': 'vstats', 'cs': 'cstats', 'ms': 'mstats'}   # ts (task/object) rows: no stats mode, skipped and counted
+print(f'FSBENCH_FC={IN_GAME_FC} fsbench={FB} rows {len(rows)} selected {len(sel)} (oot diff {len(oot_diff)}, sampled {len(pick)}, seed {SEED}; no stats mode, skipped: {sum(1 for r in sel if r[2] not in MODE)})', flush=True)
 def lib(r, arm): return f'{ROOT}/{r[0]}/{arm}/{r[1]}_b.metallib'
 def parse(txt, mode):   # the AGX stage row: the fragment line for stats/cstats, the "Vertex"/"Mesh" row for vstats/mstats
     ls = [l for l in txt.splitlines() if 'regs=' in l]
@@ -97,9 +97,13 @@ for r in pix:
     env = dict(os.environ, FSBENCH_FC=IN_GAME_FC, FSBENCH_R='1', MTL_DEBUG_LAYER='1', MTL_SHADER_VALIDATION='1', MTL_SHADER_VALIDATION_REPORT_TO_STDERR='1')
     try: q = subprocess.run([FB, 'run', D + '/scene.json', D + '/t', *libs], capture_output=True, text=True, env=env, timeout=600)
     except subprocess.TimeoutExpired: E.write(f'{k}\t{sc}\t\t\ttimeout\n'); E.flush(); continue
-    diff = {m[1]: m[2] for m in re.finditer(r'^diff\t\S*\.(V|aa)(?:@spec)?\t([^\n]*)', q.stdout, re.M)}
+    diff = {m[1]: (m[2], m[3]) for m in re.finditer(r'^diff\t\S*\.(V|aa)(?:@spec)?\t([^\t\n]*)\t?([^\n]*)', q.stdout, re.M)}
     bad = next((x.strip() for x in (q.stdout + q.stderr).splitlines() if re.search(r'Invalid Metal usage|failed assertion|missing \w+ binding', x)), '')
-    E.write(f'{k}\t{sc}\t{diff.get("V", "")}\t{diff.get("aa", "")}\t{bad[:100] or ("exit %d" % q.returncode if q.returncode else "")}\n'); E.flush()
+    # raw lookups read a VA table fsbench fills at random (no guest VA map), so a shader-validation load error is expected on every arm alike (smoke 12-14:
+    # same address in main and B3 run alone); the note keeps the first one, and the B3 detail when it is not bit-exact
+    dv, da = diff.get('V', ('', '')), diff.get('aa', ('', ''))
+    note = ' | '.join(x for x in (dv[1] if dv[0] != 'bit-exact' else '', bad[:100], 'exit %d' % q.returncode if q.returncode else '') if x)
+    E.write(f'{k}\t{sc}\t{dv[0]}\t{da[0]}\t{note}\n'); E.flush()
 E.close()
 # summary
 st = collections.defaultdict(dict)
