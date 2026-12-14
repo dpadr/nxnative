@@ -1,0 +1,70 @@
+        // T-348 research dump (DMSH_IRDUMP), run after the rewrite loop: one JSON line per function listing every raw-VA lookup call
+        // (helpers named ...Raw / ...RawV<n>, and the traced-on-some-paths fallback helpers whose name has _raw), with the guest
+        // address (args 1, 2) decomposed the way BuildRawCoalesceGroups does (base lo/hi, dyn offset, constant k), the base's
+        // defining blocks, and the CFG (idom, preds) for offline dominance / loop-invariance tests. Coalesced members are inline
+        // (no call); their dmsh_raw_base call is listed under its own name. Observe only.
+        private static void DumpRawCalls(GtsContext gtsContext, BasicBlock[] blocks)
+        {
+            string path = System.Environment.GetEnvironmentVariable("DMSH_IRDUMP");
+            if (string.IsNullOrEmpty(path) || blocks.Length == 0) return;
+            var defBlock = new Dictionary<Operand, int>();
+            foreach (BasicBlock b in blocks)
+                foreach (INode n in b.Operations)
+                    for (int d = 0; d < n.DestsCount; d++) { Operand o = n.GetDest(d); if (o != null) defBlock[o] = b.Index; }
+            var opId = new Dictionary<Operand, int>();
+            string Id(Operand o)
+            {
+                if (o == null) return "_";
+                if (o.Type == OperandType.Constant) return "c" + o.Value;
+                if (!opId.TryGetValue(o, out int i)) { i = opId.Count; opId[o] = i; }
+                return o.Type + ":" + i;
+            }
+            int Def(Operand o) => o != null && o.Type == OperandType.LocalVariable && defBlock.TryGetValue(o, out int bi) ? bi : -1;
+            var sb = new System.Text.StringBuilder();
+            sb.Append("{\"phase\":\"rawcalls\",\"idom\":[");
+            for (int i = 0; i < blocks.Length; i++) sb.Append(i == 0 ? "" : ",").Append(blocks[i].ImmediateDominator?.Index ?? -1);
+            sb.Append("],\"preds\":[");
+            for (int i = 0; i < blocks.Length; i++) sb.Append(i == 0 ? "[" : ",[").Append(string.Join(",", blocks[i].Predecessors.Select(p => p.Index))).Append(']');
+            sb.Append("],\"names\":{");
+            var names = new Dictionary<string, int>();
+            sb.Append("},\"sites\":[");
+            bool first = true;
+            void Emit(int bi, int order, string inst, int pat, Operand lo, Operand hi, Operand dyn, int mask, int k)
+            {
+                string mod = Id(lo) + "|" + Id(hi) + "|" + Id(dyn) + "|" + mask;
+                sb.Append(first ? "" : ",");
+                first = false;
+                sb.Append($"{{\"b\":{bi},\"o\":{order},\"i\":\"{inst}\",\"p\":{pat},\"mod\":\"{mod}\",\"k\":{k},\"def\":[{Def(lo)},{Def(hi)},{Def(dyn)}]}}");
+            }
+            var otherCalls = new Dictionary<string, int>();
+            foreach (BasicBlock block in blocks)
+            {
+                int order = 0;
+                for (LinkedListNode<INode> node = block.Operations.First; node != null; node = node.Next, order++)
+                {
+                    if (node.Value is not Operation op || op.Inst != Instruction.Call) continue;
+                    string fname = gtsContext.FnName(op.GetSource(0).Value) ?? "?";
+                    bool raw = fname.EndsWith("Raw") || fname.Contains("RawV") || fname.Contains("_raw");
+                    if (!raw || op.SourcesCount < 3) { otherCalls[fname] = otherCalls.GetValueOrDefault(fname) + 1; continue; }
+                    string inst = fname.Contains("_raw") ? "Mixed" : fname.Contains("RawV") ? "Vec" : "Raw";
+                    Operand lo = PeelCopy(op.GetSource(1));
+                    Operand hi = PeelZeroCarry(op.GetSource(2), lo);
+                    if (TryExtractAddConst(lo, out Operand p1Lo, out int p1K) && TryMatchHiCarry(hi, lo, p1Lo, Const(p1K), out Operand p1Hi))
+                    { Emit(block.Index, order, inst, 1, p1Lo, p1Hi, null, -1, p1K); continue; }
+                    if (lo is { Type: OperandType.LocalVariable, AsgOp: Operation { Inst: Instruction.Add } loAdd })
+                    {
+                        Operand a = PeelCopy(loAdd.GetSource(0)), b = PeelCopy(loAdd.GetSource(1));
+                        if (TryMatchHiCarry(hi, lo, a, b, out Operand p2Hi))
+                        {
+                            if (TryExtractDynOffset(b, requireConst: true, out Operand dB, out int mB, out int kB)) { Emit(block.Index, order, inst, 2, a, p2Hi, dB, mB, kB); continue; }
+                            if (TryExtractDynOffset(a, requireConst: true, out Operand dA, out int mA, out int kA)) { Emit(block.Index, order, inst, 2, b, p2Hi, dA, mA, kA); continue; }
+                            Emit(block.Index, order, inst, 3, a, p2Hi, b, -1, 0); continue;
+                        }
+                    }
+                    Emit(block.Index, order, inst, 0, lo, hi, null, -1, 0);
+                }
+            }
+            sb.Append("],\"other\":{").Append(string.Join(",", otherCalls.Select(kv => $"\"{kv.Key}\":{kv.Value}"))).Append("}}\n");
+            sb.Replace("\"names\":{},", "");
+            lock (typeof(GtsContext)) System.IO.File.AppendAllText(path, sb.ToString());
+        }
