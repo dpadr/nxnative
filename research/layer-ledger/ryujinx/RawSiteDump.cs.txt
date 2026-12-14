@@ -1,0 +1,78 @@
+        // T-348 research dump (DMSH_IRDUMP): one JSON line per function listing every raw-VA lookup site after raw coalescing,
+        // with its address decomposed the way BuildRawCoalesceGroups does (base lo/hi, dyn offset, constant k), the base's
+        // defining blocks, and the CFG (idom, preds) so the analysis can test dominance and loop invariance offline. Observe only.
+        private static void DumpRawSites(GtsContext gtsContext, BasicBlock[] blocks)
+        {
+            string path = System.Environment.GetEnvironmentVariable("DMSH_IRDUMP");
+            if (string.IsNullOrEmpty(path) || blocks.Length == 0) return;
+            var defBlock = new Dictionary<Operand, int>();
+            foreach (BasicBlock b in blocks)
+                foreach (INode n in b.Operations)
+                    for (int d = 0; d < n.DestsCount; d++) { Operand o = n.GetDest(d); if (o != null) defBlock[o] = b.Index; }
+            var opId = new Dictionary<Operand, int>();
+            string Id(Operand o)
+            {
+                if (o == null) return "_";
+                if (o.Type == OperandType.Constant) return "c" + o.Value;
+                if (!opId.TryGetValue(o, out int i)) { i = opId.Count; opId[o] = i; }
+                return o.Type + ":" + i;
+            }
+            int Def(Operand o) => o != null && o.Type == OperandType.LocalVariable && defBlock.TryGetValue(o, out int bi) ? bi : -1;
+            var sb = new System.Text.StringBuilder();
+            sb.Append("{\"phase\":\"rawsites\",\"idom\":[");
+            for (int i = 0; i < blocks.Length; i++) sb.Append(i == 0 ? "" : ",").Append(blocks[i].ImmediateDominator?.Index ?? -1);
+            sb.Append("],\"preds\":[");
+            for (int i = 0; i < blocks.Length; i++) sb.Append(i == 0 ? "[" : ",[").Append(string.Join(",", blocks[i].Predecessors.Select(p => p.Index))).Append(']');
+            sb.Append("],\"sites\":[");
+            bool first = true;
+            var seenGroups = new HashSet<RawCoalesceGroup>();
+            void Emit(int bi, int order, string inst, int pat, Operand lo, Operand hi, Operand dyn, int mask, int k, bool coal, int members)
+            {
+                string mod = Id(lo) + "|" + Id(hi) + "|" + Id(dyn) + "|" + mask;
+                sb.Append(first ? "" : ",");
+                first = false;
+                sb.Append($"{{\"b\":{bi},\"o\":{order},\"i\":\"{inst}\",\"p\":{pat},\"mod\":\"{mod}\",\"k\":{k},\"def\":[{Def(lo)},{Def(hi)},{Def(dyn)}],\"coal\":{(coal ? 1 : 0)},\"n\":{members}}}");
+            }
+            foreach (BasicBlock block in blocks)
+            {
+                HashSet<int> vecHeads = [];
+                int order = 0;
+                for (LinkedListNode<INode> node = block.Operations.First; node != null; node = node.Next, order++)
+                {
+                    if (node.Value is not Operation op || !IsGlobalMemory(op.StorageKind)) continue;
+                    if (gtsContext.RawCoalesced.TryGetValue(op, out RawCoalesceMember m))
+                    {
+                        if (seenGroups.Add(m.Group))
+                        {
+                            int members = gtsContext.RawCoalesced.Values.Count(x => x.Group == m.Group);
+                            BasicBlock gb = m.Group.HoistBlock ?? block;
+                            Emit(gb.Index, gb == block ? order : -1, "Group", 9, m.Group.BaseLo, m.Group.BaseHi, m.Group.DynOff, m.Group.DynMask, m.Group.MinOff, true, members);
+                        }
+                        continue;
+                    }
+                    if (op.StorageKind == StorageKind.GlobalMemory && op.GlobalVectorCount > 1)
+                    {
+                        if (op.GlobalVectorWord == 0) vecHeads.Add(op.GlobalVectorGroup);
+                        else if (vecHeads.Contains(op.GlobalVectorGroup)) continue;
+                    }
+                    if (FindUniqueBaseAddressCb(gtsContext, block, op.GetSource(0), needsOffset: false).Found) continue;
+                    Operand lo = PeelCopy(op.GetSource(0));
+                    Operand hi = PeelZeroCarry(op.GetSource(1), lo);
+                    if (TryExtractAddConst(lo, out Operand p1Lo, out int p1K) && TryMatchHiCarry(hi, lo, p1Lo, Const(p1K), out Operand p1Hi))
+                    { Emit(block.Index, order, op.Inst.ToString(), 1, p1Lo, p1Hi, null, -1, p1K, false, 1); continue; }
+                    if (lo is { Type: OperandType.LocalVariable, AsgOp: Operation { Inst: Instruction.Add } loAdd })
+                    {
+                        Operand a = PeelCopy(loAdd.GetSource(0)), b = PeelCopy(loAdd.GetSource(1));
+                        if (TryMatchHiCarry(hi, lo, a, b, out Operand p2Hi))
+                        {
+                            if (TryExtractDynOffset(b, requireConst: true, out Operand dB, out int mB, out int kB)) { Emit(block.Index, order, op.Inst.ToString(), 2, a, p2Hi, dB, mB, kB, false, 1); continue; }
+                            if (TryExtractDynOffset(a, requireConst: true, out Operand dA, out int mA, out int kA)) { Emit(block.Index, order, op.Inst.ToString(), 2, b, p2Hi, dA, mA, kA, false, 1); continue; }
+                            Emit(block.Index, order, op.Inst.ToString(), 3, a, p2Hi, b, -1, 0, false, 1); continue;
+                        }
+                    }
+                    Emit(block.Index, order, op.Inst.ToString(), 0, lo, hi, null, -1, 0, false, 1);
+                }
+            }
+            sb.Append("]}\n");
+            lock (typeof(GtsContext)) System.IO.File.AppendAllText(path, sb.ToString());
+        }
