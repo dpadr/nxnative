@@ -219,6 +219,9 @@ class Scanner:
         self.cfg = cfg
         self.log = log
         self.rules = [(r["kind"], r["glob"]) for r in cfg.get("rules", [])]
+        # Clone lookups (one getattrlist per file) only for files of at least this size: clones that matter are big
+        # (apps, libraries, archives, traces); skipping small files saves most of the calls. 0 = every file.
+        self.clone_min = int(cfg.get("clone_min_bytes", 1 << 20))
         self.skip = [os.path.expanduser(s) for s in cfg.get("skip", [])]
         self.pause = [os.path.expanduser(p) for p in cfg.get("pause_while", [])]
         self.items = []
@@ -275,7 +278,7 @@ class Scanner:
             self.seen_ino.add(key)
         alloc = st.st_blocks * 512
         priv, cid, rc = None, None, None
-        if alloc:
+        if alloc >= self.clone_min:   # small files: no clone lookup, counted at their allocated size
             try:
                 priv, cid, rc = apfs_attrs(path)
             except OSError:
@@ -516,7 +519,7 @@ def build_report(sc, cfg, machine, t0, t1):
                         "any_one_max": max(alone), "any_one_min": min(alone)})
     return {
         "machine": machine, "started": datetime.datetime.fromtimestamp(t0).isoformat(timespec="seconds"),
-        "seconds": round(t1 - t0), "paused_s": round(sc.paused_s), "tool": tool_rev(),
+        "seconds": round(t1 - t0), "paused_s": round(sc.paused_s), "tool": tool_rev(), "clone_min_bytes": sc.clone_min,
         "files": sc.files, "errors": sc.errors, "blocked": sc.blocked, "unreadable": sc.unreadable,
         "outside_shared": outside, "min_item": min_item,
         "volumes": sc.volumes, "roots": sc.roots, "items": rows, "families": fam_out,
@@ -532,7 +535,9 @@ def write_md(rep, path):
     w(f"# Disk scan: {rep['machine']}, {rep['started']}")
     w("")
     w(f"{rep['files']:,} files in {rep['seconds']} s (paused {rep['paused_s']} s), "
-      f"{rep['errors']} errors, {len(rep['blocked'])} blocked folders; tool {rep['tool']}.")
+      f"{rep['errors']} errors, {len(rep['blocked'])} blocked folders; tool {rep['tool']}."
+      + (f" Files under {rep['clone_min_bytes'] / (1 << 20):g} MB are counted at their allocated size (no clone lookup)."
+         if rep.get('clone_min_bytes') else ""))
     w("Sizes in GB (10^9). alloc = what du says; real = private + a share of each clone group; "
       "frees = what deleting that item alone frees.")
     w("")
