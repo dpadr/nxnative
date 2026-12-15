@@ -326,6 +326,34 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
             (StructuredFunction function, SpvInstruction spvFunc) = context.GetFunction(funcId.Value);
 
+            if (SpirvGenerator.ReturnsStructWithOutArguments(function))
+            {
+                int inCount = function.InArguments.Length;
+                SpvInstruction[] inArgs = new SpvInstruction[inCount];
+
+                for (int i = 0; i < inCount; i++)
+                {
+                    AstOperand local = (AstOperand)operation.GetSource(i + 1);
+                    Debug.Assert(local.Type == OperandType.LocalVariable);
+                    inArgs[i] = context.GetLocalPointer(local);
+                }
+
+                SpvInstruction structType = SpirvGenerator.GetOutStructReturnType(context, function);
+                SpvInstruction packed = context.FunctionCall(structType, spvFunc, inArgs);
+
+                for (int i = 0; i < function.OutArguments.Length; i++)
+                {
+                    AstOperand outLocal = (AstOperand)operation.GetSource(1 + inCount + i);
+                    Debug.Assert(outLocal.Type == OperandType.LocalVariable);
+                    SpvInstruction outVal = context.CompositeExtract(context.GetType(function.OutArguments[i]), packed, (SpvLiteralInteger)(1 + i));
+                    context.Store(context.GetLocalPointer(outLocal), context.BitcastIfNeeded(outLocal.VarType, function.OutArguments[i], outVal));
+                }
+
+                AggregateType structRetType = function.ReturnType;
+                SpvInstruction retVal = context.CompositeExtract(context.GetType(structRetType), packed, (SpvLiteralInteger)0);
+                return new OperationResult(structRetType, retVal);
+            }
+
             SpvInstruction[] args = new SpvInstruction[operation.SourcesCount - 1];
 
             for (int i = 0; i < args.Length; i++)
@@ -1224,6 +1252,24 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
         private static OperationResult GenerateReturn(CodeGenContext context, AstOperation operation)
         {
             context.MayHaveReturned = true;
+
+            if (SpirvGenerator.ReturnsStructWithOutArguments(context.CurrentFunction))
+            {
+                StructuredFunction function = context.CurrentFunction;
+                SpvInstruction[] fields = new SpvInstruction[1 + function.OutArguments.Length];
+                fields[0] = context.Get(function.ReturnType, operation.GetSource(0));
+
+                for (int i = 0; i < function.OutArguments.Length; i++)
+                {
+                    AggregateType outType = function.OutArguments[i];
+                    AstOperand outArg = new(OperandType.Argument, function.InArguments.Length + i);
+                    fields[1 + i] = context.Load(context.GetType(outType), context.GetArgumentPointer(outArg));
+                }
+
+                SpvInstruction structType = SpirvGenerator.GetOutStructReturnType(context, function);
+                context.ReturnValue(context.CompositeConstruct(structType, fields));
+                return OperationResult.Invalid;
+            }
 
             if (operation.SourcesCount != 0)
             {

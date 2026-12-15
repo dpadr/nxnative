@@ -132,9 +132,11 @@ class StorageBounds(unittest.TestCase):
         load = re.search(r'^int _\d+\([^\n]+thread uint& (_\d+)\)\n\{([\s\S]*?)^\}', msl, re.M)
         self.assertIsNotNone(load, msl)
         cached_index, load_body = load.groups()
-        lookup = re.search(r'int (_\d+) = dmsh_raw_find\(', load_body)
+        lookup = re.search(r'\w+ (_\d+) = dmsh_raw_find\(', load_body)
         self.assertIsNotNone(lookup, load_body)
-        self.assertIn(f'{cached_index} = uint({lookup[1]});', load_body)
+        idx_var = re.search(rf'int (_\d+) = {re.escape(lookup[1])}\._m0;', load_body)
+        self.assertIsNotNone(idx_var, load_body)
+        self.assertIn(f'{cached_index} = uint({idx_var[1]});', load_body)
 
     @unittest.skipUnless(os.environ.get('DMSH_TEST_METAL'), 'set DMSH_TEST_METAL=1 to compile with the Metal compiler')
     def test_it_compiles(self):

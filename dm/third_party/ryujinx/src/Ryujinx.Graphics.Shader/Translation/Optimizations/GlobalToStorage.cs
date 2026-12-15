@@ -1163,11 +1163,6 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             Operand addrLow = Argument(0);
             Operand addrHigh = Argument(1);
 
-            Operand MapWord(Operand entry, int word)
-            {
-                return context.Load(StorageKind.StorageBuffer, mapBinding, Const(0), context.IAdd(entry, Const(word)));
-            }
-
             // Allocate Slot B (cache2) before Slot A (cache) so SPIR-V / MSL declares Slot B's locals first.
             // LLVM SROA promotes locals in declaration order, placing Slot B PHIs ahead of Slot A PHIs so the cold-miss
             // FIFO shift (Slot B = old Slot A; Slot A = new) has no write-before-read parallel-copy hazard in Apple's
@@ -1219,10 +1214,20 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             }
 
             // Miss: one pure function per shader (dmsh_raw_find, noinline outside mesh stages) searches the pool table, checks the
-            // exact 64-bit bounds, and returns the entry index (>= 1) or 0 on a miss (leaving the cached registers undisturbed).
-            Operand foundIdx = context.Call(GetRawFindFunction(gtsContext, mapBinding), true, addrLow, addrHigh);
+            // exact 64-bit bounds, and returns the entry index (>= 1) plus its 5 cached words (baseLo, baseHi, span, dLo, dHi) by
+            // value (SPIR-V struct return), or 0 on a miss, so callers never inline 5 gmem_map device loads at every raw-VA site.
+            Operand foundIdx = Local();
+            Operand foundBaseLo = Local();
+            Operand foundBaseHi = Local();
+            Operand foundSpan = Local();
+            Operand foundDlo = Local();
+            Operand foundDhi = Local();
+            context.Add(new Operation(
+                Instruction.Call,
+                0,
+                [foundIdx, foundBaseLo, foundBaseHi, foundSpan, foundDlo, foundDhi],
+                [Const(GetRawFindFunction(gtsContext, mapBinding)), addrLow, addrHigh]));
             context.BranchIfFalse(lblSkip, context.ICompareNotEqual(foundIdx, Const(0)));
-            Operand found = context.IMultiply(foundIdx, Const(GmemMapEntryWords));
             if (cache2 != null)
             {
                 context.Store(StorageKind.LocalMemory, cache2[0], baseLo);
@@ -1235,11 +1240,9 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     context.Store(StorageKind.LocalMemory, cache2[5], context.Load(StorageKind.LocalMemory, cache[5]));
                 }
             }
-            Operand foundDlo = MapWord(found, 4);
-            Operand foundDhi = MapWord(found, 5);
-            context.Store(StorageKind.LocalMemory, cache[0], MapWord(found, 0));
-            context.Store(StorageKind.LocalMemory, cache[1], MapWord(found, 1));
-            context.Store(StorageKind.LocalMemory, cache[2], MapWord(found, 7));
+            context.Store(StorageKind.LocalMemory, cache[0], foundBaseLo);
+            context.Store(StorageKind.LocalMemory, cache[1], foundBaseHi);
+            context.Store(StorageKind.LocalMemory, cache[2], foundSpan);
             context.Store(StorageKind.LocalMemory, cache[3], foundDlo);
             context.Store(StorageKind.LocalMemory, cache[4], foundDhi);
             if (gtsContext.HasGlobalWrite)
@@ -1374,9 +1377,10 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             return true;
         }
 
-        // nxnative: find the memory pool table entry holding an address and check its exact 64-bit end: int dmsh_raw_find(address low, address high).
-        // Returns the entry index (>= 1) on a hit, or 0 on a miss. Kept pure (no LocalMemory references) so Metal/LLVM keeps the caller's cached
-        // range/delta words in pure SSA registers rather than spilling them around noinline calls.
+        // nxnative: find the memory pool table entry holding an address, check its exact 64-bit bounds, and return the entry index
+        // (>= 1 on a hit, 0 on a miss) together with its 5 cached words (baseLo, baseHi, span, dLo, dHi) as a by-value SPIR-V struct.
+        // Kept pure (no LocalMemory or out-pointer references) so Metal/LLVM keeps the caller's cached range/delta words in SSA registers
+        // and callers avoid inlining 5 gmem_map device loads at every raw-VA site.
         private static int GetRawFindFunction(GtsContext gtsContext, int mapBinding)
         {
             if (gtsContext.RawFindFunction >= 0)
@@ -1388,6 +1392,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             Operand addrLow = Argument(0);
             Operand addrHigh = Argument(1);
+            Operand outBaseLo = Argument(2);
+            Operand outBaseHi = Argument(3);
+            Operand outSpan = Argument(4);
+            Operand outDlo = Argument(5);
+            Operand outDhi = Argument(6);
 
             Operand MapWord(Operand entry, int word)
             {
@@ -1438,9 +1447,25 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             Operand belowEnd = context.BitwiseOr(
                 context.ICompareLessUnsigned(addrHigh, endHigh),
                 context.BitwiseAnd(context.ICompareEqual(addrHigh, endHigh), context.ICompareLessUnsigned(addrLow, endLow)));
-            context.Return(context.ConditionalSelect(context.BitwiseAnd(atOrAboveStart, belowEnd), selected, Const(0)));
+            Operand lblMiss = Label();
+            context.BranchIfFalse(lblMiss, context.BitwiseAnd(atOrAboveStart, belowEnd));
 
-            Function function = new(ControlFlowGraph.Create(context.GetOperations()).Blocks, "dmsh_raw_find", true, 2, 0);
+            context.Copy(outBaseLo, entryStartLow);
+            context.Copy(outBaseHi, entryStartHigh);
+            context.Copy(outSpan, MapWord(found, 7));
+            context.Copy(outDlo, MapWord(found, 4));
+            context.Copy(outDhi, MapWord(found, 5));
+            context.Return(selected);
+
+            context.MarkLabel(lblMiss);
+            context.Copy(outBaseLo, Const(0));
+            context.Copy(outBaseHi, Const(0));
+            context.Copy(outSpan, Const(0));
+            context.Copy(outDlo, Const(0));
+            context.Copy(outDhi, Const(0));
+            context.Return(Const(0));
+
+            Function function = new(ControlFlowGraph.Create(context.GetOperations()).Blocks, "dmsh_raw_find", true, 2, 5);
 
             return gtsContext.RawFindFunction = gtsContext.AddRawFindFunction(function);
         }
@@ -2598,7 +2623,17 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             context.MarkLabel(lblMiss);
 
-            Operand foundIdx = context.Call(GetRawFindFunction(gtsContext, mapBinding), true, startLo, startHi);
+            Operand foundIdx = Local();
+            Operand foundBaseLo = Local();
+            Operand foundBaseHi = Local();
+            Operand foundSpan = Local();
+            Operand dLo = Local();
+            Operand dHi = Local();
+            context.Add(new Operation(
+                Instruction.Call,
+                0,
+                [foundIdx, foundBaseLo, foundBaseHi, foundSpan, dLo, dHi],
+                [Const(GetRawFindFunction(gtsContext, mapBinding)), startLo, startHi]));
             Operand lblUnmapped = Label();
             context.BranchIfFalse(lblUnmapped, context.ICompareNotEqual(foundIdx, Const(0)));
 
@@ -2615,11 +2650,9 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     context.Store(StorageKind.LocalMemory, cache2[5], context.Load(StorageKind.LocalMemory, cache[5]));
                 }
             }
-            Operand dLo = MapWord(found, 4);
-            Operand dHi = MapWord(found, 5);
-            context.Store(StorageKind.LocalMemory, cache[0], MapWord(found, 0));
-            context.Store(StorageKind.LocalMemory, cache[1], MapWord(found, 1));
-            context.Store(StorageKind.LocalMemory, cache[2], MapWord(found, 7));
+            context.Store(StorageKind.LocalMemory, cache[0], foundBaseLo);
+            context.Store(StorageKind.LocalMemory, cache[1], foundBaseHi);
+            context.Store(StorageKind.LocalMemory, cache[2], foundSpan);
             context.Store(StorageKind.LocalMemory, cache[3], dLo);
             context.Store(StorageKind.LocalMemory, cache[4], dHi);
             if (gtsContext.HasGlobalWrite)
@@ -2665,14 +2698,22 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             Operand p1Lo = context.IAdd(startLo, sp);
             Operand p1Carry = context.ConditionalSelect(context.ICompareLessUnsigned(p1Lo, startLo), Const(1), Const(0));
             Operand p1Hi = context.IAdd(startHi, p1Carry);
-            Operand idx1 = context.Call(GetRawFindFunction(gtsContext, mapBinding), true, p1Lo, p1Hi);
+            Operand idx1 = Local();
+            Operand dummyBaseLo = Local();
+            Operand dummyBaseHi = Local();
+            Operand dummySpan = Local();
+            Operand d1Lo = Local();
+            Operand d1Hi = Local();
+            context.Add(new Operation(
+                Instruction.Call,
+                0,
+                [idx1, dummyBaseLo, dummyBaseHi, dummySpan, d1Lo, d1Hi],
+                [Const(GetRawFindFunction(gtsContext, mapBinding)), p1Lo, p1Hi]));
             context.BranchIfFalse(lblDone, context.ICompareNotEqual(idx1, Const(0)));
 
             Operand found1 = context.IMultiply(idx1, Const(GmemMapEntryWords));
             Operand e1Lo = MapWord(found1, 2);
             Operand e1Hi = MapWord(found1, 3);
-            Operand d1Lo = MapWord(found1, 4);
-            Operand d1Hi = MapWord(found1, 5);
             Operand r1Lo = context.ISubtract(e1Lo, startLo);
             Operand b1 = context.ConditionalSelect(context.ICompareLessUnsigned(e1Lo, startLo), Const(1), Const(0));
             Operand r1Hi = context.ISubtract(context.ISubtract(e1Hi, startHi), b1);

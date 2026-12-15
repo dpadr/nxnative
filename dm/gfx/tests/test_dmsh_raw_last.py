@@ -98,17 +98,18 @@ class RawLast(Translated):
             self.assertIn(w, fast)
         self.assertNotIn('._m0[', fast)
         # dmsh_raw_find is pure (no thread uint& cache refs) and tries the 2 MiB chunk hint first
-        find_sig = re.search(r'(?m)^int dmsh_raw_find\(([^)]+)\)', msl)
+        find_sig = re.search(r'(?m)^\w+ dmsh_raw_find\(([^)]+)\)', msl)
         self.assertTrue(find_sig and 'thread uint&' not in find_sig.group(1), msl[:1500])
         find = msl[msl.index('dmsh_raw_find('):msl.index(name + '(')]
         self.assertIn('>> uint(21)', find)
-        # Miss path shifts Slot A -> Slot B and refreshes Slot A; all 10 register cache words are written.
+        # Miss path shifts Slot A -> Slot B and refreshes Slot A from dmsh_raw_find's struct return with zero inline table loads.
         # Slot B (cw[0..4]) is allocated before Slot A (cw[5..9]) so LLVM SROA emits Slot B PHIs first,
         # avoiding a write-before-read parallel-copy hazard on Apple's G13/G14 backend (#3524).
         miss = helper[helper.index('dmsh_raw_find('):]
+        self.assertNotIn('._m0[', miss)
         for w in cw:
             self.assertRegex(miss, re.escape(w) + r' = ')
-        self.assertRegex(miss, re.escape(cw[5]) + r' = as_type<uint>\(_\d+\);')
+        self.assertRegex(miss, re.escape(cw[5]) + r' = (?:uint|as_type<uint>)\(_\d+\);')
         self.assertLess(miss.index(f'{cw[0]} = '), miss.index(f'{cw[5]} = '), miss)
         self.assertIn(f'as_type<float>({cw[5]})', fast)   # fast path checks Slot A (cw[5..7]) before Slot B (cw[0..2])
         self.assertLess(fast.index(f'as_type<float>({cw[5]})'), fast.index(f'as_type<float>({cw[0]})'), fast)
@@ -122,7 +123,7 @@ class RawLast(Translated):
                   '{\n    uint c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u, c4 = 0u, c5 = 0u, c6 = 0u, c7 = 0u, c8 = 0u, c9 = 0u;\n    for (int s = 0; s < 26; s++)\n    {\n        int lo = int(addr[id * 26 + s].x), hi = int(addr[id * 26 + s].y);\n'
                   f'        out[id * 26 + s] = {m.group(1)}(lo, hi, map, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9);\n    }}\n}}\n')
         noinline = raw_noinline(kernel)
-        self.assertIn('static __attribute__((noinline))\nint dmsh_raw_find(', noinline)
+        self.assertRegex(noinline, r'static __attribute__\(\(noinline\)\)\n\w+ dmsh_raw_find\(')
         by_val = raw_cache_by_value(noinline)
         self.assertIn('thread uint& p_', by_val)
         self.assertEqual(raw_cache_by_value(by_val), by_val)
@@ -279,7 +280,7 @@ class RawVector(Translated):
                   f'        vec[0] = vec[1] = vec[2] = 0xdeadu; int w = {m.group(1)}(lo, hi, map, c0, c1, c2, c3, c4, vec);\n'   # a miss must not leave them as they were
                   '        out[id * 26 + s] = (w == 0 && vec[0] == 0u && vec[1] == 0u && vec[2] == 0u) || (vec[0] == uint(w) + 1u && vec[1] == uint(w) + 2u && vec[2] == uint(w) + 3u) ? w : int(0xdead);\n    }\n}\n')
         noinline = raw_noinline(kernel)
-        self.assertIn('static __attribute__((noinline))\nint dmsh_raw_find(', noinline)
+        self.assertRegex(noinline, r'static __attribute__\(\(noinline\)\)\n\w+ dmsh_raw_find\(')
         for form, kernel in (('inline', kernel), ('noinline', noinline)):   # as spirv-cross writes it, and with the search built once (dmsh_rewrite.raw_noinline)
             with tempfile.TemporaryDirectory() as w:
                 w = Path(w)

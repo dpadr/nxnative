@@ -150,9 +150,11 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             for (int funcIndex = 0; funcIndex < info.Functions.Count; funcIndex++)
             {
                 StructuredFunction function = info.Functions[funcIndex];
-                SpvInstruction retType = context.GetType(function.ReturnType);
+                bool structOut = ReturnsStructWithOutArguments(function);
+                SpvInstruction retType = structOut ? GetOutStructReturnType(context, function) : context.GetType(function.ReturnType);
 
-                SpvInstruction[] funcArgs = new SpvInstruction[function.InArguments.Length + function.OutArguments.Length];
+                int paramCount = structOut ? function.InArguments.Length : function.InArguments.Length + function.OutArguments.Length;
+                SpvInstruction[] funcArgs = new SpvInstruction[paramCount];
 
                 for (int argIndex = 0; argIndex < funcArgs.Length; argIndex++)
                 {
@@ -191,6 +193,28 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             return result;
         }
 
+        // nxnative: return dmsh_raw_find's out arguments as a by-value SPIR-V struct so the noinline helper takes no thread-address-space
+        // reference parameters (which force caller stack spills in Apple's Metal backend).
+        internal static bool ReturnsStructWithOutArguments(StructuredFunction function)
+        {
+            return function.Name == "dmsh_raw_find" &&
+                   function.OutArguments.Length > 0 &&
+                   function.ReturnType != AggregateType.Void;
+        }
+
+        internal static SpvInstruction GetOutStructReturnType(CodeGenContext context, StructuredFunction function)
+        {
+            SpvInstruction[] fieldTypes = new SpvInstruction[1 + function.OutArguments.Length];
+            fieldTypes[0] = context.GetType(function.ReturnType);
+
+            for (int i = 0; i < function.OutArguments.Length; i++)
+            {
+                fieldTypes[1 + i] = context.GetType(function.OutArguments[i]);
+            }
+
+            return context.TypeStruct(false, fieldTypes);
+        }
+
         private static void Generate(CodeGenContext context, StructuredProgramInfo info, int funcIndex)
         {
             (StructuredFunction function, SpvInstruction spvFunc) = context.GetFunction(funcIndex);
@@ -199,11 +223,34 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             context.AddFunction(spvFunc);
             context.StartFunction(isMainFunction: funcIndex == 0);
 
-            Declarations.DeclareParameters(context, function);
+            if (ReturnsStructWithOutArguments(function))
+            {
+                for (int i = 0; i < function.InArguments.Length; i++)
+                {
+                    SpvInstruction argPointerType = context.TypePointer(StorageClass.Function, context.GetType(function.InArguments[i]));
+                    context.DeclareArgument(i, context.FunctionParameter(argPointerType));
+                }
 
-            context.EnterBlock(function.MainBlock);
+                context.EnterBlock(function.MainBlock);
 
-            Declarations.DeclareLocals(context, function);
+                Declarations.DeclareLocals(context, function);
+
+                for (int i = 0; i < function.OutArguments.Length; i++)
+                {
+                    SpvInstruction outPointerType = context.TypePointer(StorageClass.Function, context.GetType(function.OutArguments[i]));
+                    SpvInstruction spvOut = context.Variable(outPointerType, StorageClass.Function);
+                    context.AddLocalVariable(spvOut);
+                    context.DeclareArgument(function.InArguments.Length + i, spvOut);
+                }
+            }
+            else
+            {
+                Declarations.DeclareParameters(context, function);
+
+                context.EnterBlock(function.MainBlock);
+
+                Declarations.DeclareLocals(context, function);
+            }
 
             Generate(context, function.MainBlock);
 
