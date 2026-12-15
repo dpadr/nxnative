@@ -72,6 +72,7 @@ JSON; `~` is expanded. See [config.example.json](config.example.json).
 | `min_item_gb` | smallest item listed in the report (default 0.5; the TSV lists all) |
 | `other_depth` | folder depth that groups unclassified files (default 2) |
 | `dir_timeout_s` | a folder whose listing takes longer is skipped and listed as blocked (default 30) |
+| `clone_min_bytes` | files at least this big get the APFS clone lookup (one `getattrlist` each); smaller ones count at their allocated size, which saves most of the calls on trees of small files (default 1 MiB; 0 = every file) |
 
 ## Notes
 
