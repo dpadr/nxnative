@@ -1,0 +1,36 @@
+scene groups intersecting page_MiB cell_MiB max_group_MiB union_MiB added_MiB groups_adding
+# pool t191sc2-kokiri 305 groups 1 pages_MiB 0.578125
+# pool t191sc2-kokiri 2432 groups 0 pages_MiB 0.0
+# pool t191sc2-kokiri 288 groups 0 pages_MiB 0.0
+t191sc2-kokiri 104 104 84.578125 1 88 157 528 58
+t191sc2-kokiri 104 104 84.578125 4 140 292 1120 56
+t191sc2-kokiri 104 104 84.578125 16 304 656 2912 54
+t191sc2-kokiri 104 104 84.578125 64 704 1536 8320 51
+# pool t191sc2-town 305 groups 1 pages_MiB 0.578125
+# pool t191sc2-town 2432 groups 0 pages_MiB 0.0
+# pool t191sc2-town 288 groups 0 pages_MiB 0.0
+t191sc2-town 124 124 75.765625 1 79 160 566 84
+t191sc2-town 124 124 75.765625 4 128 288 1304 82
+t191sc2-town 124 124 75.765625 16 288 624 3616 78
+t191sc2-town 124 124 75.765625 64 768 1664 11200 72
+# pool t191sc2-zora 305 groups 1 pages_MiB 0.578125
+# pool t191sc2-zora 2432 groups 0 pages_MiB 0.0
+# pool t191sc2-zora 288 groups 0 pages_MiB 0.0
+t191sc2-zora 94 94 74.796875 1 77 140 448 50
+t191sc2-zora 94 94 74.796875 4 120 272 952 48
+t191sc2-zora 94 94 74.796875 16 240 608 2528 47
+t191sc2-zora 94 94 74.796875 64 576 1472 7168 47
+# pool t191sc2-dodongo 305 groups 1 pages_MiB 0.578125
+# pool t191sc2-dodongo 2432 groups 0 pages_MiB 0.0
+# pool t191sc2-dodongo 288 groups 0 pages_MiB 0.0
+t191sc2-dodongo 82 82 24.140625 1 42 75 258 45
+t191sc2-dodongo 82 82 24.140625 4 84 172 640 45
+t191sc2-dodongo 82 82 24.140625 16 240 480 2016 44
+t191sc2-dodongo 82 82 24.140625 64 704 1408 6784 42
+# pool t191sc2-house 305 groups 1 pages_MiB 0.578125
+# pool t191sc2-house 2432 groups 0 pages_MiB 0.0
+# pool t191sc2-house 288 groups 0 pages_MiB 0.0
+t191sc2-house 93 93 77.96875 1 80 136 435 48
+t191sc2-house 93 93 77.96875 4 124 256 904 48
+t191sc2-house 93 93 77.96875 16 208 576 2384 47
+t191sc2-house 93 93 77.96875 64 832 1536 7744 46

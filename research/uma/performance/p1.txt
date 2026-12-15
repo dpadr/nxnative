@@ -1,0 +1,44 @@
+t349flat-p1-A new pipelines 0 image distance vs first (0, 0.0)
+@draws mean p50 p95 p99 2509.767 2548.0 2657.0 2690.0
+@frame_ms mean p50 p95 p99 29.063 29.376 30.76 31.807
+@gpu_ms mean p50 p95 p99 25.644 25.677 26.33 26.952
+@nvn_ms mean p50 p95 p99 12.819 12.67 13.937 14.368
+GPU MHz, Mcycles/frame, mJ/frame 1396.557 40.265 136.992
+wired MiB at 1200 ['5887']
+slow commits ms []
+largest sampled table by bytes (128, 3651, 0, 0, 1160036352, 0)
+peak recorded flat MiB 0.0
+submit near 2100 ['83.25 M instructions / CPU 12.572 ms']
+t349flat-p1-A2 new pipelines 0 image distance vs first (9, 4.334635416666667)
+@draws mean p50 p95 p99 2468.643 2496.0 2629.0 2654.0
+@frame_ms mean p50 p95 p99 29.069 29.191 30.642 32.713
+@gpu_ms mean p50 p95 p99 25.651 25.709 26.321 26.973
+@nvn_ms mean p50 p95 p99 12.843 12.677 14.147 16.096
+GPU MHz, Mcycles/frame, mJ/frame 1396.750 40.361 138.887
+wired MiB at 1200 ['5930']
+slow commits ms []
+largest sampled table by bytes (256, 4036, 0, 0, 1388830720, 0)
+peak recorded flat MiB 0.0
+submit near 2100 ['83.13 M instructions / CPU 12.577 ms']
+t349flat-p1-B0 new pipelines 0 image distance vs first (4, 5.4375)
+@draws mean p50 p95 p99 2454.987 2469.0 2621.0 2640.0
+@frame_ms mean p50 p95 p99 29.283 29.407 31.112 32.222
+@gpu_ms mean p50 p95 p99 25.798 25.787 26.512 27.234
+@nvn_ms mean p50 p95 p99 13.218 13.056 14.778 16.983
+GPU MHz, Mcycles/frame, mJ/frame 1396.668 40.565 134.127
+wired MiB at 1200 ['11810']
+slow commits ms ['214.5', '297.5']
+largest sampled table by bytes (256, 3811, 2949, 735322112, 1262309376, 0)
+peak recorded flat MiB 701.2578125
+submit near 2100 ['82.76 M instructions / CPU 12.964 ms']
+t349flat-p1-R new pipelines 0 image distance vs first (7, 5.186197916666667)
+@draws mean p50 p95 p99 2457.997 2483.0 2630.0 2659.0
+@frame_ms mean p50 p95 p99 28.86 29.029 30.627 31.913
+@gpu_ms mean p50 p95 p99 25.597 25.646 26.257 27.295
+@nvn_ms mean p50 p95 p99 12.848 12.716 13.98 15.535
+GPU MHz, Mcycles/frame, mJ/frame 1396.625 40.031 139.071
+wired MiB at 1200 ['11523']
+slow commits ms ['145.3', '199.1']
+largest sampled table by bytes (256, 3952, 0, 0, 1315680256, 0)
+peak recorded flat MiB 0.0
+submit near 2100 ['82.74 M instructions / CPU 12.594 ms']

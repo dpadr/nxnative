@@ -1,0 +1,68 @@
+t191sc2-kokiri cb_storage groups 104
+  alias_start_end_span_MiB 100 1499 1399
+  alias extents 9 MiB 4.640625 above4GiB -
+  heap extents 2245 MiB 79.9375 above4GiB 282
+  groups only_heap 97 mixed 7
+t191sc2-kokiri plus_vertex groups 111
+  alias_start_end_span_MiB 100 2502 2402
+  alias extents 384 MiB 63.734375 above4GiB -
+  heap extents 2333 MiB 82.71875 above4GiB 283
+  groups only_heap 79 mixed 32
+t191sc2-kokiri store_rows groups 1
+  alias_start_end_span_MiB 926 932 6
+  alias extents 2 MiB 0.109375 above4GiB -
+  heap extents 32 MiB 53.734375 above4GiB 31
+t191sc2-town cb_storage groups 124
+  alias_start_end_span_MiB 100 1868 1768
+  alias extents 5 MiB 3.046875 above4GiB -
+  heap extents 2038 MiB 72.71875 above4GiB 202
+  groups only_heap 119 mixed 5
+t191sc2-town plus_vertex groups 132
+  alias_start_end_span_MiB 100 3478 3378
+  alias extents 702 MiB 116.453125 above4GiB -
+  heap extents 2126 MiB 73.296875 above4GiB 202
+  groups only_heap 87 mixed 45
+t191sc2-town store_rows groups 1
+  alias_start_end_span_MiB 926 932 6
+  alias extents 3 MiB 0.1875 above4GiB -
+  heap extents 29 MiB 50.4375 above4GiB 27
+t191sc2-zora cb_storage groups 94
+  alias_start_end_span_MiB 100 1345 1245
+  alias extents 12 MiB 5.078125 above4GiB -
+  heap extents 1492 MiB 69.71875 above4GiB 214
+  groups only_heap 90 mixed 4
+t191sc2-zora plus_vertex groups 102
+  alias_start_end_span_MiB 100 2090 1990
+  alias extents 230 MiB 27.390625 above4GiB -
+  heap extents 1539 MiB 72.265625 above4GiB 215
+  groups only_heap 69 mixed 33
+t191sc2-zora store_rows groups 1
+  alias_start_end_span_MiB 926 2328 1402
+  alias extents 12 MiB 1.046875 above4GiB -
+  heap extents 42 MiB 53.203125 above4GiB 34
+t191sc2-dodongo cb_storage groups 82
+  alias_start_end_span_MiB 100 1370 1270
+  alias extents 3 MiB 0.90625 above4GiB -
+  heap extents 979 MiB 23.234375 above4GiB 210
+  groups only_heap 78 mixed 4
+t191sc2-dodongo plus_vertex groups 87
+  alias_start_end_span_MiB 100 2367 2267
+  alias extents 104 MiB 34.21875 above4GiB -
+  heap extents 1011 MiB 25.640625 above4GiB 211
+  groups only_heap 74 mixed 13
+t191sc2-dodongo store_rows groups 1
+  heap extents 16 MiB 49.0625 above4GiB 15
+t191sc2-house cb_storage groups 93
+  alias_start_end_span_MiB 100 1501 1401
+  alias extents 4 MiB 2.515625 above4GiB -
+  heap extents 735 MiB 75.453125 above4GiB 146
+  groups only_heap 90 mixed 3
+t191sc2-house plus_vertex groups 100
+  alias_start_end_span_MiB 100 2771 2671
+  alias extents 138 MiB 16.609375 above4GiB -
+  heap extents 798 MiB 78.046875 above4GiB 147
+  groups only_heap 73 mixed 27
+t191sc2-house store_rows groups 1
+  alias_start_end_span_MiB 1186 2911 1725
+  alias extents 8 MiB 0.546875 above4GiB -
+  heap extents 43 MiB 52.65625 above4GiB 37

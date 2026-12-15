@@ -1,0 +1,8 @@
+t191sc2-kokiri samples 82 max_guest_resident 1831 gap_to_6354 4523 max_metal_alloc 7942
+t191sc2-town samples 84 max_guest_resident 2143 gap_to_6354 4211 max_metal_alloc 7915
+t191sc2-zora samples 90 max_guest_resident 1453 gap_to_6354 4901 max_metal_alloc 7058
+t191sc2-dodongo samples 81 max_guest_resident 1690 gap_to_6354 4664 max_metal_alloc 6736
+t191sc2-house samples 79 max_guest_resident 2069 gap_to_6354 4285 max_metal_alloc 7981
+t350c-kk-A samples 348 max_guest_resident 4313 gap_to_6354 2041 max_metal_alloc 4830
+t350c-kk-B samples 342 max_guest_resident 3756 gap_to_6354 2598 max_metal_alloc 4921
+t163p1 samples 442 max_guest_resident 4504 gap_to_6354 1850 max_metal_alloc 9875
