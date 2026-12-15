@@ -76,6 +76,11 @@ _libc.getattrlist.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p,
                               ctypes.c_size_t, ctypes.c_uint64]
 
 
+
+# Volume metadata folders macOS keeps at a volume's top (root-owned, often unreadable): never walked;
+# their space shows in the volume's 'not scanned' remainder.
+SYSTEM_DIRS = {".Trashes", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", ".TemporaryItems"}
+
 def apfs_attrs(path):
     """(private, cloneid, refcnt) of a file; None for what the volume does not report."""
     if _libc.getattrlist(os.fsencode(path), ctypes.byref(_AL), _BUF, 256, _OPTS) != 0:
@@ -222,6 +227,7 @@ class Scanner:
         self.seen_ino = set()
         self.files = self.errors = 0
         self.blocked = []
+        self.unreadable = []
         self.volumes = {}
         self.roots = []
         self.paused_s = 0.0
@@ -254,6 +260,10 @@ class Scanner:
             self.log("SKIP-BLOCKED " + d)
             self.blocked.append(d)
             self._pool = concurrent.futures.ThreadPoolExecutor(1)
+            return None
+        except OSError as e:   # a folder we may not read (root-owned .Trashes, another user's home): log it, go on
+            self.log(f"SKIP-UNREADABLE {d} ({e.strerror or e})")
+            self.unreadable.append(d)
             return None
 
     def add_file(self, it, path, st):
@@ -320,7 +330,7 @@ class Scanner:
                     it = self.item(d, kind, root)
             for e in entries:
                 p = e.path
-                if p in self.skip:
+                if p in self.skip or e.name in SYSTEM_DIRS:
                     continue
                 try:
                     if e.is_dir(follow_symlinks=False):
@@ -507,7 +517,7 @@ def build_report(sc, cfg, machine, t0, t1):
     return {
         "machine": machine, "started": datetime.datetime.fromtimestamp(t0).isoformat(timespec="seconds"),
         "seconds": round(t1 - t0), "paused_s": round(sc.paused_s), "tool": tool_rev(),
-        "files": sc.files, "errors": sc.errors, "blocked": sc.blocked,
+        "files": sc.files, "errors": sc.errors, "blocked": sc.blocked, "unreadable": sc.unreadable,
         "outside_shared": outside, "min_item": min_item,
         "volumes": sc.volumes, "roots": sc.roots, "items": rows, "families": fam_out,
     }
@@ -598,6 +608,10 @@ def write_md(rep, path):
     if rep["blocked"]:
         w("\n## Blocked folders (listing timed out)\n")
         for b in rep["blocked"]:
+            w(f"- `{b}`")
+    if rep.get("unreadable"):
+        w("\n## Unreadable folders (no permission; not counted)\n")
+        for b in rep["unreadable"]:
             w(f"- `{b}`")
     with open(path, "w") as f:
         f.write("\n".join(L) + "\n")
