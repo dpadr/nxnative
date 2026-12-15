@@ -3096,7 +3096,11 @@ static size_t g_preenc_nfills, g_preenc_cfills;
 static preenc_hcheck_t *g_preenc_hchecks;
 static size_t g_preenc_nhchecks, g_preenc_chchecks;
 static uint64_t g_preenc_attempted, g_preenc_committed, g_preenc_bailed_word, g_preenc_bailed_op, g_preenc_bailed_guard, g_preenc_bailed_queue, g_preenc_ub_fills;
-static uint64_t g_preenc_by[PREENC_BAIL_N], g_preenc_scan[2], g_preenc_q[4];   // per-reason aborts; parked closed command nodes: ineligible, tried
+static uint64_t g_preenc_by[PREENC_BAIL_N], g_preenc_scan[2], g_preenc_q[5];   // per-reason aborts; parked closed command nodes: ineligible, tried
+// Aborts because another queue ran first (mtl_preenc_oq): held and ready queue serials (first 4 seen, then "other"), held waits on another queue's queued node, held CPU-event waits
+enum { PREENC_OQ_N = 5 };
+static struct { uint64_t serial, n; } g_preenc_oq_held[PREENC_OQ_N], g_preenc_oq_ready[PREENC_OQ_N];
+static uint64_t g_preenc_oq_dep, g_preenc_oq_cpu;
 static inline void preenc_bail(int reason) { if (!g_preenc_bail) g_preenc_bail = reason; }
 static void preenc_add_fill(uint8_t *dst, uint64_t src, size_t len) {
     if (!len) return;
@@ -35880,12 +35884,27 @@ static struct {
 static NvArena *g_preenc_arena_next_save;
 
 static int preenc_mode(void);
+// "<serial>:<n>,..." ("-" when empty); the last slot counts serials past the first four as "other"
+static void preenc_oq_fmt(char *out, size_t cap, const void *table) {
+    const struct { uint64_t serial, n; } *t = table; size_t o = 0; out[0] = '-'; out[1] = 0;
+    for (int i = 0; i < PREENC_OQ_N && o < cap; i++) if (t[i].n)
+        o += i == PREENC_OQ_N - 1 ? (size_t)snprintf(out + o, cap - o, "%sother:%llu", o ? "," : "", (unsigned long long)t[i].n)
+                                  : (size_t)snprintf(out + o, cap - o, "%s%llu:%llu", o ? "," : "", (unsigned long long)t[i].serial, (unsigned long long)t[i].n);
+}
+static void preenc_oq_add(void *table, uint64_t serial) {
+    struct { uint64_t serial, n; } *t = table;
+    for (int i = 0; i < PREENC_OQ_N - 1; i++) if (t[i].n && t[i].serial == serial) { t[i].n++; return; }
+    for (int i = 0; i < PREENC_OQ_N - 1; i++) if (!t[i].n) { t[i].serial = serial; t[i].n = 1; return; }
+    t[PREENC_OQ_N - 1].n++;
+}
 static void preenc_log_stats(const char *tag) {
     if (!g_preenc_attempted && !tag) return;   // the exit line prints even with no attempt (tells "never tried" from "all bailed")
     const uint64_t *b = g_preenc_by;
+    char held[160], ready[160]; preenc_oq_fmt(held, sizeof held, g_preenc_oq_held); preenc_oq_fmt(ready, sizeof ready, g_preenc_oq_ready);
     MLOG("[preenc] %sattempted=%llu committed=%llu bailed_word=%llu bailed_op=%llu bailed_guard=%llu bailed_queue=%llu ub_fills=%llu"
          " | op: fence_sync=%llu mdi_wait=%llu up_begin=%llu wt_pending=%llu up_cb=%llu index_cpu=%llu max_cbs=%llu none=%llu"
-         " | nodes: inelig=%llu tried=%llu rec_on=%d | queue: held=%llu other_first=%llu same=%llu retries=%llu",
+         " | nodes: inelig=%llu tried=%llu rec_on=%d | queue: held=%llu other_first=%llu same=%llu retries=%llu skip_dep=%llu"
+         " | oq: held=%s ready=%s dep=%llu cpu=%llu",
          tag ? tag : "", (unsigned long long)g_preenc_attempted, (unsigned long long)g_preenc_committed,
          (unsigned long long)g_preenc_bailed_word, (unsigned long long)g_preenc_bailed_op,
          (unsigned long long)g_preenc_bailed_guard, (unsigned long long)g_preenc_bailed_queue,
@@ -35894,10 +35913,14 @@ static void preenc_log_stats(const char *tag) {
          (unsigned long long)b[PREENC_BAIL_WT], (unsigned long long)b[PREENC_BAIL_UPCB], (unsigned long long)b[PREENC_BAIL_INDEX_CPU],
          (unsigned long long)b[PREENC_BAIL_CB_OVER], (unsigned long long)b[PREENC_BAIL_NONE],
          (unsigned long long)g_preenc_scan[0], (unsigned long long)g_preenc_scan[1], rec_on(),
-         (unsigned long long)g_preenc_q[0], (unsigned long long)g_preenc_q[1], (unsigned long long)g_preenc_q[2], (unsigned long long)g_preenc_q[3]);
+         (unsigned long long)g_preenc_q[0], (unsigned long long)g_preenc_q[1], (unsigned long long)g_preenc_q[2], (unsigned long long)g_preenc_q[3],
+         (unsigned long long)g_preenc_q[4], held, ready, (unsigned long long)g_preenc_oq_dep, (unsigned long long)g_preenc_oq_cpu);
 }
 void mtl_preenc_scan(int outcome) { if ((unsigned)outcome < 2) g_preenc_scan[outcome]++; }
-void mtl_preenc_qnote(int sub) { if ((unsigned)sub < 4) g_preenc_q[sub]++; }   // queue bails: 0 test hold, 1 another queue's node ran first, 2 same queue mismatch; 3 retry attempts
+void mtl_preenc_qnote(int sub) { if ((unsigned)sub < 5) g_preenc_q[sub]++; }   // queue bails: 0 test hold, 1 another queue's node ran first, 2 same queue mismatch; 3 retry attempts; 4 idle scans that skipped a parked queue waiting on another queue (nq_wait_dep)
+void mtl_preenc_oq(uint64_t held_serial, uint64_t ready_serial, int dep, int cpu) {
+    preenc_oq_add(g_preenc_oq_held, held_serial); preenc_oq_add(g_preenc_oq_ready, ready_serial); g_preenc_oq_dep += dep != 0; g_preenc_oq_cpu += cpu != 0;
+}
 void mtl_preenc_exit_log(void) { if (preenc_mode()) preenc_log_stats("exit: "); }   // SIGTERM / graceful exit (dm_gfx_quit_begin): _exit skips atexit
 static void preenc_atexit(void) { preenc_log_stats("exit: "); }
 static int preenc_mode(void) {

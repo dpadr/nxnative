@@ -200,8 +200,21 @@ uint64_t mtl_preenc_commit(uint64_t ready_ns, uint64_t next_frame);
 void mtl_preenc_abort(int reason);
 void mtl_preenc_scan(int outcome);
 void mtl_preenc_qnote(int sub);
+void mtl_preenc_oq(uint64_t held_serial, uint64_t ready_serial, int dep, int cpu);
 // A pre-encoded node aborted only because another queue's node became ready first is still parked behind its wait: it may be encoded again, at most this many times.
 #define NQ_PREENC_RETRY_MAX 2
+// Under nq_mu. 1 when the wait w at the head of queue self can pass only after a node still queued on another queue: an event one of that queue's published command nodes
+// signals, or a sync whose fence (a receipt published when its job finishes) is not published yet. Such a wait cannot release before that queue runs, so a node pre-encoded
+// behind it is aborted when the other queue's node becomes ready first (t326preenc4: 2277 of 2280 attempts). Staged nodes are the producer's and are not walked
+static int nq_wait_dep(const nq_queue *self, const nq_node *w) {
+    if (w->kind == NQ_SYNC) return (w->receipt && !w->receipt->published) || (w->next_receipt && !w->next_receipt->published);
+    if (w->kind != NQ_EVENT || !w->event) return 0;
+    for (const nq_queue *o = nq_queues; o; o = o->next) if (o != self)
+        for (const nq_job *oj = o->first; oj; oj = oj->next)
+            for (const nq_node *x = oj->first; x; x = x->next)
+                if (x->kind == NQ_COMMANDS) for (unsigned i = 0; i < x->signal_count; i++) if (x->signals[i].event == w->event) return 1;
+    return 0;
+}
 static void *nq_worker(void *unused) {
     (void)unused; pthread_setname_np("NVN queue replay"); { void mtl_pc_claim(void); mtl_pc_claim(); }   // its address-to-pool cache needs no thread-local lookup (nvn_mtl.m pc_tab)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
@@ -264,7 +277,10 @@ static void *nq_worker(void *unused) {
             // is its commit order. If another node becomes ready first, the release check below (pe_match) aborts it before that node is encoded. Other queues being
             // parked or streaming is therefore no hazard: OoT runs several queues a frame and each of its parks overlapped another queue's job (t326preenc3: 2123 of 2125).
             if (!pe_cmd_n && !cap_on && !nq_test_held && mtl_preenc_on()) {
-                nq_queue *pq = NULL; nq_job *pj = NULL, *cj = NULL; nq_node *pn = NULL, *cn = NULL; int retry = 0;
+                nq_queue *pq = NULL; nq_job *pj = NULL, *cj = NULL; nq_node *pn = NULL, *cn = NULL; int retry = 0, rank = 0;
+                // Pre-encode only the node whose wait no other queued node releases (nq_wait_dep), so that nothing else becomes ready first: the other parked queues wait
+                // behind it. A CPU-signalled event wait ranks first (OoT's frame-ready event: the CPU clears the lighting buffer, then signals); if every parked queue
+                // depends on another queue, nothing is pre-encoded
                 for (nq_queue *oq = nq_queues; oq; oq = oq->next) {
                     nq_job *oj = oq->first; nq_node *on = oj ? oj->first : NULL;
                     if (!on || (on->kind != NQ_EVENT && on->kind != NQ_SYNC)) continue;
@@ -274,11 +290,13 @@ static void *nq_worker(void *unused) {
                     nq_node *xn = on->next ? on->next : (xj ? xj->first : NULL);
                     if (!xn || xn->kind != NQ_COMMANDS || !xn->closed) continue;
                     int elig = !xn->ubq && !xn->b2tq && !xn->sbq && xn->bytes;
-                    if (!xn->preenc_tried) {   // each closed node counted once: ineligible (ubq/b2tq/sbq/no bytes) or tried
-                        mtl_preenc_scan(elig); xn->preenc_tried = 1;
-                        if (elig) { pq = oq; pj = oj; pn = on; cj = xj; cn = xn; retry = 0; break; }
-                    } else if (!pq && elig && xn == pe_retry_n && pe_retries < NQ_PREENC_RETRY_MAX) { pq = oq; pj = oj; pn = on; cj = xj; cn = xn; retry = 1; }
+                    if (!elig) { if (!xn->preenc_tried) { mtl_preenc_scan(0); xn->preenc_tried = 1; } continue; }   // each ineligible node (ubq/b2tq/sbq/no bytes) counted once
+                    if (nq_wait_dep(oq, on)) { mtl_preenc_qnote(4); continue; }
+                    int r = on->kind == NQ_EVENT ? 2 : 1, again = xn->preenc_tried;
+                    if (again && (xn != pe_retry_n || pe_retries >= NQ_PREENC_RETRY_MAX)) continue;
+                    if (r > rank) { pq = oq; pj = oj; pn = on; cj = xj; cn = xn; retry = again; rank = r; }
                 }
+                if (pq && !retry) { mtl_preenc_scan(1); cn->preenc_tried = 1; }
                 if (pq) {
                     if (retry) { pe_retries++; mtl_preenc_qnote(3); } else { pe_retry_n = NULL; pe_retries = 0; }
                     uint64_t pe_serial = pq->serial; int pe_origin = pq->origin; const uint8_t *pe_bytes = cn->bytes;
@@ -314,6 +332,11 @@ static void *nq_worker(void *unused) {
                 // Another node is about to be encoded ahead of the held one: drop the held encode so commit order stays encode order. Its node, still parked behind
                 // its wait when another queue ran, may be pre-encoded again on the next idle scan, on top of the state that node leaves
                 if (q != pe_q) { pe_retry_n = pe_cmd_n; mtl_preenc_qnote(1); } else mtl_preenc_qnote(2);
+                // Which queue was held, which ran first, and whether the held wait depended on a node still queued elsewhere (the ready one is still queued here)
+                if (q != pe_q && pe_q->first == pe_wait_j && pe_wait_j->first == pe_wait_n) {
+                    int dep = nq_wait_dep(pe_q, pe_wait_n);
+                    mtl_preenc_oq(pe_q->serial, q->serial, dep, pe_wait_n->kind == NQ_EVENT && !dep);
+                }
                 pthread_mutex_unlock(&nq_mu); dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
                 mtl_preenc_abort(6); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
                 pe_q = NULL; pe_wait_j = NULL; pe_wait_n = NULL; pe_cmd_j = NULL; pe_cmd_n = NULL;
