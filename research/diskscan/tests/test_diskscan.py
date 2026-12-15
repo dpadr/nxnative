@@ -1,158 +1,177 @@
-"""diskscan on a small tree built in a temporary folder (needs an APFS volume for the clone checks)."""
+#!/usr/bin/env python3
+"""diskscan top on small fixtures: ranking against an exhaustive stat walk, deadline with a hung root,
+pipes, empty matches, unreadable folders, the pause lock, interrupts, input errors (TOP.md acceptance)."""
+from __future__ import annotations
+
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-import diskscan  # noqa: E402
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOL = os.path.join(HERE, "diskscan.py")
+KB, MB = 1024, 1 << 20
 
-MB = 1 << 20
 
-
-def write(path, size, seed=0):
+def write(path, size):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
-        f.write(os.urandom(size))
+        f.write(os.urandom(min(size, 4096)) * (size // 4096) + os.urandom(size % 4096))
 
 
-class DiskscanTest(unittest.TestCase):
+def run(*args, env=None, timeout=30):
+    e = dict(os.environ, **(env or {}))
+    t0 = time.monotonic()
+    p = subprocess.run([sys.executable, TOOL, "top", *args], capture_output=True, text=True, env=e, timeout=timeout)
+    return p, time.monotonic() - t0
+
+
+def tsv(out):
+    lines = out.strip().splitlines()
+    assert lines[0] == "allocated\tlogical\tpath", lines[:1]
+    return [(int(a), int(s), p) for a, s, p in (ln.split("\t", 2) for ln in lines[1:])]
+
+
+class TopTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix="diskscan-test-")
-        t = cls.root = os.path.realpath(cls.tmp.name)
-        cls.apfs = diskscan.volume_of(t)["fs"] == "apfs"
-        # two app clones of one 4 MB binary, plus 1 MB private in the second
-        write(f"{t}/apps/A.app/Contents/MacOS/bin", 4 * MB)
-        os.makedirs(f"{t}/apps/B.app/Contents/MacOS")
-        subprocess.run(["cp", "-c", f"{t}/apps/A.app/Contents/MacOS/bin",
-                        f"{t}/apps/B.app/Contents/MacOS/bin"], check=True)
-        write(f"{t}/apps/B.app/Contents/extra", MB)
-        # a clone pair inside one item: deleting the item frees both
-        write(f"{t}/libs/lib1/a.metallib", 2 * MB)
-        subprocess.run(["cp", "-c", f"{t}/libs/lib1/a.metallib", f"{t}/libs/lib1/b.metallib"], check=True)
-        # a worktree, a venv, game data, a trace, a run, a capture, an unclassified folder
-        write(f"{t}/wt/feature/src/x.c", 64 * 1024)
-        open(f"{t}/wt/feature/.git", "w").write("gitdir: /elsewhere\n")
-        write(f"{t}/venv/lib/site.py", 1024)
-        open(f"{t}/venv/pyvenv.cfg", "w").write("home = /usr\n")
-        write(f"{t}/game/title.nsp", 512 * 1024)
-        write(f"{t}/traces/one.gputrace/data", 256 * 1024)
-        write(f"{t}/runs/r1/log.txt", 1024)
-        write(f"{t}/runs/r1/stats.tsv", 1024)
-        write(f"{t}/runs/c1/frames.tsv", 1024)
-        write(f"{t}/misc/deep/stuff.bin", 128 * 1024)
-        write(f"{t}/queue/snap/job1/run.sh", 1024)
-        write(f"{t}/ignored/big.bin", 64 * 1024)
-        # a folder the scan may not read (like a root-owned .Trashes) and a volume metadata folder
-        write(f"{t}/locked/inside.bin", 1024)
-        os.chmod(f"{t}/locked", 0)
-        write(f"{t}/.Trashes/501/gone.bin", 1024)
-        # an old app, mentioned in a job file
-        write(f"{t}/apps/Old.app/Contents/x", 64 * 1024)
-        old = time.time() - 3 * 86400
-        for dp, _, fns in os.walk(f"{t}/apps/Old.app"):
-            for fn in fns:
-                os.utime(os.path.join(dp, fn), (old, old))
-        os.makedirs(f"{t}/jobs")
-        open(f"{t}/jobs/pending.sh", "w").write(f"run {t}/apps/Old.app\n")
-        open(f"{t}/keep.txt", "w").write(f"{t}/wt/feature  # user pin\n")
-        cls.cfg = {
-            "machine": "testbox",
-            "roots": [{"path": t, "label": "test"}, {"path": f"{t}/does-not-exist"}],
-            "rules": [{"kind": "snap", "glob": "queue/snap/*"}, {"kind": "skip", "glob": "ignored"}],
-            "holds": {"recent_hours": 24, "keep_file": f"{t}/keep.txt", "mention_dirs": [f"{t}/jobs"]},
-            "min_item_gb": 0,
-            "clone_min_bytes": 256 * 1024,
-            "out_dir": f"{t}/out",
-        }
-        cfgp = f"{t}/cfg.json"
-        json.dump(cls.cfg, open(cfgp, "w"))
-        try:
-            assert diskscan.main(["scan", "--config", cfgp, "--no-throttle"]) == 0
-        finally:
-            os.chmod(f"{t}/locked", 0o755)
-        day = time.strftime("%Y-%m-%d")
-        cls.base = f"{t}/out/{day}-testbox"
-        cls.rep = json.load(open(cls.base + ".json"))
-        cls.by_path = {r["path"]: r for r in cls.rep["items"]}
+        cls.tmp = tempfile.TemporaryDirectory(prefix="diskscan-top-")
+        t = cls.t = os.path.realpath(cls.tmp.name)
+        write(f"{t}/a/big.bin", 3 * MB)
+        write(f"{t}/a/App.app/Contents/Resources/lib.img", 2 * MB)       # inside a bundle
+        write(f"{t}/a/x-work/runs/r1/trace.bin", 1 * MB + 512 * KB)       # priority folders
+        os.link(f"{t}/a/big.bin", f"{t}/a/big-link.bin")                  # hard link: one slot
+        with open(f"{t}/a/sparse.bin", "wb") as f:                        # sparse: small allocation
+            f.truncate(50 * MB)
+        subprocess.run(["cp", "-c", f"{t}/a/App.app/Contents/Resources/lib.img", f"{t}/a/clone.img"])
+        os.symlink(f"{t}/a/big.bin", f"{t}/a/link-to-big")               # symlinks skipped
+        write(f"{t}/a/node_modules/huge.bin", 4 * MB)                      # excluded by a skip rule
+        write(f"{t}/a/.Trashes/gone.bin", 4 * MB)                          # volume metadata folder
+        for i in range(30):
+            write(f"{t}/a/small/f{i}.txt", KB)
+        write(f"{t}/b/second.bin", 2 * MB + 256 * KB)
+        write(f"{t}/locked/inside.bin", 2 * MB)
+        cls.cfg = f"{t}/cfg.json"
+        with open(cls.cfg, "w") as f:
+            json.dump({"roots": [{"path": f"{t}/a"}, {"path": f"{t}/b"}, {"path": f"{t}/a/x-work"}],
+                       "rules": [{"kind": "skip", "glob": "node_modules"}],
+                       "pause_while": [f"{t}/pause.lock"]}, f)
 
     @classmethod
     def tearDownClass(cls):
+        os.chmod(f"{cls.t}/locked", 0o755)
         cls.tmp.cleanup()
 
-    def item(self, rel):
-        return self.by_path[os.path.join(self.root, rel)]
+    def exhaustive(self, roots, min_b, skip=("node_modules", ".Trashes")):
+        seen, rows = set(), []
+        for r in roots:
+            for dp, dns, fns in os.walk(r):
+                dns[:] = [d for d in dns if d not in skip]
+                for fn in fns:
+                    p = os.path.join(dp, fn)
+                    st = os.lstat(p)
+                    if not os.path.isfile(p) or os.path.islink(p) or (st.st_dev, st.st_ino) in seen:
+                        continue
+                    seen.add((st.st_dev, st.st_ino))
+                    if st.st_blocks * 512 >= min_b:
+                        rows.append((st.st_blocks * 512, st.st_size, p))
+        return {(a, s) for a, s, _ in rows}, len(rows)
 
-    def test_unreadable_and_system_dirs(self):
-        # an unreadable folder is logged and listed, and the scan goes on; .Trashes is never walked
-        self.assertEqual(self.rep["unreadable"], [os.path.join(self.root, "locked")])
-        self.assertFalse(any("/.Trashes" in r["path"] for r in self.rep["items"]))
-        self.assertIn("Unreadable folders", open(self.base + ".md").read())
+    def test_ranking_matches_exhaustive_walk(self):
+        p, _ = run("--config", self.cfg, "--min-mib", "1", "--seconds", "10")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        rows = tsv(p.stdout)
+        want, n = self.exhaustive([f"{self.t}/a", f"{self.t}/b"], MB)
+        self.assertEqual({(a, s) for a, s, _ in rows}, want)
+        self.assertEqual(len(rows), n)
+        paths = [r[2] for r in rows]
+        self.assertEqual(rows, sorted(rows, key=lambda r: (-r[0], r[2])))
+        self.assertFalse(any("node_modules" in x or ".Trashes" in x or x.endswith("link-to-big") for x in paths))
+        self.assertEqual(sum(x.endswith(("big.bin", "big-link.bin")) for x in paths), 1)   # hard link once
+        self.assertNotIn(f"{self.t}/a/sparse.bin", paths)
+        self.assertIn("Complete", p.stderr)
 
-    def test_small_files_skip_clone_lookup(self):
-        # a file under clone_min_bytes is never looked up: its real size is its allocated size
-        self.assertEqual(self.rep["clone_min_bytes"], 256 * 1024)
-        r = self.item("runs/r1")
-        self.assertEqual(r["real"], r["alloc"])
+    def test_no_clone_lookups(self):
+        with open(TOOL) as f:
+            src = f.read()
+        self.assertNotIn("getattrlist", src)
+        self.assertNotIn("PRIVATESIZE", src)
 
-    def test_classify(self):
-        t = self.root
-        want = {
-            "apps/A.app": "app", "apps/B.app": "app", "libs/lib1": "library", "wt/feature": "tree",
-            "venv": "protected", "game/*.nsp": "protected", "traces/one.gputrace": "trace",
-            "runs/r1": "run", "runs/c1": "capture", "queue/snap/job1": "snap", "misc/deep": "other",
-        }
-        for rel, kind in want.items():
-            self.assertEqual(self.item(rel)["kind"], kind, rel)
-        self.assertFalse(any("ignored" in p for p in self.by_path), "skip rule")
-        self.assertTrue(all(p.startswith(t) for p in self.by_path))
+    def test_hung_root_returns_healthy_result_by_deadline(self):
+        p, dt = run(f"{self.t}/a", f"{self.t}/b", "--min-mib", "1",
+                    env={"DISKSCAN_TOP_TEST_HANG": f"{self.t}/a"})
+        self.assertLess(dt, 5.5 + 1.0)   # 5 s default + cleanup, plus interpreter start on a loaded machine
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(f"{self.t}/b/second.bin", p.stdout)
+        self.assertIn("not finished (deadline)", p.stderr)
 
-    def test_clone_sizes(self):
-        if not self.apfs:
-            self.skipTest("not APFS")
-        a, b = self.item("apps/A.app"), self.item("apps/B.app")
-        self.assertEqual(a["alloc"], 4 * MB)
-        self.assertLess(a["frees"], 64 * 1024)          # its blocks are shared with B
-        self.assertGreaterEqual(b["frees"], MB)         # B's extra file is its own
-        self.assertAlmostEqual(a["real"] + b["real"], 5 * MB, delta=128 * 1024)
-        self.assertEqual(a["family"], b["family"])
-        fam = self.rep["families"][a["family"]]
-        self.assertAlmostEqual(fam["together"], 5 * MB, delta=128 * 1024)
-        lib = self.item("libs/lib1")
-        self.assertEqual(lib["alloc"], 4 * MB)
-        self.assertAlmostEqual(lib["frees"], 2 * MB, delta=64 * 1024)  # clone group wholly inside
-        self.assertEqual(lib["family"], -1)
+    def test_root_lists_queued_beyond_four_workers(self):
+        dirs = [f"{self.t}/a"] * 0 + [f"{self.t}/q{i}" for i in range(6)]
+        for d in dirs:
+            os.makedirs(d, exist_ok=True)
+        hang = {"DISKSCAN_TOP_TEST_HANG": dirs[0]}
+        p, _ = run(*dirs, "--seconds", "1.5", env=hang)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("6/6 roots started", p.stderr)   # five fast ones finish and free their slots
 
-    def test_holds(self):
-        self.assertIn("keep list", self.item("wt/feature")["holds"])
-        self.assertFalse(self.item("wt/feature")["candidate"])
-        old = self.item("apps/Old.app")
-        self.assertEqual(old["holds"], ["named in a job file"])
-        self.assertTrue(any(h.startswith("modified") for h in self.item("apps/A.app")["holds"]))
-        self.assertEqual(self.item("venv")["holds"], [])  # kept kinds carry no holds
-        self.assertFalse(self.item("venv")["candidate"])
+    def test_empty_matches(self):
+        p, _ = run(f"{self.t}/a/small", "--min-mib", "1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(tsv(p.stdout), [])
+        self.assertIn("try a lower --min-mib", p.stderr)
+        self.assertIn("30 files checked", p.stderr)
 
-    def test_outputs(self):
-        md = open(self.base + ".md").read()
-        for s in ("## Volumes", "## Candidates", "## Clone families", "## Held", "B.app"):
-            self.assertIn(s, md)
-        tsv = open(self.base + ".tsv").read().splitlines()
-        self.assertEqual(tsv[0].split("\t"), diskscan.TSV_COLS)
-        self.assertEqual(len(tsv) - 1, len(self.rep["items"]))
-        self.assertEqual(len(self.rep["roots"]), 1)
+    def test_min_mib_zero_lists_small_files(self):
+        p, _ = run(f"{self.t}/a/small", "--min-mib", "0", "--limit", "5")
+        self.assertEqual(len(tsv(p.stdout)), 5)
 
-    def test_combine_dedups_volume(self):
-        r2 = dict(self.rep, machine="otherbox", started="2099-01-01T00:00:00")
-        p2 = os.path.join(self.root, "out", "other.json")
-        json.dump(r2, open(p2, "w"))
-        out = diskscan.combine([self.base + ".json", p2], os.path.join(self.root, "out"))
-        md = open(out).read()
-        self.assertIn("otherbox", md)
-        self.assertNotIn("| testbox |", md)
+    def test_unreadable_folder_is_partial(self):
+        os.chmod(f"{self.t}/locked", 0)
+        try:
+            p, _ = run(f"{self.t}/locked", f"{self.t}/b", "--min-mib", "1")
+        finally:
+            os.chmod(f"{self.t}/locked", 0o755)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("unreadable", p.stderr)
+        self.assertIn(f"{self.t}/b/second.bin", p.stdout)
+
+    def test_pause_lock_returns_at_once(self):
+        open(f"{self.t}/pause.lock", "w").close()
+        try:
+            p, dt = run("--config", self.cfg)
+        finally:
+            os.remove(f"{self.t}/pause.lock")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("pause lock present", p.stderr)
+        self.assertLess(dt, 3)
+
+    def test_root_narrows_config_and_rejects_outside(self):
+        p, _ = run("--config", self.cfg, "--root", f"{self.t}/a/x-work", "--min-mib", "1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([r[2] for r in tsv(p.stdout)], [f"{self.t}/a/x-work/runs/r1/trace.bin"])
+        p, _ = run("--config", self.cfg, "--root", "/usr")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("outside", p.stderr)
+
+    def test_input_errors(self):
+        self.assertEqual(run()[0].returncode, 2)                                   # nothing to search
+        self.assertEqual(run(f"{self.t}/a", "--config", self.cfg)[0].returncode, 2)   # both forms
+        self.assertEqual(run(f"{self.t}/nope")[0].returncode, 2)                   # no usable root
+
+    def test_interrupt_prints_ranking(self):
+        p = subprocess.Popen([sys.executable, TOOL, "top", f"{self.t}/a", f"{self.t}/b", "--min-mib", "1",
+                              "--seconds", "20"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=dict(os.environ, DISKSCAN_TOP_TEST_HANG=f"{self.t}/a"))
+        time.sleep(1.5)
+        p.send_signal(signal.SIGINT)
+        out, err = p.communicate(timeout=5)
+        self.assertEqual(p.returncode, 130)
+        self.assertIn(f"{self.t}/b/second.bin", out)
+        self.assertIn("Interrupted", err)
 
 
 if __name__ == "__main__":
