@@ -6,6 +6,8 @@ It is not an emulator: the game's own code runs directly on the Apple chip, with
 
 [Games](#games) · [Community front ends](#community-front-ends) · [Requirements](#requirements) · [How to play](#how-to-play) · [Discussions](#discussions) · [For developers](#for-developers)
 
+The [research toolkit](research/README.md) includes Mac benchmarks for [shared guest memory and frame time](research/uma/performance/README.md) and [buffer-backed Metal textures](research/textures/README.md).
+
 ## Games
 
 Browse the community [Game Compatibility List](https://heyflorin.github.io/nx-game-list/) ([source](https://github.com/heyflorin/nx-game-list)) to filter games by platform and status or check your own games folder against the expected updates.

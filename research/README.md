@@ -67,6 +67,8 @@ Kept for their method and numbers, not maintained; their scripts carry the paths
 | Folder | Question and answer |
 |---|---|
 | [raw-lookup-ab](raw-lookup-ab/README.md) | Does a cheaper raw-VA lookup body cut spill? No: the non-inlined call is the cost (T-350) |
+| [uma](uma/README.md) | Does sharing guest memory improve frame time? The [OoT pilot](uma/performance/README.md) showed no measurable speedup with flat backing, and system-wide wired memory nearly doubled (T-349) |
+| [textures](textures/README.md) | How fast are buffer-backed textures? Linear views had higher median dispatch times relative to the paired private controls in all six M2 test cases (T-356) |
 
 ## Conventions
 
