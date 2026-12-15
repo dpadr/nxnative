@@ -7,6 +7,7 @@ Measurement, capture and analysis tools for nxnative hosts. They are not part of
 | [abstats](abstats/README.md) | A/B statistics for host runs: block reports, in-run toggles, model fit, clock gates |
 | [census](census/) | Shader census library and the t200 driver |
 | [frame-capture](frame-capture/README.md) | DM_NVN_CMDLOG frame capture (host patches), GPU counter and shader-profiler joins, per-pass timeline and pass census |
+| [diskscan](diskscan/README.md) | Disk use net of APFS clones: what can be freed, clone families, holds; never deletes |
 | [fsbench](fsbench/README.md) | One translated shader compiled and timed alone: stats, vstats, cstats, mstats, stats-batch, run; in-game function constants; pair runner |
 | [gpustate](gpustate/README.md) | GPU busy from Metal System Trace, clock, power, heat and run conditions |
 | [memstats](memstats/README.md) | Guest pager census, frame-bundle memory, resource churn |
