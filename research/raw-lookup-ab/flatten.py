@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # T-350 (author 12-14): flatten main/b3 libraries for the Air job (runs on the iMac in ~/kit/t350). Per game: keys whose _b.metallib differs between arms (+ force list),
-# copy <key>_* files to flat/<game>/<arm>/, write flat/manifest.tsv: game key stage entry tg same|diff. ext.py
+# copy <key>_* files to flat/<game>/<arm>/, write flat/manifest.tsv: game key stage entry tg same|diff. flatten.py
 import sys, os, glob, json, shutil, filecmp
 sys.path.insert(0, os.path.expanduser("~/kit/t350/main/dm/tools")); import shader_lib
 T = os.path.expanduser("~/kit/t350"); F = T + "/flat"; shutil.rmtree(F, ignore_errors=True); os.makedirs(F)

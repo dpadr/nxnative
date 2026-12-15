@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """T-350 (raw-lookup-cost) Air quick job: AGX stats and pixel bit-exactness of main vs B3 libraries (author 12-14).
-t350_air.py <lib root> <out dir> [--fsbench BIN] [--sample N] [--seed S] [--only-keys FILE] [--no-run]
-<lib root>/manifest.tsv rows: game key stage entry tg same|diff (iMac ext.py); libraries in <lib root>/<game>/<arm>/<key>_b.{metallib,metal,json}.
+compare.py <lib root> <out dir> [--fsbench BIN] [--sample N] [--seed S] [--only-keys FILE] [--no-run]
+<lib root>/manifest.tsv rows: game key stage entry tg same|diff (flatten.py, on the iMac); libraries in <lib root>/<game>/<arm>/<key>_b.{metallib,metal,json}.
 1. Stats, FSBENCH_FC = IN_GAME_FC (fsbench_fc.py): every row of dk/sr/orb/prag, OoT's forced rows (scene keys, #3524) and N seeded random OoT diff rows
    (OoT's raw shaders are mostly copies of one template). ps -> stats, vs -> vstats, cs -> cstats (FSBENCH_MAXTG = threadgroup size), ms -> mstats <lib> -
    (null fragment). One stats-batch per arm; a timed-out line restarts the batch after it. Writes stats.tsv: game key stage arm regs spill instr + raw text.
