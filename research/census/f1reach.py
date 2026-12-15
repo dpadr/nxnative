@@ -7,7 +7,7 @@ FL = re.compile(r'^\s*float (_\d+) = (_\d+) \? 0\.0 : (.+);$')
 import os
 def sources(args):   # .metal files, or --lib <library .img or dir> [tools dir]: every <key>_b.metal of a library (T-204 full-library certification)
     if args[:1] == ['--lib']:
-        sys.path.insert(0, args[2] if len(args) > 2 else os.environ.get('T193_TOOLS', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'dm', 'tools'))); import shader_lib
+        sys.path.insert(0, args[2] if len(args) > 2 else os.environ.get('CENSUS_TOOLS', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'dm', 'tools'))); import shader_lib
         v = shader_lib.view(args[1])
         for q in sorted(v.iterdir()):
             if q.name.endswith('_b.metal'): yield q.name[:16], q.read_bytes().decode(errors='replace')
