@@ -17,7 +17,7 @@ Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.
 | Whether B beat A in game, with an interval | [abstats](abstats/README.md) | run folders |
 | How hard the GPU worked, at what clock, power and heat, and what else was going on | [gpustate](gpustate/README.md) | run folder + Metal System Trace |
 | Where the process's memory is, and what the pager or residency sets cost | [memstats](memstats/README.md) | run folder |
-| What can be deleted to free disk, net of APFS clones | [diskscan](diskscan/README.md) | the disks |
+| Which files are taking the disk space | [diskscan](diskscan/README.md) | folders you name |
 
 ## How they fit together
 
@@ -58,7 +58,7 @@ A frame-time question starts at the other end: a run, then frame-capture (which 
 
 | Folder | What it does |
 |---|---|
-| [diskscan](diskscan/README.md) | Disk use net of APFS clones, clone families, what still needs an item; read-only |
+| [diskscan](diskscan/README.md) | The largest files under the folders you name, ranked within seconds; read-only |
 
 ### Experiment records
 
