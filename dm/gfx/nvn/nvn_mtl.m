@@ -35971,6 +35971,15 @@ void mtl_preenc_abort(int reason) {
     g_preenc_active = 0;
     g_preenc_held = 0;
     g_preenc_bail = PREENC_BAIL_NONE;
+    // Clear deferred per-pass/per-submission lists BEFORE ending encoders and dropping g_gml_writebacks:
+    // g_gmem_slots[] holds unretained (__bridge void *) pointers into g_gml_writebacks (NvGmlLog) and
+    // pointers into g_sub_arenas; leaving g_gmem_nslots non-zero caused gmem_commit_patch() on the next
+    // submission to dereference freed NvGmlLog objects (SIGBUS in objc_release).
+    g_gmem_nslots = 0;
+    for (int i = 0; i < g_ndraw_copy; i++) g_draw_copy[i] = (draw_copy){0};
+    g_ndraw_copy = 0;
+    g_nbcrt = 0; g_nrtm = 0; g_nbcp = 0; g_nua_pend = 0; g_nrtmd = 0; g_imfit_npend = 0;
+    g_nlc = 0; g_unb = 0; g_mrun.n = 0; g_b2b_n = 0; g_b2b_over = 0;
     if (g_tf_enc) tf_pass_end();
     if (g_enc) rp_end();
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
@@ -35999,13 +36008,14 @@ void mtl_preenc_abort(int reason) {
     g_gb_cur = nil;
     g_arena_epoch++;
     seg_clk_put(g_sclk); g_sclk = NULL;
+    vis_clear();
     g_vis_ring_i = -1;
     if (g_vis && !vis_in_ring(g_vis)) defer_obj_release(g_vis);
     g_vis = nil; g_vis_n = 0; g_vis_cur = -1;
     g_npost = 0; g_commit_blocks = nil; g_gml_writebacks = nil;
     g_cut_copy = 0; g_ts_pend = -1;
-    g_nlc = 0; g_unb = 0; g_mrun.n = 0; g_b2b_n = 0; g_b2b_over = 0; g_ndraw_copy = 0; g_nrtmd = 0;
     pend_reset();
+    g_gmem_nslots = 0;
     atomic_store(&g_sub_open, 0);
     if (g_sub_pool) { objc_autoreleasePoolPop(g_sub_pool); g_sub_pool = NULL; }
     S = g_preenc_cp.s_save;
