@@ -11,7 +11,7 @@ typedef struct nq_signal { volatile uint32_t *event; unsigned mode; uint32_t val
 typedef struct nq_node {
     struct nq_node *next;
     uint8_t *bytes; size_t length, capacity;
-    unsigned kind, mode, closed, waiting, pending_wait; volatile uint32_t *event; uint32_t value;
+    unsigned kind, mode, closed, waiting, pending_wait, preenc_tried; volatile uint32_t *event; uint32_t value;
     uint64_t wait_fence, event_predecessor, wait_since; unsigned wait_kind, wait_said, wait_present; const sync_t *sync_source; nq_receipt *receipt, *next_receipt;
     nq_signal *signals; unsigned signal_count;   // NQ_COMMANDS: every event signal it records, in order (nq_event_issued at its commit)
     tex_t texture; double period; int crop[4]; unsigned present_flags;   // NQ_PRESENT: HDR and origin when the game queued the frame
@@ -193,16 +193,40 @@ static void nq_cost_end(nq_cost c) {
     atomic_fetch_add(&g_sub_instr,ins-c.instr); atomic_fetch_add(&g_cum_sub_instr,ins-c.instr);
     atomic_fetch_add(&g_cum_sub_cyc,cyc-c.cycles); atomic_fetch_add(&g_cum_sub_sys_ns,thr_sys_ns()-c.sys);
 }
+int mtl_preenc_on(void);
+int mtl_preenc_begin(uint64_t queue_serial);
+int mtl_preenc_finish_encode(void);
+uint64_t mtl_preenc_commit(uint64_t ready_ns, uint64_t next_frame);
+void mtl_preenc_abort(int reason);
 static void *nq_worker(void *unused) {
     (void)unused; pthread_setname_np("NVN queue replay"); { void mtl_pc_claim(void); mtl_pc_claim(); }   // its address-to-pool cache needs no thread-local lookup (nvn_mtl.m pc_tab)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
     void *rt=nvn_rt_join("queue replay thread");   // it carries the frame's submissions: it declares the frame's deadline too (hle_nvn.c rt_tick)
     uint64_t frame=UINT64_MAX;
+    static int cap_on = -1;
+    if (cap_on < 0) { const char *e = getenv("DM_NVN_CAPTURE"); cap_on = e && *e; }
+    nq_queue *pe_q = NULL; nq_job *pe_wait_j = NULL, *pe_cmd_j = NULL; nq_node *pe_wait_n = NULL, *pe_cmd_n = NULL;
     for(;;) {
         pthread_mutex_lock(&nq_mu); nq_queue *q=NULL; nq_node *n=NULL; nq_job *j=NULL;
         for(;;) {
         scan_again:;
-            if(nq_test_held) { pthread_cond_wait(&nq_cv,&nq_mu); continue; }
+            if(nq_test_held) {
+                if (pe_cmd_n) {
+                    pthread_mutex_unlock(&nq_mu); dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
+                    mtl_preenc_abort(6); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu); pthread_mutex_lock(&nq_mu);
+                    pe_q = NULL; pe_wait_j = NULL; pe_wait_n = NULL; pe_cmd_j = NULL; pe_cmd_n = NULL;
+                }
+                pthread_cond_wait(&nq_cv,&nq_mu); continue;
+            }
+            if (pe_cmd_n) {
+                int other_active = 0;
+                for (nq_queue *oq = nq_queues; oq; oq = oq->next) if (oq != pe_q && oq->first && (oq->first->first || oq->first->open)) { other_active = 1; break; }
+                if (other_active) {
+                    pthread_mutex_unlock(&nq_mu); dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
+                    mtl_preenc_abort(6); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu); pthread_mutex_lock(&nq_mu);
+                    pe_q = NULL; pe_wait_j = NULL; pe_wait_n = NULL; pe_cmd_j = NULL; pe_cmd_n = NULL;
+                }
+            }
             int mapped_event_wait=0;
             for(q=nq_queues;q;q=q->next) {
                 j=q->first; if(!j) continue; n=j->first;
@@ -239,10 +263,85 @@ static void *nq_worker(void *unused) {
                 break;
             }
             if(q) break;
+            if (!pe_cmd_n && !cap_on && !nq_test_held && mtl_preenc_on()) {
+                nq_queue *pq = NULL; int nactive = 0;
+                for (nq_queue *oq = nq_queues; oq; oq = oq->next) if (oq->first && (oq->first->first || oq->first->open)) { pq = oq; nactive++; }
+                if (nactive == 1 && pq && pq->first && pq->first->first) {
+                    nq_job *pj = pq->first; nq_node *pn = pj->first;
+                    if (pn->kind == NQ_EVENT || pn->kind == NQ_SYNC) {
+                        nq_job *cj = pn->next ? pj : (!pj->open && pj->next ? pj->next : NULL);
+                        nq_node *cn = pn->next ? pn->next : (cj ? cj->first : NULL);
+                        if (cn && cn->kind == NQ_COMMANDS && cn->closed && !cn->preenc_tried && !cn->ubq && !cn->b2tq && !cn->sbq && cn->bytes) {
+                            cn->preenc_tried = 1;
+                            uint64_t pe_serial = pq->serial; int pe_origin = pq->origin; const uint8_t *pe_bytes = cn->bytes;
+                            pthread_mutex_unlock(&nq_mu);
+                            dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
+                            dm_host_work++; mtl_prepare(); dm_host_work--;
+                            gfx_enter();
+                            mtl_queue_activate(pe_serial); mtl_set_queue_origin_lower_left(pe_origin);
+                            int ok = mtl_preenc_begin(pe_serial);
+                            if (ok) { mtl_exec_rest(NULL, 0); mtl_exec(pe_bytes); ok = mtl_preenc_finish_encode(); }
+                            if (!ok) mtl_preenc_abort(0);
+                            gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
+                            pthread_mutex_lock(&nq_mu);
+                            if (ok) { pe_q = pq; pe_wait_j = pj; pe_wait_n = pn; pe_cmd_j = cj; pe_cmd_n = cn; }
+                            goto scan_again;
+                        }
+                    }
+                }
+            }
             // NVN events can also be changed by plain stores through mapped pool memory.
             // A bounded notification poll only while such a word is awaited complements API/callback wakes.
             if(mapped_event_wait) { struct timespec tick={0,1000000}; pthread_cond_timedwait_relative_np(&nq_cv,&nq_mu,&tick); }
             else pthread_cond_wait(&nq_cv,&nq_mu);
+        }
+        uint64_t fence=0, present=0, copy=0;
+        nq_node *b_head=NULL, *b_tail=NULL;
+        nq_job *j_head=NULL, *j_tail=NULL;
+        if (pe_cmd_n) {
+            int pe_match = q == pe_q && j == pe_wait_j && n == pe_wait_n &&
+                !(n->kind == NQ_SYNC && n->wait_kind == NVN_SYNC_GL) &&
+                !(n->kind == NQ_SYNC && n->wait_present && n->receipt) &&
+                ((pe_cmd_j == j && n->next == pe_cmd_n) ||
+                 (pe_cmd_j != j && !n->next && !j->open && j->next == pe_cmd_j && pe_cmd_j->first == pe_cmd_n));
+            if (!pe_match) {
+                pthread_mutex_unlock(&nq_mu); dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
+                mtl_preenc_abort(6); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
+                pe_q = NULL; pe_wait_j = NULL; pe_wait_n = NULL; pe_cmd_j = NULL; pe_cmd_n = NULL;
+                continue;
+            }
+            j->first = n->next; if (!j->first) j->last = NULL;
+            pe_cmd_j->first = pe_cmd_n->next; if (!pe_cmd_j->first) pe_cmd_j->last = NULL;
+            if (q->next) { nq_queue **link = &nq_queues; while (*link != q) link = &(*link)->next; *link = q->next; nq_queue *tail = nq_queues; while (tail->next) tail = tail->next; tail->next = q; q->next = NULL; }
+            if (n->kind == NQ_SYNC || n->kind == NQ_EVENT) {
+                uint64_t f = n->wait_fence;
+                if (n->receipt && n->receipt->fence > f) f = n->receipt->fence;
+                if (n->next_receipt && n->next_receipt->fence > f) f = n->next_receipt->fence;
+                if (f > q->physical) q->physical = f;
+            }
+            if ((n->kind == NQ_SYNC || n->kind == NQ_EVENT) && n->wait_since) q->wait_passed = guest_ns();
+            nq_job *cmd_j = pe_cmd_j; nq_node *cmd_n = pe_cmd_n;
+            pe_q = NULL; pe_wait_j = NULL; pe_wait_n = NULL; pe_cmd_j = NULL; pe_cmd_n = NULL;
+            pthread_mutex_unlock(&nq_mu);
+            n->next = cmd_n; cmd_n->next = NULL;
+            b_head = n; b_tail = cmd_n;
+            nvn_rt_tick(rt);
+            dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
+            gfx_enter(); nq_cost cost = nq_cost_begin();
+            uint64_t ready_ns = cmd_j->submitted > q->wait_passed ? cmd_j->submitted : q->wait_passed;
+            nvn_ft_poll();
+            fence = mtl_preenc_commit(ready_ns, cmd_j->frame);
+            if (fence) { frame = cmd_j->frame; }
+            else {
+                if (frame != cmd_j->frame) { frame = cmd_j->frame; mtl_set_frame(frame); }
+                mtl_queue_activate(q->serial); mtl_set_queue_origin_lower_left(q->origin);
+                mtl_sub_begin(); mtl_sub_ready(ready_ns); nvn_ft_poll();
+                mtl_exec_rest(NULL, 0);
+                mtl_exec(cmd_n->bytes);
+                fence = mtl_sub_commit();
+            }
+            nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
+            goto post_commit;
         }
         j->first=n->next; if(!j->first) j->last=NULL;
         // Round-robin ready queues: a continually fed independent producer cannot starve another queue.
@@ -261,9 +360,7 @@ static void *nq_worker(void *unused) {
         if(n->kind==NQ_FENCE) nq_publish(n->receipt,q->physical);
         pthread_mutex_unlock(&nq_mu);
         if(wait_phys || wait_copy) mtl_present_wait_texture(wait_phys,wait_copy);
-        uint64_t fence=0, present=0, copy=0;
-        nq_node *b_head=n, *b_tail=n; n->next=NULL;
-        nq_job *j_head=NULL, *j_tail=NULL;
+        b_head=n; b_tail=n; n->next=NULL;
         if(n->kind==NQ_COMMANDS || n->kind==NQ_PRESENT || wait_gl) {
             nvn_rt_tick(rt);
             dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush();
@@ -281,8 +378,6 @@ static void *nq_worker(void *unused) {
                 // submission so games that submit one draw per nvnQueueSubmitCommands (e.g. Wii U GX2 ports like
                 // Pikmin 3 Deluxe, ~1,850 submits/frame) keep a single open render pass instead of splitting and
                 // reloading/storing attachments on every submit.
-                static int cap_on = -1;
-                if (cap_on < 0) { const char *e = getenv("DM_NVN_CAPTURE"); cap_on = e && *e; }
                 uint64_t handle=(uintptr_t)n->bytes;
                 nvn_cap_submit(1,&handle);
                 mtl_sub_begin(); mtl_sub_ready(j->submitted>q->wait_passed?j->submitted:q->wait_passed); nvn_ft_poll();
@@ -316,6 +411,7 @@ static void *nq_worker(void *unused) {
             }
             nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
         }
+        post_commit:;
         for (nq_node *cur = b_head; cur; cur = cur->next) {
             if(cur->ubq) { mtl_ubq_release(cur->ubq, fence); cur->ubq=NULL; }
             if(cur->b2tq) { mtl_b2tq_release(cur->b2tq, fence); cur->b2tq=NULL; }
