@@ -231,6 +231,7 @@ class Scanner:
         self.files = self.errors = 0
         self.blocked = []
         self.unreadable = []
+        self.t_start = self.last_progress = time.time()
         self.volumes = {}
         self.roots = []
         self.paused_s = 0.0
@@ -241,7 +242,7 @@ class Scanner:
         while any(os.path.exists(p) for p in self.pause):
             if t is None:
                 t = time.time()
-                self.log("PAUSE (lock present) " + time.strftime("%H:%M:%S"))
+                self.log("PAUSE (" + ", ".join(p for p in self.pause if os.path.exists(p)) + ") " + time.strftime("%H:%M:%S"))
             time.sleep(30)
         if t is not None:
             self.paused_s += time.time() - t
@@ -280,7 +281,11 @@ class Scanner:
         priv, cid, rc = None, None, None
         if alloc >= self.clone_min:   # small files: no clone lookup, counted at their allocated size
             try:
+                t0 = time.time()
                 priv, cid, rc = apfs_attrs(path)
+                dt = time.time() - t0
+                if dt >= 5:   # APFS works out a file's private size from its extents: slow for big, fragmented files
+                    self.log(f"SLOW clone lookup {dt:.0f} s ({alloc / GB:.1f} GB): {path}")
             except OSError:
                 self.errors += 1
         if priv is None:
@@ -302,7 +307,10 @@ class Scanner:
         self.files += 1
         if self.files % 20000 == 0:
             self.gate()
-            self.log(f"{self.files} files")
+        now = time.time()
+        if now - self.last_progress >= 30:   # a line every 30 s, so a slow or stuck scan shows where it is
+            self.last_progress = now
+            self.log(f"{self.files} files, {self.files / max(now - self.t_start, 1):.0f}/s, at {os.path.dirname(path)}")
 
     def scan_root(self, root, report_only=False, label=None):
         root = os.path.realpath(os.path.expanduser(root))
