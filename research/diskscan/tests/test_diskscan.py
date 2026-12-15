@@ -66,6 +66,7 @@ class DiskscanTest(unittest.TestCase):
             "rules": [{"kind": "snap", "glob": "queue/snap/*"}, {"kind": "skip", "glob": "ignored"}],
             "holds": {"recent_hours": 24, "keep_file": f"{t}/keep.txt", "mention_dirs": [f"{t}/jobs"]},
             "min_item_gb": 0,
+            "clone_min_bytes": 256 * 1024,
             "out_dir": f"{t}/out",
         }
         cfgp = f"{t}/cfg.json"
@@ -91,6 +92,12 @@ class DiskscanTest(unittest.TestCase):
         self.assertEqual(self.rep["unreadable"], [os.path.join(self.root, "locked")])
         self.assertFalse(any("/.Trashes" in r["path"] for r in self.rep["items"]))
         self.assertIn("Unreadable folders", open(self.base + ".md").read())
+
+    def test_small_files_skip_clone_lookup(self):
+        # a file under clone_min_bytes is never looked up: its real size is its allocated size
+        self.assertEqual(self.rep["clone_min_bytes"], 256 * 1024)
+        r = self.item("runs/r1")
+        self.assertEqual(r["real"], r["alloc"])
 
     def test_classify(self):
         t = self.root
