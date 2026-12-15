@@ -1,0 +1,12 @@
+70 480 direct vs private +9.57%, repeat absolute median 0.13%
+  median us private/linear/repeat 7.8125 8.5938 7.8125; vs mean of controls +9.54%; max repeat 0.33%; slower than both 12/12
+70 640 direct vs private +22.58%, repeat absolute median 1.52%
+  median us private/linear/repeat 11.2500 13.4557 11.1953; vs mean of controls +22.03%; max repeat 47.96%; slower than both 11/12
+70 1440 direct vs private +71.14%, repeat absolute median 2.39%
+  median us private/linear/repeat 46.4766 80.1094 47.2786; vs mean of controls +70.49%; max repeat 6.29%; slower than both 12/12
+92 480 direct vs private +104.08%, repeat absolute median 0.29%
+  median us private/linear/repeat 2.6823 5.4688 2.6875; vs mean of controls +94.84%; max repeat 20.97%; slower than both 12/12
+92 640 direct vs private +75.43%, repeat absolute median 0.41%
+  median us private/linear/repeat 3.7969 6.6562 3.7969; vs mean of controls +62.16%; max repeat 198.49%; slower than both 11/12
+92 1440 direct vs private +72.38%, repeat absolute median 1.68%
+  median us private/linear/repeat 50.9427 88.4896 49.9922; vs mean of controls +71.36%; max repeat 5.16%; slower than both 12/12
