@@ -70,10 +70,11 @@ import re
 import sys
 from typing import NoReturn
 
-# Lives in research/census/; the chain tools it imports stay in the repo's dm/.
+# Lives in research/census/; the chain tools it imports stay in the repo's dm/. CENSUS_TOOLS names another
+# checkout's dm/tools instead (one whose shader_lib reads the library's format; census_game.sh sets it on a remote Mac).
 _REPO_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
-_TOOLS_DIR = os.path.join(_REPO_DIR, 'dm', 'tools')
-_GFX_TOOLS_DIR = os.path.join(_REPO_DIR, 'dm', 'gfx', 'tools')
+_TOOLS_DIR = os.environ.get('CENSUS_TOOLS') or os.path.join(_REPO_DIR, 'dm', 'tools')
+_GFX_TOOLS_DIR = os.path.join(os.path.dirname(os.path.normpath(_TOOLS_DIR)), 'gfx', 'tools')
 for _d in (_TOOLS_DIR, _GFX_TOOLS_DIR):
     if _d not in sys.path:
         sys.path.insert(0, _d)

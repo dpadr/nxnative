@@ -1,18 +1,77 @@
 # Research tools
 
-Measurement, capture and analysis tools for nxnative hosts. They are not part of the upstream build. Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.py`). Host-side patches are kept as format-patch files together with their base commit.
+Tools for finding out where time, memory and code go when nxnative runs a Switch game on a Mac, and for checking whether a change helps before it goes upstream. They measure; they do not ship. None of them is part of the nxnative build, and the host changes some of them need are kept here as patches instead of on `main`.
+
+Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.py`). Paths are arguments or environment variables; no tool has a default path into a game folder. Python 3.9+ and the standard library unless a README says otherwise.
+
+## Start from the question
+
+| You want to know | Use | Reads |
+|---|---|---|
+| How many shaders a translator change would touch, in which games and stages | [census](census/README.md) | a built shader library |
+| How much bigger the translation is than the guest code, and where it grows | [shaderstats](shaderstats/README.md), [layer-ledger](layer-ledger/README.md) | library + guest packages (+ a capture for layer-ledger) |
+| What a change costs in one hot shader, and whether its output is identical | [fsbench](fsbench/README.md) | one shader from a library + a scene |
+| Whether a vertex-output strip rule is exact, and what it reaches | [outscan](outscan/outscan.py) | a library (docstring) |
+| What dmhost asks Metal for, draw by draw, without changing the host | [mtlshim](mtlshim/README.md) | a running dmhost |
+| Where every GPU nanosecond of a frame goes, pass by pass | [frame-capture](frame-capture/README.md) | a capture run (host patches) |
+| Whether B beat A in game, with an interval | [abstats](abstats/README.md) | run folders |
+| How hard the GPU worked, at what clock, power and heat, and what else was going on | [gpustate](gpustate/README.md) | run folder + Metal System Trace |
+| Where the process's memory is, and what the pager or residency sets cost | [memstats](memstats/README.md) | run folder |
+| What can be deleted to free disk, net of APFS clones | [diskscan](diskscan/README.md) | the disks |
+
+## How they fit together
+
+A shader idea usually goes through these steps, each cheaper than the next and each a gate:
+
+```
+ idea ──► census ──────────► shaderstats / layer-ledger ──► fsbench ───────────► in-game A/B ───────────► PR
+          how far it         how the code changes,          what it costs in      abstats verdict,
+          reaches (static,   layer by layer                 the hot shaders,      gpustate conditions,
+          every shader)                                     output bit-exact      frame-capture for where
+```
+
+A frame-time question starts at the other end: a run, then frame-capture (which passes), gpustate (was the GPU busy, at what clock), memstats (paging), then the shader tools for the passes that matter.
+
+## Folders
+
+### Shaders, offline (no game runs)
 
 | Folder | What it does |
 |---|---|
-| [abstats](abstats/README.md) | A/B statistics for host runs: block reports, in-run toggles, model fit, clock gates |
-| [census](census/README.md) | Whole-library shader census: idiom counts per translated shader (incl. phi locals), F1 reach, the t200 driver and the per-game corpus summary |
-| [frame-capture](frame-capture/README.md) | DM_NVN_CMDLOG frame capture (host patches), GPU counter and shader-profiler joins, per-pass timeline and pass census |
-| [diskscan](diskscan/README.md) | Disk use net of APFS clones: what can be freed, clone families, holds; never deletes |
-| [fsbench](fsbench/README.md) | One translated shader compiled and timed alone: stats, vstats, cstats, mstats, stats-batch, run; in-game function constants; pair runner |
-| [gpustate](gpustate/README.md) | GPU busy from Metal System Trace, clock, power, heat and run conditions |
-| [memstats](memstats/README.md) | Guest pager census, frame-bundle memory, resource churn |
-| [mtlshim](mtlshim/README.md) | Metal interposer for an unmodified dmhost: per-draw pipeline recipes |
-| [outscan](outscan/outscan.py) | Static reach of an exact vertex-output strip rule (docstring) |
-| [shaderstats](shaderstats/README.md) | Static shader size and shape, guest code against its translation |
+| [census](census/README.md) | Counts translator idioms in every shader of a library (including phi locals and FTZ flushes), one driver per game, and the per-game corpus summary |
+| [shaderstats](shaderstats/README.md) | Static size and shape: AIR instructions per guest instruction, SASS mix against MSL idioms, raw-lookup tags |
+| [layer-ledger](layer-ledger/README.md) | One row per shader and layer, SASS → Ryujinx IR → SPIR-V → MSL → AIR → AGX, to see where a shader grows; IR dump patch for a research copy of the translator |
+| [fsbench](fsbench/README.md) | Compiles and times one translated shader alone on a full-screen draw; compiler stats (pixel, vertex, compute, mesh), variants checked for identical output |
+| [outscan](outscan/outscan.py) | Static reach of an exact vertex-output strip rule |
 
-Paths are arguments or environment variables, documented in each README. No tool has a default path that points into a game folder.
+### Runs on the Mac host
+
+| Folder | What it does |
+|---|---|
+| [frame-capture](frame-capture/README.md) | `DM_NVN_CMDLOG` capture of a frame window: every command-buffer operation, GPU timestamps per encoder, CPU encode and submit, GPU counters; joined into a per-pass timeline. Host side as patches |
+| [abstats](abstats/README.md) | A/B verdicts from host runs: separate-run blocks, in-run toggles (`DM_AB`), the window model, clock gates |
+| [gpustate](gpustate/README.md) | GPU busy from Metal System Trace, clock, watts and energy per arm, run conditions (paging, heat, power, other load) |
+| [memstats](memstats/README.md) | Guest pager census, process memory by kind, residency-set churn |
+| [mtlshim](mtlshim/README.md) | A dylib inserted into an unmodified dmhost: per-draw pipeline state and pipeline recipes |
+
+### Machines
+
+| Folder | What it does |
+|---|---|
+| [diskscan](diskscan/README.md) | Disk use net of APFS clones, clone families, what still needs an item; read-only |
+
+### Experiment records
+
+Kept for their method and numbers, not maintained; their scripts carry the paths of the machines they ran on.
+
+| Folder | Question and answer |
+|---|---|
+| [raw-lookup-ab](raw-lookup-ab/README.md) | Does a cheaper raw-VA lookup body cut spill? No: the non-inlined call is the cost (T-350) |
+
+## Conventions
+
+- **Read, don't run.** Most tools read what a run, a build or a capture already wrote. The ones that start something say so at the top of their README (fsbench draws on the GPU; mtlshim loads into dmhost).
+- **Host patches** are `git format-patch` files named with the base commit they apply to. Rebase them when the base moves; never commit them to `main`.
+- **Chains.** Anything that reads translated shaders depends on the chain the library was built with (`b-<chain>`). Record it with the results; compare arms built from one chain.
+- **Task IDs** (`T-###`) in commit messages and READMEs point to the investigation a tool came from. Tool and folder names say what they do.
+- **Tests** use small synthetic inputs and run without a game, a GPU capture or the network.

@@ -1,4 +1,4 @@
-# t200 census patterns (census_lib.py --patterns): name<TAB>Python regex (multiline), counted per occurrence in the translated body. phi_var_decl (T-335): uninitialized Function-scope locals.
+# Shader census patterns (census_lib.py --patterns): name<TAB>Python regex (multiline), counted per occurrence in the translated body. phi_var_decl (T-335): uninitialized Function-scope locals.
 n3_unordered_isnan_stmt	bool _\d+ = isnan\(
 n3_or_chain	bool _\d+ = _\d+ \|\| _\d+;
 unordered_compare_isnan	= _\d+ \|\| _\d+;\n[^\n]*isnan|isnan\([^;]*\) \|\|
