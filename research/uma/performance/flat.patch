@@ -1,0 +1,119 @@
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index 16901b161..aaedb9004 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -22295,10 +22295,56 @@ static uint64_t support_gpu(void) { static uint64_t gpu; if (!gpu) gpu = support
+ // pool wraps the guest's own pages, so any pool holding an address gives its GPU address), unused entries starting at ~0. Rebuilt when the pools change; the replaced table goes through
+ // deferred release, so submissions encoded with it keep it. Only pools something gave an address in are listed (mtl_pool_addressed), each made resident, as the shader may reach any of them
+ static id<MTLBuffer> g_gmem_buf; static uint64_t g_gmem_gen;
++
++// T-349 Mac pilot. Replay thread owns this strong reference until process exit.
++extern void t349_claim(uint64_t *, size_t *) __attribute__((weak_import));
++static id<MTLBuffer> t349_heap;
++static int t349_mode = -1;
++static uint64_t t349_base, t349_end, t349_delta;
++static void t349_begin(void) {
++    if (t349_mode < 0) {
++        const char *s = getenv("DM_T349_FLAT");
++        t349_mode = !s || !strcmp(s,"A") ? 0 : !strcmp(s,"R") ? 1 : !strcmp(s,"B0") ? 2 : 3;
++        if (t349_mode == 3) MDIE("T349 invalid arm");
++        if (s) MLOG("T349 arm=%s",s);
++    }
++    if (!t349_mode || t349_heap) return;
++    if (!t349_claim) MDIE("T349 no heap provider");
++    size_t n = 0;
++    t349_claim(&t349_base, &n);
++    if (!n) return;
++    if (!t349_base || (t349_base | n) % getpagesize() || n > g_dev.maxBufferLength ||
++        n > UINT64_MAX - t349_base || !g_dev.hasUnifiedMemory) MDIE("T349 incompatible heap or device");
++    t349_end = t349_base + n;
++    nvn_dirty_open((void *)(uintptr_t)t349_base, n);
++    for (vm_address_t r=t349_base; r<t349_end; ) {
++        vm_address_t start=r; vm_size_t len=0;
++        vm_region_basic_info_data_64_t vi; mach_msg_type_number_t cnt=VM_REGION_BASIC_INFO_COUNT_64;
++        mach_port_t obj=MACH_PORT_NULL;
++        kern_return_t kr=vm_region_64(mach_task_self(), &start, &len, VM_REGION_BASIC_INFO_64,
++            (vm_region_info_t)&vi, &cnt, &obj);
++        if (obj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(),obj);
++        if (kr!=KERN_SUCCESS || start>r || len<=r-start ||
++            (vi.protection & (VM_PROT_READ|VM_PROT_WRITE))!=(VM_PROT_READ|VM_PROT_WRITE))
++            MDIE("T349 heap contains inaccessible pages");
++        r=start+len;
++    }
++    t349_heap=[g_dev newBufferWithBytesNoCopy:(void *)(uintptr_t)t349_base length:n
++        options:MTLResourceStorageModeShared deallocator:nil];
++    nvn_dirty_close();
++    if (!t349_heap || t349_heap.length!=n || (uintptr_t)t349_heap.contents!=t349_base ||
++        !t349_heap.gpuAddress) MDIE("T349 no-copy wrap rejected");
++    t349_delta=t349_heap.gpuAddress-t349_base;
++    res_add(t349_heap);
++    MLOG("T349 wrapped=%llu limit=%llu",(unsigned long long)n,(unsigned long long)g_dev.maxBufferLength);
++}
+ static id<MTLBuffer> gmem_map(void) {
+     if (big_can_drain_now()) big_prepare_gmem();
+     uint64_t gen = atomic_load(&g_pool_gen);
+     if (g_gmem_buf && g_gmem_gen == gen) return g_gmem_buf;
++    t349_begin();
++    uint64_t flat_bytes=0, mapped_bytes=0;
++    unsigned flat_ranges=0;
+     id<MTLBuffer> b = [g_dev newBufferWithLength:DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY options:MTLResourceStorageModeShared];
+     uint8_t *t = (uint8_t *)b.contents; memset(t, 0, b.length);
+     for (int k = 1; k < DMSH_GMEM_MAP_ENTRIES; k++) memset(t + (size_t)k * DMSH_GMEM_MAP_ENTRY, 0xff, 8);
+@@ -22319,8 +22365,16 @@ static id<MTLBuffer> gmem_map(void) {
+         p->gmem_skip = 0;
+         uint64_t lo = MAX((uint64_t)p->lo, end), hi = p->hi;
+         if (lo >= hi) continue;
+-        if (!p->res) { pool_materialize(p); res_add(p->buf); p->res = 1; g_pool_res_n++; }
+-        uint64_t delta = p->gpu - p->base;
++        uint64_t delta;
++        mapped_bytes+=hi-lo;
++        if (t349_mode==2 && t349_heap && p->lo>=t349_base && p->hi<=t349_end &&
++            !(p->flags & (NVN_MEMORY_POOL_FLAGS_PHYSICAL|NVN_MEMORY_POOL_FLAGS_VIRTUAL))) {
++            delta=t349_delta;
++            flat_bytes+=hi-lo; flat_ranges++;
++        } else {
++            if (!p->res) { pool_materialize(p); res_add(p->buf); p->res = 1; g_pool_res_n++; }
++            delta = p->gpu - p->base;
++        }
+         // Split ranges that cross a 4 GiB boundary (or span a full 4 GiB) into 4 GiB-aligned / 2 GiB sub-ranges so every entry carries a non-zero 32-bit span for the shader's register cache
+         while (lo < hi) {
+             if (n == DMSH_GMEM_MAP_ENTRIES) { over++; break; }
+@@ -22360,6 +22414,11 @@ static id<MTLBuffer> gmem_map(void) {
+     res_add(b); res_commit();
+     if (g_gmem_buf) defer_obj_release(g_gmem_buf);
+     g_gmem_buf = b; g_gmem_gen = gen;
++    static unsigned t349_rebuilds;
++    ++t349_rebuilds;
++    if (t349_rebuilds<=4 || !(t349_rebuilds&(t349_rebuilds-1)) || (flat_ranges && t349_rebuilds%256==0))
++        MLOG("T349 rebuild=%u entries=%d eligible=%u flat=%llu total=%llu overflow=%d",
++            t349_rebuilds,n-1,flat_ranges,(unsigned long long)flat_bytes,(unsigned long long)mapped_bytes,over);
+     { static int said; if (!said++) MLOG("raw global memory: pool table of %d ranges (pool generation %llu), rebuilt whenever a pool comes or goes", n - 1, (unsigned long long)gen); }
+     return b;
+ }
+diff --git a/dm/host/hle_svc.c b/dm/host/hle_svc.c
+index 9ef397f68..f67bdcf44 100644
+--- a/dm/host/hle_svc.c
++++ b/dm/host/hle_svc.c
+@@ -685,6 +685,14 @@ enum { SHARED_MEMORY_STATE = 6, PROCESS_MEMORY_STATE = 0xF };   // ProcessMemory
+ static int g_nmap;
+ static hle_transfer_mapping *g_transfer_mappings;   // in-place service mappings, under g_map_lock
+ static pthread_mutex_t g_map_lock = PTHREAD_MUTEX_INITIALIZER;
++// T-349 Mac experiment. Capture immutable bounds before exposing a heap to Metal.
++static size_t t349_keep;
++void t349_claim(uint64_t *base, size_t *size) {
++    pthread_mutex_lock(&g_map_lock);
++    dm_guest_heap_range(base, size);
++    t349_keep = *size;
++    pthread_mutex_unlock(&g_map_lock);
++}
+ // In-flight stack placements handed out by dm_stack_alloc before the caller's svcMapMemory adds them to g_map:
+ // prevents concurrent CreateThread / fiber setup from picking the same slot and hitting [RED] MapMemory refused.
+ // Cleared on svcMapMemory (success or refusal) and used only as a pass-1 avoidance hint so a stale entry never causes OOM.
+@@ -1453,6 +1461,7 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
+             pthread_mutex_unlock(&g_map_lock); regs[0] = 0x10801; return 0;
+         }
+         int rc = 0;
++        if (t349_keep && size != t349_keep) die("T349 invalid trial: heap changed after Metal wrap");
+         if (size > g_heap_cur) rc = mprotect(g_heap + g_heap_cur, size - g_heap_cur, PROT_READ | PROT_WRITE);
+         else if (size < g_heap_cur) (void)guest_release((uintptr_t)g_heap + size, (uintptr_t)g_heap + g_heap_cur, 0);
+         if (rc) die("SetHeapSize mprotect failed: req=%#zx errno=%d", size, errno);

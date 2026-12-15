@@ -1,0 +1,15 @@
+t298prof-kk replay 2135 pool_gpu 513
+  trans_filter=64 trans_add=264 patch_entry=153 whole_entry=9 patch_take=4 other=19
+  trans_add leaves {'_platform_memmove': 8, '_xzm_free': 1, '_xzm_free_outlined': 1, '_xzm_malloc': 1, 'ids_add': 189, 'ids_push': 62, 'xzm_malloc_zone_size': 2}
+t298prof-ct replay 1962 pool_gpu 237
+  trans_filter=0 trans_add=6 patch_entry=189 whole_entry=23 patch_take=2 other=17
+  trans_add leaves {'_platform_memmove': 2, 'ids_add': 1, 'ids_push': 3}
+t298prof-kk end=2100 whole=0.05 patched=9.20 kept=19.26 attempts=28.46 pool=0.01 stale=0.03 take_ms=0.030
+t298prof-kk end=2400 whole=0.23 patched=22.85 kept=67.88 attempts=90.73 pool=0.03 stale=0.22 take_ms=0.144
+t298prof-ct end=2100 whole=0.03 patched=9.95 kept=22.90 attempts=32.85 pool=0.00 stale=0.00 take_ms=0.040
+t298prof-ct end=2400 whole=0.15 patched=6.55 kept=14.90 attempts=21.45 pool=0.02 stale=0.06 take_ms=0.023
+t301-43-kk end=2100 whole=0.00 patched=17.82 kept=67.92 attempts=85.74 pool=0.00 stale=0.00 take_ms=0.046
+t301-43-kk end=2400 whole=0.00 patched=37.19 kept=119.80 attempts=156.99 pool=0.00 stale=0.00 take_ms=0.067
+t301-43-ct end=2100 whole=0.00 patched=7.00 kept=22.63 attempts=29.63 pool=0.00 stale=0.00 take_ms=0.021
+t301-43-ct end=2400 whole=0.00 patched=14.46 kept=50.16 attempts=64.62 pool=0.00 stale=0.00 take_ms=0.033
+List model passed 20000 seeded cases and 8192-ID boundary checks

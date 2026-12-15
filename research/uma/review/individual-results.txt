@@ -1,0 +1,103 @@
+Expected function constants 216=1,218=1,219=1
+results job errors 0
+OoT median paired duration changes (%)
+0b72436d2d40d29a town B/A -1.63
+185d371b6c9475b2 kokiri B/A +3.19
+185d371b6c9475b2 town B/A +3.23
+19f99e925937b038 kokiri B/A -0.57
+1e4d2630d24846d0 kokiri B/A -0.07
+1e4d2630d24846d0 town B/A +0.02
+237e79c505934ce4 town B/A -0.71
+2a712d1a62f11442 kokiri B/A +0.60
+35a02875e7820e9a kokiri B/A +1.02
+47e804143a060733 kokiri B/A +0.24
+47e804143a060733 town B/A +0.23
+4ca4fe19ccda5a26 town B/A +0.16
+532aee6a773cb469 zora B/A +0.00
+5684f5e658eda176 kokiri B/A -0.47
+5684f5e658eda176 town B/A -0.36
+a1d325b7a1c81256 kokiri B/A +0.76
+a1d325b7a1c81256 town B/A +0.97
+a566b7687b712ff3 kokiri B/A -1.52
+bd75f2962d28d424 kokiri B/A +0.61
+c83ad4f4522cfc21 zora B/A -0.77
+cc3006f9723813e9 kokiri B/A -0.57
+e49b1d302b2d7664 kokiri B/A +1.79
+e6a4db77aa3a9b15 zora B/A +0.97
+controlled kernel adb504d8cd59 hit 1.70x fallback 3.51x
+controlled kernel be87c9dd3e9f hit 1.68x fallback 3.51x
+Compiler only. Register, spill byte, instruction deltas relative to A
+pragmata 005650bf3a5c1138 0 0 -148
+pragmata 008589814588c02d 0 0 -1072
+pragmata 0a1eb071cf5f337e 0 0 -470
+pragmata 15a5b498b3ab44f6 0 0 -148
+pragmata 1c9fb5d1fe8d6ae0 0 0 -113
+pragmata 26144a2a94618592 4 0 -127
+pragmata 2ae3de253f6e172f 0 0 -254
+pragmata 2d7131ee803f012d 0 0 -113
+pragmata 32208bd0e34b4803 0 0 -583
+pragmata 3279a6493842b7ef 0 0 -254
+pragmata 404186fe590ba5f9 0 0 -792
+pragmata 43c349dd6be4ffd2 0 0 -113
+pragmata 44aab3db51a00743 0 0 -113
+pragmata 44fb486a4cc95059 0 0 -478
+pragmata 46184ddd23c4b729 0 0 -113
+pragmata 4677fd9a4caac3f3 0 0 -470
+pragmata 4936095844d04532 0 16 -785
+pragmata 56bcea249038a23f 0 0 -134
+pragmata 5bde222775560c6c 0 0 -422
+pragmata 60a19458106afa6d 0 0 -236
+pragmata 68c8ac8cb3eff12a 0 0 -113
+pragmata 75decfa310c519e8 0 0 -470
+pragmata 8a47660835959933 0 0 -879
+pragmata 8b65e30b4c0be47c 0 0 -113
+pragmata 8e182922f004db85 0 16 -1096
+pragmata 8e5a3725ef8266cf 0 0 -113
+pragmata 97c41805d40abbc7 0 0 -113
+pragmata 980ba615dcc4fd4a 0 0 -118
+pragmata a37ad60934c8deea 4 0 -758
+pragmata a3ba2e76dfe13139 0 0 -227
+pragmata a50826f812ba8ad6 -4 0 -410
+pragmata a689530d00090ebf 0 0 -1231
+pragmata a97066b9b7a8942a 0 -224 -2381
+pragmata ab74d9f716b437ba 0 0 -113
+pragmata aeb824d795d7b555 0 0 -590
+pragmata b13ce6e71c5713e0 0 0 -658
+pragmata b9a987bafe2293b1 0 0 -118
+pragmata bb96eee170adfbed 0 0 -113
+pragmata c715893470217e34 4 0 -118
+pragmata c907e79cd9511124 0 16 -100
+pragmata d20b3d375c26ae6b 0 0 -118
+pragmata d6f11e430db1bc71 0 0 -113
+pragmata d8fe552355090629 0 0 -124
+pragmata dbfcd2cce0a18cc6 0 0 -113
+pragmata e585afe0f1015ab3 0 0 -134
+pragmata eb8b6dd9244501cf 0 0 -479
+pragmata ecf0b0a94fc6bfe3 0 0 -2192
+pragmata f67314817c0d7897 0 0 -308
+pragmata fabce160de8ddba6 0 0 -118
+cp2077 02b685ba7491daef 0 0 -138
+cp2077 2570ddb986b5296a 0 0 -122
+cp2077 27fe04c86ff0dac2 0 0 -122
+cp2077 32a59e7969eb68f5 0 0 -101
+cp2077 3e5ed961b07e49da 0 0 -156
+cp2077 3e95230285850782 0 0 -137
+cp2077 5586ba6814b93f45 0 0 -138
+cp2077 7057f6622627df80 4 0 -111
+cp2077 7d0de493f2fb0bc6 0 0 -122
+cp2077 8b821e7620356655 0 0 -130
+cp2077 93898ff399b40f93 0 0 -133
+cp2077 9dec6ffb410addc5 0 0 -114
+cp2077 a08ce161e94d8031 0 0 -138
+cp2077 a3db968a7bcc7f8d 0 0 -134
+cp2077 ac98a7118f294869 4 0 -111
+cp2077 add642f4c73bb030 0 0 -157
+cp2077 b4fa8db5a56dc49b 0 0 -130
+cp2077 c4925eb21fc8da2e 0 0 -122
+cp2077 c6c1200f97916e4b 0 0 -151
+cp2077 c6d30d7f759f41ff 0 0 -130
+cp2077 cc4488647847593a -4 0 -165
+cp2077 e03763482d37260b 0 0 -111
+cp2077 e08bba45d0ad5616 0 0 -138
+cp2077 fb9c03806ef4a57c 0 0 -174
+cp2077 fff83057346f0423 0 0 -114
