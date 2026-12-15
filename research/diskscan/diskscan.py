@@ -221,7 +221,7 @@ class Scanner:
         self.rules = [(r["kind"], r["glob"]) for r in cfg.get("rules", [])]
         # Clone lookups (one getattrlist per file) only for files of at least this size: clones that matter are big
         # (apps, libraries, archives, traces); skipping small files saves most of the calls. 0 = every file.
-        self.clone_min = int(cfg.get("clone_min_bytes", 1 << 20))
+        self.clone_min = int(cfg.get("clone_min_bytes", 16 << 20))
         self.skip = [os.path.expanduser(s) for s in cfg.get("skip", [])]
         self.pause = [os.path.expanduser(p) for p in cfg.get("pause_while", [])]
         self.items = []
@@ -686,7 +686,9 @@ def main(argv=None):
     s.add_argument("--machine", help="name in the report (default: the config's, else the host name)")
     s.add_argument("--out", help="output folder (default: the config's out_dir)")
     s.add_argument("--root", action="append", help="scan only these roots (paths from the config)")
-    s.add_argument("--no-throttle", action="store_true", help="normal I/O priority")
+    s.add_argument("--throttle", action="store_true",
+                   help="throttled disk I/O tier: for a scan that shares the disk with other work (default: normal)")
+    s.add_argument("--no-throttle", action="store_true", help=argparse.SUPPRESS)   # the old opt-out; normal is the default now
     c = sub.add_parser("combine")
     c.add_argument("--out", required=True)
     c.add_argument("reports", nargs="+")
@@ -697,7 +699,7 @@ def main(argv=None):
     cfg = load_config(a.config)
     machine = a.machine or cfg.get("machine") or socket.gethostname().split(".")[0]
     out = os.path.expanduser(a.out or cfg.get("out_dir", "."))
-    if not a.no_throttle:
+    if a.throttle:
         io_throttle()
     sc = Scanner(cfg, log=lambda m: print(m, flush=True))
     t0 = time.time()

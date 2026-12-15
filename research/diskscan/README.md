@@ -3,7 +3,7 @@
 Finds what can be freed on APFS volumes and says what deleting it would really free. `du` overcounts on APFS: clones share blocks, so deleting one of twenty cloned app bundles frees almost nothing. diskscan sizes every item net of clones, groups items that share blocks into families, and checks what still needs an item. It never deletes anything.
 
 ```
-python3 diskscan.py scan --config CFG [--machine NAME] [--out DIR] [--root PATH ...] [--no-throttle]
+python3 diskscan.py scan --config CFG [--machine NAME] [--out DIR] [--root PATH ...] [--throttle]
 python3 diskscan.py combine --out DIR A.json B.json ...
 python3 tests/test_diskscan.py
 ```
@@ -72,10 +72,10 @@ JSON; `~` is expanded. See [config.example.json](config.example.json).
 | `min_item_gb` | smallest item listed in the report (default 0.5; the TSV lists all) |
 | `other_depth` | folder depth that groups unclassified files (default 2) |
 | `dir_timeout_s` | a folder whose listing takes longer is skipped and listed as blocked (default 30) |
-| `clone_min_bytes` | files at least this big get the APFS clone lookup (one `getattrlist` each); smaller ones count at their allocated size, which saves most of the calls on trees of small files (default 1 MiB; 0 = every file) |
+| `clone_min_bytes` | files at least this big get the APFS clone lookup (one `getattrlist` each); smaller ones count at their allocated size, which saves most of the calls on trees of small files (default 16 MiB; 0 = every file). What is cloned here is big: an app bundle's shader image and pipeline archive (GBs), its dmhost binary (tens of MB), libraries and archives; everything under 16 MiB together is a small share of such a family |
 
 ## Notes
 
-- The scan runs at the throttled disk I/O tier (`setiopolicy_np`); `--no-throttle` turns that off.
+- The scan runs at normal disk I/O priority: it is meant to run when it has the machine (queued as a build job, which holds the run lock). `--throttle` puts it on the throttled tier (`setiopolicy_np`) for a scan that shares the disk with other work (slower).
 - It does not cross into another volume below a root, and does not follow links.
 - There is no incremental cache: a file's private size changes when one of its clones is deleted, without any change to the file itself, so a cache keyed by inode and mtime would report stale sizes.
