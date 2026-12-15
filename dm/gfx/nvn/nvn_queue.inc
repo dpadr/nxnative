@@ -209,6 +209,9 @@ int mtl_preenc_finish_encode(void);
 uint64_t mtl_preenc_commit(uint64_t ready_ns, uint64_t next_frame);
 void mtl_preenc_abort(int reason);
 void mtl_preenc_scan(int outcome);
+void mtl_preenc_qnote(int sub);
+// A pre-encoded node aborted only because another queue's node became ready first is still parked behind its wait: it may be encoded again, at most this many times.
+#define NQ_PREENC_RETRY_MAX 2
 static void *nq_worker(void *unused) {
     (void)unused; pthread_setname_np("NVN queue replay"); { void mtl_pc_claim(void); mtl_pc_claim(); }   // its address-to-pool cache needs no thread-local lookup (nvn_mtl.m pc_tab)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
@@ -217,6 +220,7 @@ static void *nq_worker(void *unused) {
     static int cap_on = -1;
     if (cap_on < 0) { const char *e = getenv("DM_NVN_CAPTURE"); cap_on = e && *e; }
     nq_queue *pe_q = NULL; nq_job *pe_wait_j = NULL, *pe_cmd_j = NULL; nq_node *pe_wait_n = NULL, *pe_cmd_n = NULL;
+    nq_node *pe_retry_n = NULL; unsigned pe_retries = 0;   // compared by address only: the node may be gone
     for(;;) {
         pthread_mutex_lock(&nq_mu); nq_queue *q=NULL; nq_node *n=NULL; nq_job *j=NULL;
         for(;;) {
@@ -224,19 +228,10 @@ static void *nq_worker(void *unused) {
             if(nq_test_held) {
                 if (pe_cmd_n) {
                     pthread_mutex_unlock(&nq_mu); dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
-                    mtl_preenc_abort(6); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu); pthread_mutex_lock(&nq_mu);
+                    mtl_preenc_qnote(0); mtl_preenc_abort(6); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu); pthread_mutex_lock(&nq_mu);
                     pe_q = NULL; pe_wait_j = NULL; pe_wait_n = NULL; pe_cmd_j = NULL; pe_cmd_n = NULL;
                 }
                 pthread_cond_wait(&nq_cv,&nq_mu); continue;
-            }
-            if (pe_cmd_n) {
-                int other_active = 0;
-                for (nq_queue *oq = nq_queues; oq; oq = oq->next) if (oq != pe_q && oq->first && (oq->first->first || oq->first->open)) { other_active = 1; break; }
-                if (other_active) {
-                    pthread_mutex_unlock(&nq_mu); dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
-                    mtl_preenc_abort(6); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu); pthread_mutex_lock(&nq_mu);
-                    pe_q = NULL; pe_wait_j = NULL; pe_wait_n = NULL; pe_cmd_j = NULL; pe_cmd_n = NULL;
-                }
             }
             int mapped_event_wait=0, gpu_event_wait=0, open_job=0;
             for(q=nq_queues;q;q=q->next) {
@@ -274,33 +269,41 @@ static void *nq_worker(void *unused) {
                 break;
             }
             if(q) { nq_parked_cpu=0; break; }
+            // Pre-encode while no queue can run: the scan found none ready, so every queue with work is parked on a wait or still streaming its submission, and the worker
+            // would idle. The pre-encoded node is held in the one set of submission globals until its wait passes; nothing else is encoded meanwhile, so its encode order
+            // is its commit order. If another node becomes ready first, the release check below (pe_match) aborts it before that node is encoded. Other queues being
+            // parked or streaming is therefore no hazard: OoT runs several queues a frame and each of its parks overlapped another queue's job (t326preenc3: 2123 of 2125).
             if (!pe_cmd_n && !cap_on && !nq_test_held && mtl_preenc_on()) {
-                nq_queue *pq = NULL; int nactive = 0;
-                for (nq_queue *oq = nq_queues; oq; oq = oq->next) if (oq->first && (oq->first->first || oq->first->open)) { pq = oq; nactive++; }
-                if (nactive == 1 && pq && pq->first && pq->first->first) {
-                    nq_job *pj = pq->first; nq_node *pn = pj->first;
-                    if (pn->kind == NQ_EVENT || pn->kind == NQ_SYNC) {
-                        nq_job *cj = pn->next ? pj : (!pj->open && pj->next ? pj->next : NULL);
-                        nq_node *cn = pn->next ? pn->next : (cj ? cj->first : NULL);
-                        int elig = cn && cn->kind == NQ_COMMANDS && cn->closed && !cn->preenc_tried && !cn->ubq && !cn->b2tq && !cn->sbq && cn->bytes;
-                        if (cn && cn->kind == NQ_COMMANDS && cn->closed && !cn->preenc_tried) { mtl_preenc_scan(elig); cn->preenc_tried = !elig; }   // each closed node counted once: ineligible (ubq/b2tq/sbq/no bytes) or tried
-                        if (elig) {
-                            cn->preenc_tried = 1;
-                            uint64_t pe_serial = pq->serial; int pe_origin = pq->origin; const uint8_t *pe_bytes = cn->bytes;
-                            pthread_mutex_unlock(&nq_mu);
-                            dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
-                            dm_host_work++; mtl_prepare(); dm_host_work--;
-                            gfx_enter();
-                            mtl_queue_activate(pe_serial); mtl_set_queue_origin_lower_left(pe_origin);
-                            int ok = mtl_preenc_begin(pe_serial);
-                            if (ok) { mtl_exec_rest(NULL, 0); mtl_exec(pe_bytes); ok = mtl_preenc_finish_encode(); }
-                            if (!ok) mtl_preenc_abort(0);
-                            gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
-                            pthread_mutex_lock(&nq_mu);
-                            if (ok) { pe_q = pq; pe_wait_j = pj; pe_wait_n = pn; pe_cmd_j = cj; pe_cmd_n = cn; }
-                            goto scan_again;
-                        }
-                    }
+                nq_queue *pq = NULL; nq_job *pj = NULL, *cj = NULL; nq_node *pn = NULL, *cn = NULL; int retry = 0;
+                for (nq_queue *oq = nq_queues; oq; oq = oq->next) {
+                    nq_job *oj = oq->first; nq_node *on = oj ? oj->first : NULL;
+                    if (!on || (on->kind != NQ_EVENT && on->kind != NQ_SYNC)) continue;
+                    // These waits release through the normal path only (pe_match refuses them): a GL fence and a present's display-ticket wait
+                    if (on->kind == NQ_SYNC && (on->wait_kind == NVN_SYNC_GL || (on->wait_present && on->receipt))) continue;
+                    nq_job *xj = on->next ? oj : (!oj->open && oj->next ? oj->next : NULL);
+                    nq_node *xn = on->next ? on->next : (xj ? xj->first : NULL);
+                    if (!xn || xn->kind != NQ_COMMANDS || !xn->closed) continue;
+                    int elig = !xn->ubq && !xn->b2tq && !xn->sbq && xn->bytes;
+                    if (!xn->preenc_tried) {   // each closed node counted once: ineligible (ubq/b2tq/sbq/no bytes) or tried
+                        mtl_preenc_scan(elig); xn->preenc_tried = 1;
+                        if (elig) { pq = oq; pj = oj; pn = on; cj = xj; cn = xn; retry = 0; break; }
+                    } else if (!pq && elig && xn == pe_retry_n && pe_retries < NQ_PREENC_RETRY_MAX) { pq = oq; pj = oj; pn = on; cj = xj; cn = xn; retry = 1; }
+                }
+                if (pq) {
+                    if (retry) { pe_retries++; mtl_preenc_qnote(3); } else { pe_retry_n = NULL; pe_retries = 0; }
+                    uint64_t pe_serial = pq->serial; int pe_origin = pq->origin; const uint8_t *pe_bytes = cn->bytes;
+                    pthread_mutex_unlock(&nq_mu);
+                    dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
+                    dm_host_work++; mtl_prepare(); dm_host_work--;
+                    gfx_enter();
+                    mtl_queue_activate(pe_serial); mtl_set_queue_origin_lower_left(pe_origin);
+                    int ok = mtl_preenc_begin(pe_serial);
+                    if (ok) { mtl_exec_rest(NULL, 0); mtl_exec(pe_bytes); ok = mtl_preenc_finish_encode(); }
+                    if (!ok) mtl_preenc_abort(0);
+                    gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
+                    pthread_mutex_lock(&nq_mu);
+                    if (ok) { pe_q = pq; pe_wait_j = pj; pe_wait_n = pn; pe_cmd_j = cj; pe_cmd_n = cn; }
+                    goto scan_again;
                 }
             }
             // NVN events can also be changed by plain stores through mapped pool memory.
@@ -322,6 +325,9 @@ static void *nq_worker(void *unused) {
                 ((pe_cmd_j == j && n->next == pe_cmd_n) ||
                  (pe_cmd_j != j && !n->next && !j->open && j->next == pe_cmd_j && pe_cmd_j->first == pe_cmd_n));
             if (!pe_match) {
+                // Another node is about to be encoded ahead of the held one: drop the held encode so commit order stays encode order. Its node, still parked behind
+                // its wait when another queue ran, may be pre-encoded again on the next idle scan, on top of the state that node leaves
+                if (q != pe_q) { pe_retry_n = pe_cmd_n; mtl_preenc_qnote(1); } else mtl_preenc_qnote(2);
                 pthread_mutex_unlock(&nq_mu); dm_host_mutex_lock(&g_sub_mu); void *pool = objc_autoreleasePoolPush();
                 mtl_preenc_abort(6); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
                 pe_q = NULL; pe_wait_j = NULL; pe_wait_n = NULL; pe_cmd_j = NULL; pe_cmd_n = NULL;
