@@ -328,9 +328,13 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
     OLOG("MemoryPool %p mem=%p size=%#llx flags=%#x", (void *)p, (void *)o->mem, o->size, o->flags);
     return 1;
 }
+static _Atomic uint64_t g_nvn_reg_gen, g_nvn_map_gen;
+uint64_t nvn_reg_gen(void) { return atomic_load_explicit(&g_nvn_reg_gen, memory_order_acquire); }
+uint64_t nvn_map_gen(void) { return atomic_load_explicit(&g_nvn_map_gen, memory_order_acquire); }
 static void fl_add(const uint8_t *a, uint64_t n); static void fl_drop(const uint8_t *a, uint64_t n);   // flushed ranges, see nvn_flushed
 static void ft_drop_pool(const void *pool);
 NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) {
+    atomic_fetch_add_explicit(&g_nvn_map_gen, 1, memory_order_release);
     // Dead to the replay first (the magic cleared and its IDs marked gone under g_rmu before owner teardown), then torn down: a texture resolving on the submit thread must not find the page table or the storage already gone, nor resurrect a host texture on a finalizing pool
     pool_t *o = (pool_t *)p;
     ft_drop_pool(p);
@@ -446,6 +450,7 @@ static void dpool_finalize(dpool_t *pool, int tex) {
     for (int id = b; id < b + pool->n; id++) {
         if (tex) mtl_reg_tex(id, NULL, NULL); else mtl_reg_samp(id, NULL);
     }
+    atomic_fetch_add_explicit(&g_nvn_reg_gen, 1, memory_order_release);
     pool->n = 0;
     dpool_table *t = tex ? &g_tpb : &g_spb;
     pthread_mutex_lock(&g_dpool_mu);
@@ -459,13 +464,13 @@ NVN(nvnTexturePoolInitialize, NVNboolean, NVNtexturePool *tp, const NVNmemoryPoo
 NVN(nvnTexturePoolFinalize, void, NVNtexturePool *tp) { dpool_finalize((dpool_t *)tp, 1); }
 NVN(nvnTexturePoolRegisterTexture, void, const NVNtexturePool *tp, int id, const NVNtexture *t, const NVNtextureView *v) {
     int slot = dpool_slot(tp, id, 1);
-    if (slot >= 0) mtl_reg_tex(slot, (const tex_t *)t, (const view_t *)v);
+    if (slot >= 0) { mtl_reg_tex(slot, (const tex_t *)t, (const view_t *)v); atomic_fetch_add_explicit(&g_nvn_reg_gen, 1, memory_order_release); }
 }
 // Image descriptors live in the same pool index space as texture descriptors, and image handles are pool indices (nvnDeviceGetImageHandle; BindImages below), so an image
 // registers into the same table. Hyrule Warriors: Age of Calamity registers the images its compute shaders write in the first battle (earlier games registered only textures)
 NVN(nvnTexturePoolRegisterImage, void, const NVNtexturePool *tp, int id, const NVNtexture *t, const NVNtextureView *v) {
     int slot = dpool_slot(tp, id, 1);
-    if (slot >= 0) mtl_reg_image(slot, (const tex_t *)t, (const view_t *)v);
+    if (slot >= 0) { mtl_reg_image(slot, (const tex_t *)t, (const view_t *)v); atomic_fetch_add_explicit(&g_nvn_reg_gen, 1, memory_order_release); }
 }
 NVN(nvnSamplerPoolInitialize, NVNboolean, NVNsamplerPool *sp, const NVNmemoryPool *p, ptrdiff_t off, int n) {
     return dpool_init((dpool_t *)sp, (const pool_t *)p, off, n, 0);
@@ -473,12 +478,12 @@ NVN(nvnSamplerPoolInitialize, NVNboolean, NVNsamplerPool *sp, const NVNmemoryPoo
 NVN(nvnSamplerPoolFinalize, void, NVNsamplerPool *sp) { dpool_finalize((dpool_t *)sp, 0); }
 NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) {
     int slot = dpool_slot(sp, id, 0);
-    if (slot >= 0) mtl_reg_samp(slot, &((const samp_t *)s)->p);
+    if (slot >= 0) { mtl_reg_samp(slot, &((const samp_t *)s)->p); atomic_fetch_add_explicit(&g_nvn_reg_gen, 1, memory_order_release); }
 }
 // straight from a builder, without a sampler object (FINAL FANTASY TACTICS - The Ivalice Chronicles registers its samplers this way)
 NVN(nvnSamplerPoolRegisterSamplerBuilder, void, const NVNsamplerPool *sp, int id, const NVNsamplerBuilder *b) {
     int slot = dpool_slot(sp, id, 0);
-    if (slot >= 0) mtl_reg_samp(slot, &((const samp_builder_t *)b)->p);
+    if (slot >= 0) { mtl_reg_samp(slot, &((const samp_builder_t *)b)->p); atomic_fetch_add_explicit(&g_nvn_reg_gen, 1, memory_order_release); }
 }
 // Unreal Engine reads a descriptor pool's size back at device setup (Octopath Traveler 0)
 NVN(nvnTexturePoolGetMemoryPool, const NVNmemoryPool *, const NVNtexturePool *tp) { return (const NVNmemoryPool *)((const dpool_t *)tp)->pool; }
@@ -4239,6 +4244,7 @@ int nvn_vpool_unmapped(uint64_t a) {
 static void vpt_set(struct vpool *v, uint64_t voff, uint64_t size, const uint8_t *phys) {
     if (phys) vpool_note_backing((uint64_t)(uintptr_t)phys, (uint64_t)(uintptr_t)phys + size);
     uint64_t gen = atomic_fetch_add(&g_vp_gen, 1) + 1;
+    atomic_fetch_add_explicit(&g_nvn_map_gen, 1, memory_order_release);
     if (phys && voff + size > v->page_top) v->page_top = voff + size;
     g_vnote[gen % VNOTE_N].gen = gen; g_vnote[gen % VNOTE_N].lo = (uint64_t)(uintptr_t)v->base + voff; g_vnote[gen % VNOTE_N].hi = (uint64_t)(uintptr_t)v->base + voff + size;
     if (v->log) { v->log[atomic_load_explicit(&v->nlog, memory_order_relaxed) % VLOG_N] = (struct vlog_ent){voff, size}; atomic_fetch_add_explicit(&v->nlog, 1, memory_order_release); }
