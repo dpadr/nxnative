@@ -1,0 +1,30 @@
+t298prof-kk replay thread including waits 2135
+args / address with length              3   0.14%
+args / constant address miss            4   0.19%
+args / enc_r_args                       1   0.05%
+args / other callees                  112   5.25%
+args / self including inline           63   2.95%
+args / snapshot copy helper             4   0.19%
+args / snapshot hazards                42   1.97%
+args / snapshot remainder              25   1.17%
+args / texture or sampler pool        513  24.03%
+outside / enc_r_args                    3   0.14%
+outside / named address path            5   0.23%
+outside / remainder                  1360  63.70%
+argument subtotal 767
+
+t298prof-ct replay thread including waits 1962
+args / address with length              2   0.10%
+args / constant address miss            2   0.10%
+args / enc_r_args                       1   0.05%
+args / other callees                   68   3.47%
+args / self including inline           57   2.91%
+args / snapshot copy helper             1   0.05%
+args / snapshot hazards                27   1.38%
+args / snapshot remainder              20   1.02%
+args / texture or sampler pool        236  12.03%
+outside / enc_r_args                    2   0.10%
+outside / named address path            5   0.25%
+outside / remainder                  1541  78.54%
+argument subtotal 414
+

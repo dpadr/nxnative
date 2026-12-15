@@ -1,0 +1,16 @@
+t349census-ct-1 registered descriptor page unions MiB
+total, heap region, alias region, 2432 pool(s) 2394.328125 2145.3125 249.015625 [1524.671875]
+total, heap region, alias region, 2432 pool(s) 2394.328125 2145.3125 249.015625 [1524.671875]
+total, heap region, alias region, 2432 pool(s) 2394.328125 2145.3125 249.015625 [1524.671875]
+2432 pool covered, resident low/high MiB 2258.0625 462.640625 742.78125
+BC/ASTC common extent pages, covered, resident low/high MiB 1740.234375 1537.96875 551.078125 810.640625
+ASTC5x5 common extent pages, covered, resident low/high MiB 555.734375 482.34375 144.875 339.34375
+Common descriptor extent pages, covered by VM dump, lower and upper resident within covered MiB 2394.328125 2186.015625 583.234375 1040.0625
+t349census-kk-1 registered descriptor page unions MiB
+total, heap region, alias region, 2432 pool(s) 2641.84375 2392.828125 249.015625 [1732.9375]
+total, heap region, alias region, 2432 pool(s) 2641.84375 2392.828125 249.015625 [1732.9375]
+total, heap region, alias region, 2432 pool(s) 2641.84375 2392.828125 249.015625 [1732.9375]
+2432 pool covered, resident low/high MiB 2334.0625 960.828125 1217.71875
+BC/ASTC common extent pages, covered, resident low/high MiB 1977.625 1849.234375 808.921875 1157.671875
+ASTC5x5 common extent pages, covered, resident low/high MiB 806.53125 770.53125 340.203125 583.046875
+Common descriptor extent pages, covered by VM dump, lower and upper resident within covered MiB 2641.84375 2506.265625 861.78125 1428.890625

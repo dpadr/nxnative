@@ -1,0 +1,56 @@
+os=Version 27.0 (Build 26A428) physical_bytes=17179869184
+device=Apple M2 unified=1 maxBufferLength=9534832640
+wrap_bytes=1048576
+case=S reserve_bytes=1073741824 touched_bytes=1048576 page_bytes=16384
+system_pages free=116426 wired=142238 active=277739 inactive=315619 compressed=147078 zero_fills=974401347
+footprint_bytes=3588648 stage=before resident_bytes=10977280 pressure_level=1
+system_pages free=116361 wired=142239 active=277803 inactive=315619 compressed=147078 zero_fills=974401410
+footprint_bytes=4653632 stage=allocated resident_bytes=12025856 pressure_level=1
+mapping_resident_bytes=1048576
+aligned=yes wrapping=shared
+system_pages free=116358 wired=142239 active=277806 inactive=315619 compressed=147078 zero_fills=974401413
+footprint_bytes=4670016 stage=wrapped resident_bytes=12042240 pressure_level=1
+mapping_resident_bytes=1048576
+visibility sync=shared+waitUntilCompleted repeats=32 byte_offsets=0,4,12,16,1048568,1048572,16380,16384
+system_pages free=113998 wired=140896 active=281500 inactive=315628 compressed=147078 zero_fills=974403782
+footprint_bytes=34701984 stage=encoded resident_bytes=42237952 pressure_level=1
+mapping_resident_bytes=1048576
+system_pages free=113998 wired=140896 active=281500 inactive=315628 compressed=147078 zero_fills=974403782
+footprint_bytes=35209888 stage=first_completion resident_bytes=42319872 pressure_level=1
+mapping_resident_bytes=1048576
+visibility=pass
+system_pages free=110448 wired=138965 active=287185 inactive=315428 compressed=147074 zero_fills=974427109
+footprint_bytes=34980512 stage=tested resident_bytes=42369024 pressure_level=1
+mapping_resident_bytes=1048576
+system_pages free=110701 wired=138943 active=286973 inactive=315409 compressed=147074 zero_fills=974445776
+footprint_bytes=33915528 stage=released resident_bytes=41320448 pressure_level=1
+case=S result=pass
+
+os=Version 27.0 (Build 26A428) physical_bytes=17179869184
+device=Apple M2 unified=1 maxBufferLength=9534832640
+wrap_bytes=1073741824
+case=D reserve_bytes=1073741824 touched_bytes=1048576 page_bytes=16384
+system_pages free=112387 wired=138939 active=285285 inactive=315415 compressed=147074 zero_fills=974446301
+footprint_bytes=3572264 stage=before resident_bytes=10960896 pressure_level=1
+system_pages free=112322 wired=138940 active=285349 inactive=315415 compressed=147074 zero_fills=974446364
+footprint_bytes=4637248 stage=allocated resident_bytes=12009472 pressure_level=1
+mapping_resident_bytes=1048576
+aligned=yes wrapping=shared
+system_pages free=112289 wired=138973 active=285349 inactive=315415 compressed=147074 zero_fills=974446364
+footprint_bytes=4637248 stage=wrapped resident_bytes=12009472 pressure_level=1
+mapping_resident_bytes=1048576
+visibility sync=shared+waitUntilCompleted repeats=32 byte_offsets=0,4,12,16,1048568,1048572,16380,16384
+system_pages free=108413 wired=139651 active=288534 inactive=315428 compressed=147074 zero_fills=974450081
+footprint_bytes=29835936 stage=encoded resident_bytes=37388288 pressure_level=1
+mapping_resident_bytes=1048576
+system_pages free=42742 wired=205350 active=288502 inactive=315432 compressed=147074 zero_fills=974515722
+footprint_bytes=30360224 stage=first_completion resident_bytes=37535744 pressure_level=1
+mapping_resident_bytes=1073741824
+visibility=pass
+system_pages free=51267 wired=137593 active=346753 inactive=316413 compressed=147074 zero_fills=974526094
+footprint_bytes=30048928 stage=tested resident_bytes=37453824 pressure_level=1
+mapping_resident_bytes=1073741824
+system_pages free=116819 wired=118451 active=301154 inactive=315602 compressed=147074 zero_fills=974551284
+footprint_bytes=28983944 stage=released resident_bytes=36405248 pressure_level=1
+case=D result=pass
+

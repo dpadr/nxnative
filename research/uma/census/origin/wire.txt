@@ -1,0 +1,49 @@
+Apple M2 page=16384 pages=2048
+trial=0 mode=cpu_read
+fresh resident=0 modified=0 disk_KiB=0
+end resident=2048 modified=0 disk_KiB=0
+trial=0 mode=cpu_zero
+fresh resident=0 modified=0 disk_KiB=0
+end resident=2048 modified=2048 disk_KiB=0
+trial=0 mode=set_only
+fresh resident=0 modified=0 disk_KiB=0
+wrap resident=0 modified=0 disk_KiB=0
+commit resident=0 modified=0 disk_KiB=0
+gpu_done resident=2048 modified=2048 disk_KiB=0
+end resident=2048 modified=2048 disk_KiB=0
+trial=0 mode=read4
+fresh resident=0 modified=0 disk_KiB=0
+wrap resident=0 modified=0 disk_KiB=0
+commit resident=0 modified=0 disk_KiB=0
+gpu_done resident=2048 modified=2048 disk_KiB=0
+end resident=2048 modified=2048 disk_KiB=0
+trial=0 mode=set_only_wc
+fresh resident=0 modified=0 disk_KiB=0
+wrap resident=0 modified=0 disk_KiB=0
+commit resident=0 modified=0 disk_KiB=0
+gpu_done resident=2048 modified=2048 disk_KiB=0
+end resident=2048 modified=2048 disk_KiB=0
+trial=1 mode=cpu_read
+fresh resident=0 modified=0 disk_KiB=0
+end resident=2048 modified=0 disk_KiB=0
+trial=1 mode=cpu_zero
+fresh resident=0 modified=0 disk_KiB=0
+end resident=2048 modified=2048 disk_KiB=0
+trial=1 mode=set_only
+fresh resident=0 modified=0 disk_KiB=0
+wrap resident=0 modified=0 disk_KiB=0
+commit resident=0 modified=0 disk_KiB=0
+gpu_done resident=2048 modified=2048 disk_KiB=0
+end resident=2048 modified=2048 disk_KiB=0
+trial=1 mode=read4
+fresh resident=0 modified=0 disk_KiB=0
+wrap resident=0 modified=0 disk_KiB=0
+commit resident=0 modified=0 disk_KiB=0
+gpu_done resident=2048 modified=2048 disk_KiB=0
+end resident=2048 modified=2048 disk_KiB=0
+trial=1 mode=set_only_wc
+fresh resident=0 modified=0 disk_KiB=0
+wrap resident=0 modified=0 disk_KiB=0
+commit resident=0 modified=0 disk_KiB=0
+gpu_done resident=2048 modified=2048 disk_KiB=0
+end resident=2048 modified=2048 disk_KiB=0

@@ -1,0 +1,19 @@
+device=Apple M2 length_MiB=6354 max_bytes=9534832640
+before mapped_resident_MiB=0.000 system_wired_MiB=2036.6 anonymous_MiB=1644.8 compressor_MiB=1100.7 pressure=1
+touched mapped_resident_MiB=0.219 system_wired_MiB=2036.7 anonymous_MiB=1645.1 compressor_MiB=1100.7 pressure=1
+set_bytes=6662651904
+registered mapped_resident_MiB=0.219 system_wired_MiB=2039.8 anonymous_MiB=1645.4 compressor_MiB=1100.6 pressure=1
+dispatch=0 submit_wait_ms=159.918
+active mapped_resident_MiB=6354.000 system_wired_MiB=8384.6 anonymous_MiB=1704.0 compressor_MiB=1100.2 pressure=1
+dispatch=25 submit_wait_ms=0.465
+active mapped_resident_MiB=6354.000 system_wired_MiB=8384.8 anonymous_MiB=1664.8 compressor_MiB=1094.8 pressure=1
+dispatch=50 submit_wait_ms=0.451
+active mapped_resident_MiB=6354.000 system_wired_MiB=8320.5 anonymous_MiB=1731.0 compressor_MiB=1094.4 pressure=1
+dispatch=75 submit_wait_ms=0.754
+active mapped_resident_MiB=6354.000 system_wired_MiB=8381.7 anonymous_MiB=1654.3 compressor_MiB=1093.5 pressure=1
+dispatch=100 submit_wait_ms=0.476
+active mapped_resident_MiB=6354.000 system_wired_MiB=8400.8 anonymous_MiB=1653.5 compressor_MiB=1091.6 pressure=1
+dispatch=125 submit_wait_ms=0.575
+active mapped_resident_MiB=6354.000 system_wired_MiB=8342.5 anonymous_MiB=1711.7 compressor_MiB=1090.7 pressure=1
+after mapped_resident_MiB=0.000 system_wired_MiB=2004.9 anonymous_MiB=1666.7 compressor_MiB=1088.0 pressure=1
+pass 126 dispatches x 16 words
