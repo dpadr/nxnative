@@ -1,0 +1,32 @@
+{
+ "machine": "laptop",
+ "out_dir": "~/disk-reports",
+ "roots": [
+  {"path": "~/projects", "label": "projects"},
+  {"path": "~/games", "label": "games"},
+  {"path": "/Volumes/External", "label": "external drive", "volume_uuid": "00000000-0000-0000-0000-000000000000"},
+  {"path": "~/Library/Developer/Xcode/DerivedData", "label": "DerivedData (report only)", "report_only": true}
+ ],
+ "skip": ["~/projects/do-not-scan"],
+ "pause_while": ["~/work/run.lock"],
+ "rules": [
+  {"kind": "protected", "glob": "prod.keys"},
+  {"kind": "protected", "glob": "*venv*"},
+  {"kind": "run", "glob": "*/runs/*"},
+  {"kind": "snap", "glob": "*/queue/snap/*"},
+  {"kind": "capture", "glob": "*/captures/*"},
+  {"kind": "archive", "glob": "pso-*"},
+  {"kind": "library", "glob": "msl"},
+  {"kind": "route", "glob": "*.keys"},
+  {"kind": "skip", "glob": "node_modules"}
+ ],
+ "holds": {
+  "recent_hours": 24,
+  "keep_file": "~/disk-reports/keep.txt",
+  "keep": ["~/games/the-one-i-play"],
+  "mention_dirs": ["~/work/queue/pending"]
+ },
+ "min_item_gb": 0.5,
+ "other_depth": 2,
+ "dir_timeout_s": 30
+}
