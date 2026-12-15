@@ -1,0 +1,57 @@
+# t200 census patterns (census_lib.py --patterns): name<TAB>Python regex (multiline), counted per occurrence in the translated body. phi_var_decl (T-335): uninitialized Function-scope locals.
+n3_unordered_isnan_stmt	bool _\d+ = isnan\(
+n3_or_chain	bool _\d+ = _\d+ \|\| _\d+;
+unordered_compare_isnan	= _\d+ \|\| _\d+;\n[^\n]*isnan|isnan\([^;]*\) \|\|
+isnan	\bisnan\(
+isinf	\bisinf\(
+ftz_flush_abs_flt_min	1\.1754943508222875079687365372222e-38
+select	\bselect\(
+ternary	\? [^:;\n]+ : 
+fset_to_1_0_bits_1065353216_0	\? 1065353216 : 0
+precise_clamp	precise::clamp\(
+precise_min_max	precise::(?:min|max)\(
+fast_plain_clamp_saturate	(?<!precise::)\b(?:clamp|saturate)\(
+rcp_1_0_x	= 1\.0 / 
+rsqrt	\brsqrt\(
+sqrt	(?<![a-z])sqrt\(
+exp2_log2	\b(?:exp2|log2)\(
+sin_cos	\b(?:sin|cos)\(
+float_int_uint_conversion	\bfloat\((?:int|uint)\(|= float\(_\d+\);
+int_float_conversion	\b(?:int|uint)\(_\d+\);|\bint\(floor|\bint\(trunc|\bint\(rint
+rint_round_trunc_floor_ceil	\b(?:rint|round|trunc|floor|ceil)\(
+as_type_bitcast	as_type<
+half_unpack_as_type_half2	as_type<half2>
+pack_unpack_pack_unpack	\b(?:un)?pack_\w+\(
+extract_bits_insert_bits	\b(?:extract|insert)_bits\(
+shift_by_variable_with_non_literal	(?:<<|>>) (?:uint\()?_\d+
+shift_by_constant	(?:<<|>>) (?:uint\()?\d+u?\b
+mask	 & (?:\d+|0x[0-9a-fA-F]+)u?\b
+integer_division_modulo	\b_\d+ [/%] _\d+\b(?![.\d])
+fma	\bfma\(
+simd_quad	\b(?:simd|quad)_\w+\(
+dfdx_dfdy_fwidth	\b(?:dfdx|dfdy|fwidth)\(
+sample_read_gather	\.(?:sample|read|gather)\w*\(
+atomic	\batomic_\w+_explicit\(
+# --- T-204 additions (Cardamom, 11-25, the user: "make sure the scrub also checks neutral patterns/ops"): rule sites and the neutral bundle's members, so their whole-library reach is known per game
+n1_coord_nan_guard	select\((_\d+), float\d\(0\.0\), isnan\(\1\)\)
+n1_guard_lines_in_sample	(?:\.sample|dm_bs)\([^;\n]*select\((_\d+), float\d\(0\.0\), isnan\(\1\)\)
+o12_trunc_stmt	float (_\d+) = trunc\([^;]*\);\n\s*u?int\d? _\d+ = u?int\d?\(\1\)
+d1_guarded_cb_index	_m0\[_\d+ \? _\d+ : 0\]
+d4_word_index_2d	_m0\[_\d+ \? _\d+ : 0\]\[
+d2_rz_mantissa_mask	& \(-2139095041\)
+r2_goto_flag_decl	^\s{4}bool _\d+ = false;
+c2_s3a_record_word_decl	packed_uint\d _dmw\d+
+h2_packed_half_pack	as_type<uint>\(half2\(
+s1_discard	discard_fragment\(\)
+b1_border_wrapper	dm_bs\(
+pool_mark	dm_pool_mark\(
+blend_fixup	dm_blend
+n3_unordered_cmp	bool (_\d+) = (_\S+) (?:>=|<=|>|<) (\S+);\n\s*bool _\d+ = isnan\(\2\);
+# notes: d1_guarded_cb_index includes every d4_word_index_2d site (D1-only = d1 - d4; D4b = D4 sites). r2_goto_flag_decl counts the flags in the scrubbed image: on the play / regress chains (no R2) it is R2's reach. n1_guard_lines_in_sample counts lines (a dm_bs line with two guards counts once). o12/n3 are multi-line forms (Nutmeg 11-25); exact references: o12.py, Saffron's hb.py nanor.
+rs1_scale_helper_call	, \(\*spvDescriptorSet0\.support_buffer\)\)
+rs1_scale_direct	support_buffer\)\._m5\[
+# --- T-256 additions (T-255 / T-254 translator leads)
+precise_clamp_01	precise::clamp\([^;\n]+?,\s*(?:float\d?\()?0\.0f?\)?,\s*(?:float\d?\()?1\.0f?\)?\)
+plain_min_max	(?<!precise::)\b(?:min|max)\(
+hadd2_neg0	\(-0\.0\) \+ _
+phi_var_decl	(?m)^[ \t]+(?:bool|int|uint|float|half|short|ushort)[234]? _\d+;
