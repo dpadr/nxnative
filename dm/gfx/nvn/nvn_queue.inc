@@ -198,6 +198,7 @@ int mtl_preenc_begin(uint64_t queue_serial);
 int mtl_preenc_finish_encode(void);
 uint64_t mtl_preenc_commit(uint64_t ready_ns, uint64_t next_frame);
 void mtl_preenc_abort(int reason);
+void mtl_preenc_scan(int outcome);
 static void *nq_worker(void *unused) {
     (void)unused; pthread_setname_np("NVN queue replay"); { void mtl_pc_claim(void); mtl_pc_claim(); }   // its address-to-pool cache needs no thread-local lookup (nvn_mtl.m pc_tab)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
@@ -271,7 +272,9 @@ static void *nq_worker(void *unused) {
                     if (pn->kind == NQ_EVENT || pn->kind == NQ_SYNC) {
                         nq_job *cj = pn->next ? pj : (!pj->open && pj->next ? pj->next : NULL);
                         nq_node *cn = pn->next ? pn->next : (cj ? cj->first : NULL);
-                        if (cn && cn->kind == NQ_COMMANDS && cn->closed && !cn->preenc_tried && !cn->ubq && !cn->b2tq && !cn->sbq && cn->bytes) {
+                        int elig = cn && cn->kind == NQ_COMMANDS && cn->closed && !cn->preenc_tried && !cn->ubq && !cn->b2tq && !cn->sbq && cn->bytes;
+                        if (cn && cn->kind == NQ_COMMANDS && cn->closed && !cn->preenc_tried) { mtl_preenc_scan(elig); cn->preenc_tried = !elig; }   // each closed node counted once: ineligible (ubq/b2tq/sbq/no bytes) or tried
+                        if (elig) {
                             cn->preenc_tried = 1;
                             uint64_t pe_serial = pq->serial; int pe_origin = pq->origin; const uint8_t *pe_bytes = cn->bytes;
                             pthread_mutex_unlock(&nq_mu);

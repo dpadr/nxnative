@@ -3080,6 +3080,9 @@ enum {
     PREENC_BAIL_QUEUE = 6,
     PREENC_BAIL_GUARD = 7,
     PREENC_BAIL_WORD = 8,
+    PREENC_BAIL_WT = 9,      // g_wt_pending at mtl_sub_begin (texture writes not flushed)
+    PREENC_BAIL_UPCB = 10,   // an upload CB still open at a cut or at the end of the encode
+    PREENC_BAIL_N = 11,
 };
 typedef struct { uint8_t *dst; uint64_t src; size_t len; } preenc_fill_t;
 typedef struct { uint64_t addr, val; uint8_t len; } preenc_hcheck_t;
@@ -3093,6 +3096,7 @@ static size_t g_preenc_nfills, g_preenc_cfills;
 static preenc_hcheck_t *g_preenc_hchecks;
 static size_t g_preenc_nhchecks, g_preenc_chchecks;
 static uint64_t g_preenc_attempted, g_preenc_committed, g_preenc_bailed_word, g_preenc_bailed_op, g_preenc_bailed_guard, g_preenc_bailed_queue, g_preenc_ub_fills;
+static uint64_t g_preenc_by[PREENC_BAIL_N], g_preenc_scan[2];   // per-reason aborts; parked closed command nodes: ineligible, tried
 static inline void preenc_bail(int reason) { if (!g_preenc_bail) g_preenc_bail = reason; }
 static void preenc_add_fill(uint8_t *dst, uint64_t src, size_t len) {
     if (!len) return;
@@ -3172,7 +3176,7 @@ void mtl_sub_begin(void) {
     g_vis_ring_i = -1;   // its visibility buffer is taken by its first pass that counts samples (vis_take)
     void arena_begin(void); arena_begin();
     if (atomic_load_explicit(&g_wt_pending, memory_order_acquire)) {
-        if (g_preenc_active) preenc_bail(PREENC_BAIL_UPLOAD);
+        if (g_preenc_active) preenc_bail(PREENC_BAIL_WT);
         else wt_flush_pending();
     }
 }
@@ -31840,7 +31844,7 @@ static void sub_cut_(int force) {
         if (g_nrtmd) rt_mirror_drain();
         if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
         if (g_b2b_n) b2b_flush();
-        if (g_up_cb) { preenc_bail(PREENC_BAIL_UPLOAD); return; }
+        if (g_up_cb) { preenc_bail(PREENC_BAIL_UPCB); return; }
         gmem_commit_patch();
         if (ts_on()) ts_boundary();
         g_cut_copy = 0;
@@ -35875,14 +35879,24 @@ static struct {
 } g_preenc_cp;
 static NvArena *g_preenc_arena_next_save;
 
+static int preenc_mode(void);
 static void preenc_log_stats(const char *tag) {
-    if (!g_preenc_attempted) return;
-    MLOG("[preenc] %sattempted=%llu committed=%llu bailed_word=%llu bailed_op=%llu bailed_guard=%llu bailed_queue=%llu ub_fills=%llu",
+    if (!g_preenc_attempted && !tag) return;   // the exit line prints even with no attempt (tells "never tried" from "all bailed")
+    const uint64_t *b = g_preenc_by;
+    MLOG("[preenc] %sattempted=%llu committed=%llu bailed_word=%llu bailed_op=%llu bailed_guard=%llu bailed_queue=%llu ub_fills=%llu"
+         " | op: fence_sync=%llu mdi_wait=%llu up_begin=%llu wt_pending=%llu up_cb=%llu index_cpu=%llu max_cbs=%llu none=%llu"
+         " | nodes: inelig=%llu tried=%llu rec_on=%d",
          tag ? tag : "", (unsigned long long)g_preenc_attempted, (unsigned long long)g_preenc_committed,
          (unsigned long long)g_preenc_bailed_word, (unsigned long long)g_preenc_bailed_op,
          (unsigned long long)g_preenc_bailed_guard, (unsigned long long)g_preenc_bailed_queue,
-         (unsigned long long)g_preenc_ub_fills);
+         (unsigned long long)g_preenc_ub_fills,
+         (unsigned long long)b[PREENC_BAIL_FENCE_SYNC], (unsigned long long)b[PREENC_BAIL_MDI], (unsigned long long)b[PREENC_BAIL_UPLOAD],
+         (unsigned long long)b[PREENC_BAIL_WT], (unsigned long long)b[PREENC_BAIL_UPCB], (unsigned long long)b[PREENC_BAIL_INDEX_CPU],
+         (unsigned long long)b[PREENC_BAIL_CB_OVER], (unsigned long long)b[PREENC_BAIL_NONE],
+         (unsigned long long)g_preenc_scan[0], (unsigned long long)g_preenc_scan[1], rec_on());
 }
+void mtl_preenc_scan(int outcome) { if ((unsigned)outcome < 2) g_preenc_scan[outcome]++; }
+void mtl_preenc_exit_log(void) { if (preenc_mode()) preenc_log_stats("exit: "); }   // SIGTERM / graceful exit (dm_gfx_quit_begin): _exit skips atexit
 static void preenc_atexit(void) { preenc_log_stats("exit: "); }
 static int preenc_mode(void) {
     static int v = -1;
@@ -35905,6 +35919,7 @@ int mtl_preenc_begin(uint64_t queue_serial) {
     if (!mtl_preenc_on() || g_preenc_active || g_preenc_held) return 0;
     if (!g_state_inited) state_reset();
     g_preenc_attempted++;
+    if (g_preenc_attempted == 1 || g_preenc_attempted % 300 == 0) preenc_log_stats(NULL);   // before this attempt's outcome
     g_preenc_bail = PREENC_BAIL_NONE;
     g_preenc_ncbs = 0;
     g_preenc_nfills = 0;
@@ -35950,7 +35965,7 @@ int mtl_preenc_finish_encode(void) {
     if (g_nrtmd) rt_mirror_drain();
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     if (g_b2b_n) b2b_flush();
-    if (g_up_cb) { preenc_bail(PREENC_BAIL_UPLOAD); return 0; }
+    if (g_up_cb) { preenc_bail(PREENC_BAIL_UPCB); return 0; }
     gmem_commit_patch();
     if (g_preenc_bail) return 0;
     cb_end(g_cb, nil);
@@ -35964,6 +35979,7 @@ int mtl_preenc_finish_encode(void) {
 void mtl_preenc_abort(int reason) {
     if (!g_preenc_active && !g_preenc_held) return;
     int r = reason ? reason : g_preenc_bail;
+    if ((unsigned)r < PREENC_BAIL_N) g_preenc_by[r]++;
     if (r == PREENC_BAIL_WORD) g_preenc_bailed_word++;
     else if (r == PREENC_BAIL_QUEUE) g_preenc_bailed_queue++;
     else if (r == PREENC_BAIL_GUARD) g_preenc_bailed_guard++;
@@ -36159,7 +36175,7 @@ uint64_t mtl_preenc_commit(uint64_t ready_ns, uint64_t next_frame) {
     g_gml_writebacks = nil;
     cp_report();
     g_preenc_committed++;
-    if (g_preenc_committed == 1 || (g_preenc_committed % 300) == 0) preenc_log_stats(NULL);
+    if (g_preenc_committed == 1) preenc_log_stats("first commit: ");
     return fence;
 }
 #include "nvn_capture.inc"   // DM_NVN_CAPTURE (one frame for dm/gfx/tests/nvn_replay)
