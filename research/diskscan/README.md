@@ -1,81 +1,75 @@
 # diskscan
 
-Finds what can be freed on APFS volumes and says what deleting it would really free. `du` overcounts on APFS: clones share blocks, so deleting one of twenty cloned app bundles frees almost nothing. diskscan sizes every item net of clones, groups items that share blocks into families, and checks what still needs an item. It never deletes anything.
+Finds the largest individual files under the folders you name and shows them within a few seconds. It ranks by allocated size and shows the logical size and the full path beside each, so you can see at once what is taking the space and copy the path.
 
 ```
-python3 diskscan.py scan --config CFG [--machine NAME] [--out DIR] [--root PATH ...] [--throttle]
-python3 diskscan.py combine --out DIR A.json B.json ...
+python3 diskscan.py top ~/Games/OOT/0400486024DEC000-work
+python3 diskscan.py top ~/Games/*/*-work ~/Games/*/*_build --limit 20 --seconds 10
+python3 diskscan.py top --config CFG --root ~/Games/OOT --min-mib 100
 python3 tests/test_diskscan.py
 ```
 
-Python 3.9+, standard library only, macOS (`getattrlist`, `diskutil`, `df`).
+Python 3.9+, standard library only, macOS or any POSIX system (`df` and `diskutil` only for a configured volume UUID check).
 
-## What it reports
+## What you see
 
-`scan` writes `<date>-<machine>.md`, `.tsv` and `.json` to the output folder:
+In a terminal, the first match appears as soon as it is found and the table refreshes in place, at most four times a second, until the deadline:
 
-- **Volumes**: size, in use, free (APFS container), what the scan covered, and the remainder not scanned (other folders, snapshots, metadata). A root at a volume's top should come within a few GB of "in use".
-- **By root and kind**: real size per root, split by kind.
-- **Candidates**: replaceable items with no hold, ranked by what deleting each one alone frees.
-- **Clone families**: items that share blocks, with what deleting the whole family frees next to what any one member frees.
-- **Held**: replaceable items that something still needs, with the reasons.
-- **Kept kinds and unclassified**: traces, captures, protected data, report-only caches, and big folders no rule matched.
+```text
+ Allocated     Logical   Path
+   390 MiB     390 MiB   /…/0400486024DEC000-work/benchroot/pso_main/00000-2000.mtl4a
+   368 MiB     368 MiB   /…/0400486024DEC000-work/runs/t301h-ct/cmdlog.tsv
 
-Sizes per item:
+Partial · 3.0 s · 64,698 files · 1/1 roots started
+Largest seen so far · allocation can include shared blocks
+  /…/0400486024DEC000-work: 64,698 files · not finished (deadline)
+```
 
-| column | meaning |
-|---|---|
-| alloc | what du says (`st_blocks` × 512, hard links once) |
-| private | blocks only this item holds (`ATTR_CMNEXT_PRIVATESIZE`) |
-| real | private + an equal share (by file count) of each clone group the item is in |
-| frees | private + every clone group wholly inside the item: what deleting it alone frees |
+- **Partial** means the deadline came first: the table ranks only the files seen so far. A folder with millions of small files can still hide a big one; rerun on a narrower path or give more `--seconds`.
+- **Allocated** is `st_blocks × 512`. On APFS a clone shares blocks with its source, so two clones can both appear at full size: never add rows up as space a delete would free.
+- Piped, it writes one sorted TSV (`allocated`, `logical`, `path`, in bytes) to stdout and its progress to stderr.
+- With no match it says how many files it checked and suggests a lower `--min-mib`.
+- Ctrl-C prints the ranking so far and exits 130.
 
-A clone group is the files with one `ATTR_CMNEXT_CLONEID`; its shared size is the largest `alloc − private` among them. A group with a `CLONE_REFCNT` higher than the files the scan saw also has members outside the roots, so deleting the scanned side frees none of it; the report says how much that is. Modified clones get a new clone ID while still sharing most blocks with the original, so the family figures are upper bounds.
-
-`combine` merges reports from several machines. A drive that moves between machines is recognised by its volume UUID and counts once, from its latest scan.
-
-## Kinds
-
-| kind | built-in recognition | replaceable |
+| Option | Default | |
 |---|---|---|
-| trace | `*.trace`, `*.gputrace` | no |
-| capture | a folder with `frames.tsv` or `CMDLOG*` | no |
-| route | config rules only | no |
-| library | a folder with two or more `.metallib` files; loose `.metallib` files grouped by folder | yes |
-| archive | `pso_archive*`, `*.mtl4archive`, `*.binarchive` | yes |
-| app | `*.app`, `*.xcarchive`, `*.ipa` | yes |
-| tree | a git worktree (its `.git` is a file) | yes |
-| build | `DerivedData`, `build`, `builds`, `.build`, `cas` (not a repository) | yes |
-| run | a folder with `log.txt` and a `.tsv` | yes |
-| snap | config rules only | yes |
-| protected | `.git`, bare repositories, venvs (`pyvenv.cfg`), `romfs`, `exefs`, `toolchain`, `.nsp` `.xci` `.nca` `.nsz` `.keys` files | never |
-| cache | everything under a `report_only` root | never |
-| other | big folders nothing matched, grouped `other_depth` levels under the root | decide |
+| `--limit` | 30 | rows |
+| `--seconds` | 5 | deadline, counted from launch; the command returns within it plus 0.2 s |
+| `--min-mib` | 256 | smallest allocated size listed; 0 lists everything |
+| `--config` | | use a config's roots, exclusions and pause lock instead of directories |
+| `--root` | | with `--config`: only this descendant of a configured root (repeatable) |
 
-The first matching kind wins and the walk does not reclassify inside it.
+Exit status: 0 complete, 1 partial (deadline, unreadable folders, a root left out, a pause lock), 2 bad input or no usable root, 130 interrupted.
+
+## Where it looks
+
+Only where you say: directories on the command line, or a config's roots. It never searches the whole machine.
+
+- It skips symlinks, other mounts below a root, the volume metadata folders (`.Trashes`, `.Spotlight-V100`, `.fseventsd`, …) and the config's `skip` paths and `skip` rules. Files inside app bundles count.
+- Overlapping roots are walked once: a root inside another is searched first, as a priority starting point.
+- Within a root it goes breadth first, and among sibling folders it visits `*-work`, `*_build`, `runs`, `captures`, `archives`, `build` and `DerivedData` first.
+- If a `pause_while` file exists it returns at once with what it has (nothing), and it checks again while it runs. It never waits for the lock.
 
 ## Config
 
-JSON; `~` is expanded. See [config.example.json](config.example.json).
+```json
+{
+ "roots": [
+  {"path": "~/games", "label": "games"},
+  {"path": "/Volumes/External", "volume_uuid": "…"}
+ ],
+ "skip": ["~/games/do-not-scan"],
+ "pause_while": ["~/work/run.lock"],
+ "rules": [{"kind": "skip", "glob": "node_modules"}]
+}
+```
 
-| key | meaning |
-|---|---|
-| `machine` | name in the report (default: host name) |
-| `out_dir` | output folder |
-| `roots` | paths, or objects with `path`, `label`, `report_only`, `volume_uuid` (the root is skipped when the volume mounted there has another UUID; absent roots are skipped) |
-| `rules` | `{"kind", "glob"}`, checked before the built-in recognition. A glob without `/` matches the name; with `/`, the path relative to the root; starting with `/` or `~`, the absolute path. Kind `skip` leaves the path out |
-| `skip` | absolute paths not to enter |
-| `pause_while` | files: the walk pauses while any exists (checked per top folder and every 20,000 files) |
-| `holds.recent_hours` | items modified more recently are held (default 24) |
-| `holds.keep`, `holds.keep_file` | paths or globs (a file: one per line, `#` comments); items at or under one are held |
-| `holds.mention_dirs` | folders of job files; an item whose path, or a name of 8+ characters, appears in one is held |
-| `min_item_gb` | smallest item listed in the report (default 0.5; the TSV lists all) |
-| `other_depth` | folder depth that groups unclassified files (default 2) |
-| `dir_timeout_s` | a folder whose listing takes longer is skipped and listed as blocked (default 30) |
-| `clone_min_bytes` | files at least this big get the APFS clone lookup (one `getattrlist` each); smaller ones count at their allocated size, which saves most of the calls on trees of small files (default 16 MiB; 0 = every file). What is cloned here is big: an app bundle's shader image and pipeline archive (GBs), its dmhost binary (tens of MB), libraries and archives; everything under 16 MiB together is a small share of such a family |
+`volume_uuid` checks that the drive mounted at that path is the expected one (a removable drive moves between machines). A `skip` rule's glob matches the folder name, a path under the root when it contains `/`, or an absolute path when it starts with `/` or `~`. `config.example.json` is a starting point.
 
-## Notes
+## How it stays fast
 
-- The scan runs at normal disk I/O priority: it is meant to run when it has the machine (queued as a build job, which holds the run lock). `--throttle` puts it on the throttled tier (`setiopolicy_np`) for a scan that shares the disk with other work (slower).
-- It does not cross into another volume below a root, and does not follow links.
-- There is no incremental cache: a file's private size changes when one of its clones is deleted, without any change to the file itself, so a cache keyed by inode and mtime would report stale sizes.
+- One `stat` per entry, no file contents, no APFS clone queries, no report files, no cache.
+- Each root is walked by its own worker subprocess, at most four at once. The parent only merges their rankings and draws the table, so a root that hangs (a sleeping drive, a blocked network mount) cannot hold the command past its deadline: at the deadline the workers are stopped and the last results printed.
+- A hard link takes one row; the top N are kept in a bounded heap.
+
+The design and its acceptance checks are in [TOP.md](TOP.md). The tests run against small fixtures: the ranking against an exhaustive walk (bundles, sparse files, hard links, clones, symlinks, exclusions, overlapping roots), a hung root, more roots than workers, empty matches, unreadable folders, the pause lock, `--root` narrowing, bad input and Ctrl-C.
