@@ -47,6 +47,10 @@ class DiskscanTest(unittest.TestCase):
         write(f"{t}/misc/deep/stuff.bin", 128 * 1024)
         write(f"{t}/queue/snap/job1/run.sh", 1024)
         write(f"{t}/ignored/big.bin", 64 * 1024)
+        # a folder the scan may not read (like a root-owned .Trashes) and a volume metadata folder
+        write(f"{t}/locked/inside.bin", 1024)
+        os.chmod(f"{t}/locked", 0)
+        write(f"{t}/.Trashes/501/gone.bin", 1024)
         # an old app, mentioned in a job file
         write(f"{t}/apps/Old.app/Contents/x", 64 * 1024)
         old = time.time() - 3 * 86400
@@ -66,7 +70,10 @@ class DiskscanTest(unittest.TestCase):
         }
         cfgp = f"{t}/cfg.json"
         json.dump(cls.cfg, open(cfgp, "w"))
-        assert diskscan.main(["scan", "--config", cfgp, "--no-throttle"]) == 0
+        try:
+            assert diskscan.main(["scan", "--config", cfgp, "--no-throttle"]) == 0
+        finally:
+            os.chmod(f"{t}/locked", 0o755)
         day = time.strftime("%Y-%m-%d")
         cls.base = f"{t}/out/{day}-testbox"
         cls.rep = json.load(open(cls.base + ".json"))
@@ -78,6 +85,12 @@ class DiskscanTest(unittest.TestCase):
 
     def item(self, rel):
         return self.by_path[os.path.join(self.root, rel)]
+
+    def test_unreadable_and_system_dirs(self):
+        # an unreadable folder is logged and listed, and the scan goes on; .Trashes is never walked
+        self.assertEqual(self.rep["unreadable"], [os.path.join(self.root, "locked")])
+        self.assertFalse(any("/.Trashes" in r["path"] for r in self.rep["items"]))
+        self.assertIn("Unreadable folders", open(self.base + ".md").read())
 
     def test_classify(self):
         t = self.root
