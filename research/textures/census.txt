@@ -1,0 +1,11 @@
+t301e-kk 300 frames, median handle/format/size tuples 70.0
+most frequent shapes [(('252', '360x202'), 1800), (('55', '360x202'), 900), (('92', '360x202'), 900), (('252', '1440x810'), 900), (('252', '720x405'), 900)]
+t301e-ct 300 frames, median handle/format/size tuples 79.0
+most frequent shapes [(('252', '256x256'), 3600), (('252', '360x202'), 1800), (('92', '1440x810'), 900), (('252', '1440x810'), 900), (('55', '360x202'), 900)]
+t301-pragmata-live 150 frames, median handle/format/size tuples 58.0
+most frequent shapes [(('92', '480x270'), 2400), (('92', '960x540'), 750), (('92', '1920x1080'), 600), (('92', '240x135'), 600), (('92', '120x67'), 450)]
+t301-cp2077-live 150 frames, median handle/format/size tuples 70.5
+most frequent shapes [(('71', '32x32'), 669), (('92', '640x360'), 510), (('71', '16x16'), 499), (('250', '1024x1024'), 393), (('71', '64x64'), 300)]
+t350abk-kk-s3501-1-A 20 final samples; median MiB {'phys_footprint': 3907.5, 'metal_alloc': 4713.0, 'guest': 2584.0, 'gpu': 288.0}
+t301-43-ct 20 final samples; median MiB {'phys_footprint': 5821.0, 'metal_alloc': 5684.0, 'guest': 4478.0, 'gpu': 801.0}
+t349-prag-f4200 20 final samples; median MiB {'phys_footprint': 5623.0, 'metal_alloc': 7617.0, 'guest': 2778.0, 'gpu': 372.0}
