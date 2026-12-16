@@ -157,6 +157,16 @@ void nvn_queue_gpu_progress(void) {
     while(*p) { nq_event_write *w=*p; if(w->fence<=done) { *p=w->next; free(w); } else p=&w->next; }
     pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
 }
+// T-326 probe (DM_NVN_Q1PROBE=1, test branch only): when the CPU signals an event a queue head waits on, is that queue's next node published and closed (0), still streaming (1)
+// or absent (2); for streaming, µs until its submission publishes it (nq_publish_staged). Under nq_mu
+static int q1p_on = -1; static uint64_t q1p_n[3], q1p_t; static const nq_job *q1p_j; static uint32_t q1p_us[8192]; static unsigned q1p_k;
+static int q1p_cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+static void q1p_log(const char *tag) {
+    unsigned k = q1p_k < 8192 ? q1p_k : 8192; static uint32_t s[8192]; memcpy(s, q1p_us, k * 4); qsort(s, k, 4, q1p_cmp);
+    LOG("[q1probe] %sclosed=%llu streaming=%llu absent=%llu close_after_signal_us: n=%u p50=%u p95=%u", tag, (unsigned long long)q1p_n[0], (unsigned long long)q1p_n[1],
+        (unsigned long long)q1p_n[2], k, k ? s[k / 2] : 0, k ? s[k * 95 / 100] : 0);
+}
+void nvn_q1probe_exit(void) { pthread_mutex_lock(&nq_mu); if (q1p_on > 0) q1p_log("exit: "); pthread_mutex_unlock(&nq_mu); }
 static void nq_event_publish(volatile uint32_t *word,unsigned mode,uint32_t value,uint64_t gpu_fence) {
     pthread_mutex_lock(&nq_mu);
     if(mode==1) atomic_fetch_add_explicit((_Atomic uint32_t *)word,value,memory_order_release);
@@ -165,6 +175,12 @@ static void nq_event_publish(volatile uint32_t *word,unsigned mode,uint32_t valu
     // Latch waits already reached: a subsequent signal must not erase a release.
     for(nq_queue *q=nq_queues;q;q=q->next) if(q->first && q->first->first) {
         nq_node *n=q->first->first;
+        if(q1p_on<0) { const char *e=getenv("DM_NVN_Q1PROBE"); q1p_on=e && *e=='1'; }
+        if(q1p_on>0 && !gpu_fence && n->kind==NQ_EVENT && n->event==word && nq_predicate(atomic_load_explicit((_Atomic uint32_t *)word,memory_order_acquire),n->mode,n->value)) {
+            nq_job *j=q->first; nq_node *x=n->next ? n->next : (!j->open && j->next ? j->next->first : NULL);
+            int c=x && x->closed ? 0 : j->open && !n->next ? 1 : 2; q1p_n[c]++; if(c==1) { q1p_j=j; q1p_t=now_ns(); }
+            if((q1p_n[0]+q1p_n[1]+q1p_n[2])%300==0) q1p_log("");
+        }
         if(n->kind==NQ_EVENT && n->waiting && n->event==word && (gpu_fence ? gpu_fence>=n->event_predecessor : nq_event_pending(word)<=mtl_completed_fence()) && nq_predicate(atomic_load_explicit((_Atomic uint32_t *)word,memory_order_acquire),n->mode,n->value)) { n->event=NULL; n->wait_fence=gpu_fence; }
     }
     pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
@@ -484,6 +500,7 @@ static nq_node *nq_append(nq_job *j,unsigned kind) {
 // Under nq_mu at a wait/fence boundary or at end of input: snapshot the syncs in
 // command order before the worker can take any of these completed nodes.
 static void nq_publish_staged(nq_job *j) {
+    if(q1p_j==j && j->staged_first) { uint64_t us=(now_ns()-q1p_t)/1000; q1p_us[q1p_k++ & 8191]=us>UINT32_MAX?UINT32_MAX:(uint32_t)us; q1p_j=NULL; }
     if(!j->staged_first) return;
     for(nq_node *n=j->staged_first;n;n=n->next) {
         if(n->sync_source) {
