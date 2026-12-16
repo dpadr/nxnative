@@ -678,7 +678,7 @@ static void *cl_dump(void *unused) {
                "#   barrier enc adds gbits=<guest NVN barrier bits since the last draw pass>; B labels end :c<copies>d<dispatches>\n");
     fprintf(f, "# T-301 phase 4: gpu_pre (tpre=%s): t = the main command buffer's timestamp written just before the render encoder was created (after the work before it completed; 1: none),\n"
                "#   cb = commit serial, fence = 1 written, arg = kind | eid << 8; disp fence bits 16-31 = the NVN queue being translated (g_cl_nq)\n"
-               "# T-363: draw: q = indexed | indirect << 1, cb = vertex/index count (0 indirect), fence = instance count (0 indirect), arg = kind | eid << 8, enc = v<vs_key>\n", g_ce_pheap ? "on" : "off");
+               "# T-363/T-364: draw: q = indexed | indirect << 1, cb = vertex/index count (0 indirect), fence = instance count (low 32) | delta_mask << 32 (bits: 0 same_pso 1 diff_ib_buf 2 diff_ib_off 3 diff_vb_buf 4 diff_vb_off 5 diff_vs_ubo 6 diff_fs_ubo 7 diff_tex 8 diff_state 9 mid_upd), arg = kind | eid << 8, enc = v<vs>/f<fs>\n", g_ce_pheap ? "on" : "off");
     fprintf(f, "# enc_ts_lost %llu (ring full) enc_ts_missing %llu (a stamp not written on an encoder with work) enc_ts_nowork %llu (a stamp not written, no draw, dispatch or copy)\n",
             (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork));
     fprintf(f, "t_ns\ttid\tthread\tframe\top\tq\tcb\tenc\tfence\targ\n");
@@ -8608,7 +8608,23 @@ static void cl_note_buf(int kind, int acc, uint64_t lo, uint64_t n) {
     if (b < 0) b = g_cl_nbf - 1, g_cl_bf[b].q = q;   // no range of its kind: the last one gives way (counted)
     if (lo < g_cl_bf[b].lo) g_cl_bf[b].lo = lo; if (hi > g_cl_bf[b].hi) g_cl_bf[b].hi = hi; g_cl_bf[b].q |= 8;
 }
+// T-364: previous draw snapshot in the open render encoder (only touched when g_dm_cl_on)
+static struct {
+    uint64_t eid;
+    const void *vs, *fs, *pso;
+    int has_ib, itype;
+    const void *ib_buf;
+    uint64_t ib_off;
+    unsigned vb_mask;
+    const void *vb_buf[16];
+    uint64_t vb_off[16];
+    uint16_t ubo_mask[2];
+    uint64_t ubo_addr[2][16], ubo_size[2][16];
+    uint64_t tex_hash, state_hash;
+    int mid_upd;
+} g_cl_pdraw;
 static void cl_acc_reset(void) {
+    g_cl_pdraw.eid = 0; g_cl_pdraw.mid_upd = 0;
     g_cl_nbf = 0; g_cl_bf_over = g_cl_bf_mem = 0; g_cl_dord = 0;
     for (int i = 0; i < g_cl_npg; i++) for (unsigned h = cl_h((uint64_t)(uintptr_t)g_cl_pg[i].pr, CL_PGH); g_cl_pgh[h]; h = (h + 1) & (CL_PGH - 1)) g_cl_pgh[h] = 0;
     for (int i = 0; i < g_cl_ntr; i++) for (unsigned h = cl_h(g_cl_tr[i].ser, CL_TRH); g_cl_trh[h]; h = (h + 1) & (CL_TRH - 1)) g_cl_trh[h] = 0;
@@ -21426,10 +21442,127 @@ static __attribute__((noinline)) void cl_shader_tsteps(NvShader *sh, int st) {
         uint64_t ser = tid_ser(bound_tex_id(h)); if (ser) cl_note_buf(7, acc, ser, 1);
     }
 }
+static inline uint64_t cl_fnv_bytes(uint64_t h, const void *p, size_t n) {
+    const uint8_t *b = (const uint8_t *)p;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+    return h;
+}
+static inline uint64_t cl_fnv_u64(uint64_t h, uint64_t v) { return cl_fnv_bytes(h, &v, sizeof v); }
+static uint32_t cl_draw_delta(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
+    const void *vs = (__bridge const void *)pr->sh[0];
+    const void *fs = (__bridge const void *)pr->sh[1];
+    const void *pso = (__bridge const void *)g_enc_pso;
+    int same_pso = (g_cl_pdraw.eid == g_ce_cur && g_cl_pdraw.vs == vs && g_cl_pdraw.fs == fs && g_cl_pdraw.pso == pso);
+    int has_ib = di != NULL, itype = di ? di->itype : -1;
+    void *ib_buf = NULL; uint64_t ib_off = 0;
+    if (di && !di->ind) { if (!mtl_addr(di->ibuf, 1, &ib_buf, &ib_off)) { ib_buf = NULL; ib_off = di->ibuf; } }
+    else if (di && di->ind) { if (!mtl_addr(di->ibuf, 1, &ib_buf, &ib_off)) { ib_buf = NULL; ib_off = di->ibuf; } }
+    unsigned vb_mask = pr->sh[0] ? vs_streams(&pr->sh[0]->rf) : 0xffffu;
+    const void *vb_buf[16]; uint64_t vb_off[16];
+    for (unsigned m = vb_mask; m; m &= m - 1) {
+        int s = __builtin_ctz(m);
+        uint64_t addr = S.vbuf[s].address;
+        if (!addr) { vb_buf[s] = NULL; vb_off[s] = 0; }
+        else { void *mb = NULL; uint64_t mo = 0; if (!mtl_addr(addr, 1, &mb, &mo)) { mb = NULL; mo = addr; } vb_buf[s] = mb; vb_off[s] = mo; }
+    }
+    uint16_t ubo_mask[2] = {0, 0};
+    uint64_t ubo_addr[2][16], ubo_size[2][16];
+    uint64_t th = 14695981039346656037ull;
+    th = cl_fnv_u64(th, (uint64_t)(uint32_t)S.tex_base | ((uint64_t)(uint32_t)S.samp_base << 32));
+    for (int st = 0; st < 2; st++) {
+        NvShader *sh = pr->sh[st];
+        if (!sh) continue;
+        for (int i = 0; i < sh->rf.nb; i++) {
+            const nvn_rbind *b = &sh->rf.b[i];
+            switch (b->kind) {
+                case NVN_RB_CBUF: case NVN_RB_UBOP:
+                    if (b->reg < 16) { ubo_mask[st] |= (uint16_t)(1u << b->reg); ubo_addr[st][b->reg] = S.ubo[st][b->reg].addr; ubo_size[st][b->reg] = S.ubo[st][b->reg].size; }
+                    break;
+                case NVN_RB_TEX: case NVN_RB_TBUF: case NVN_RB_SAMPT:
+                    if (b->reg < NTEX) th = cl_fnv_u64(th, bound_tex(st, b->reg));
+                    break;
+                case NVN_RB_SAMP:
+                    if (b->reg < 128) th = cl_fnv_u64(th, bound_handle(S.samp[st][b->reg]));
+                    break;
+                case NVN_RB_IMG:
+                    if (b->reg < 32) th = cl_fnv_u64(th, bound_img(st, b->reg));
+                    break;
+                case NVN_RB_TEXU: case NVN_RB_TBUFU: case NVN_RB_IMGU: case NVN_RB_SAMPU: {
+                    int cnt = b->n ? (b->n < 16 ? b->n : 16) : 1;
+                    for (int k = 0; k < cnt; k++) {
+                        uint32_t rh = b->n ? ubo_handle(st, b->reg, b->off + 8 * k) : ubo_bind_handle(st, b);
+                        th = cl_fnv_u64(th, bound_handle(rh));
+                    }
+                    break;
+                }
+                default: break;
+            }
+        }
+    }
+    int prim = dw ? dw->prim : di ? di->prim : -1;
+    uint64_t shash = 14695981039346656037ull;
+    shash = cl_fnv_u64(shash, (uint64_t)(uintptr_t)(__bridge const void *)g_enc_dss);
+    shash = cl_fnv_bytes(shash, &g_ed.sref, sizeof g_ed.sref);
+    shash = cl_fnv_bytes(shash, &g_ed.sref_b, sizeof g_ed.sref_b);
+    shash = cl_fnv_bytes(shash, &g_ed.vp, sizeof g_ed.vp);
+    shash = cl_fnv_bytes(shash, &g_ed.sc, sizeof g_ed.sc);
+    shash = cl_fnv_bytes(shash, &g_ed.cull, sizeof g_ed.cull);
+    shash = cl_fnv_bytes(shash, &g_ed.wind, sizeof g_ed.wind);
+    shash = cl_fnv_bytes(shash, &g_ed.fill, sizeof g_ed.fill);
+    shash = cl_fnv_bytes(shash, &g_ed.clip, sizeof g_ed.clip);
+    shash = cl_fnv_bytes(shash, g_ed.bias, sizeof g_ed.bias);
+    shash = cl_fnv_bytes(shash, g_ed.blend, sizeof g_ed.blend);
+    shash = cl_fnv_bytes(shash, g_ed.dbnd, sizeof g_ed.dbnd);
+    shash = cl_fnv_bytes(shash, &prim, sizeof prim);
+    shash = cl_fnv_bytes(shash, &S.alpha_ref, sizeof S.alpha_ref);
+    shash = cl_fnv_bytes(shash, &S.restart, sizeof S.restart);
+
+    uint32_t delta = 0;
+    if (same_pso) {
+        delta |= 1u << 0;
+        if (has_ib != g_cl_pdraw.has_ib || itype != g_cl_pdraw.itype || ib_buf != g_cl_pdraw.ib_buf) delta |= 1u << 1;
+        else if (has_ib && ib_off != g_cl_pdraw.ib_off) delta |= 1u << 2;
+        if (vb_mask != g_cl_pdraw.vb_mask) delta |= 1u << 3;
+        else {
+            int vb_b = 0, vb_o = 0;
+            for (unsigned m = vb_mask; m; m &= m - 1) {
+                int s = __builtin_ctz(m);
+                if (vb_buf[s] != g_cl_pdraw.vb_buf[s]) { vb_b = 1; break; }
+                if (vb_off[s] != g_cl_pdraw.vb_off[s]) vb_o = 1;
+            }
+            if (vb_b) delta |= 1u << 3;
+            else if (vb_o) delta |= 1u << 4;
+        }
+        for (int st = 0; st < 2; st++) {
+            int diff_u = (ubo_mask[st] != g_cl_pdraw.ubo_mask[st]);
+            if (!diff_u) {
+                for (unsigned m = ubo_mask[st]; m; m &= m - 1) {
+                    int r = __builtin_ctz(m);
+                    if (ubo_addr[st][r] != g_cl_pdraw.ubo_addr[st][r] || ubo_size[st][r] != g_cl_pdraw.ubo_size[st][r]) { diff_u = 1; break; }
+                }
+            }
+            if (diff_u) delta |= 1u << (5 + st);
+        }
+        if (th != g_cl_pdraw.tex_hash) delta |= 1u << 7;
+        if (shash != g_cl_pdraw.state_hash) delta |= 1u << 8;
+        if (g_cl_pdraw.mid_upd) delta |= 1u << 9;
+    }
+
+    g_cl_pdraw.eid = g_ce_cur; g_cl_pdraw.vs = vs; g_cl_pdraw.fs = fs; g_cl_pdraw.pso = pso;
+    g_cl_pdraw.has_ib = has_ib; g_cl_pdraw.itype = itype; g_cl_pdraw.ib_buf = ib_buf; g_cl_pdraw.ib_off = ib_off;
+    g_cl_pdraw.vb_mask = vb_mask;
+    for (unsigned m = vb_mask; m; m &= m - 1) { int s = __builtin_ctz(m); g_cl_pdraw.vb_buf[s] = vb_buf[s]; g_cl_pdraw.vb_off[s] = vb_off[s]; }
+    for (int st = 0; st < 2; st++) {
+        g_cl_pdraw.ubo_mask[st] = ubo_mask[st];
+        for (unsigned m = ubo_mask[st]; m; m &= m - 1) { int r = __builtin_ctz(m); g_cl_pdraw.ubo_addr[st][r] = ubo_addr[st][r]; g_cl_pdraw.ubo_size[st][r] = ubo_size[st][r]; }
+    }
+    g_cl_pdraw.tex_hash = th; g_cl_pdraw.state_hash = shash; g_cl_pdraw.mid_upd = 0;
+    return delta;
+}
 static __attribute__((noinline)) void cl_draw_note(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     if (!g_ce_e || !pr) return;
     int first = cl_note_prog((__bridge const void *)pr, pr->sh[0] ? pr->sh[0]->key : NULL, pr->sh[1] ? pr->sh[1]->key : "-");
-    { int ind = (di && di->ind) || (dw && dw->ind), inst = di ? di->instances : dw ? dw->instances : 0; char vk[12]; snprintf(vk, sizeof vk, "v%.8s", pr->sh[0] ? pr->sh[0]->key : "-"); cl_put_(CL_DRAW, (di ? 1 : 0) | (ind ? 2 : 0), 0, ind ? 0 : (uint64_t)(uint32_t)(di ? di->count : dw ? dw->count : 0), ind ? 0 : (uint64_t)(inst > 0 ? inst : 1), (uint64_t)(uint8_t)g_ce[g_ce_cur % CE_ENC].kind | g_ce_cur << 8, vk); }   // T-363 per-draw counts
+    { int ind = (di && di->ind) || (dw && dw->ind), inst = di ? di->instances : dw ? dw->instances : 0; uint32_t delta = cl_draw_delta(pr, dw, di); char vk[24]; snprintf(vk, sizeof vk, "v%.8s/f%.8s", pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-"); cl_put_(CL_DRAW, (di ? 1 : 0) | (ind ? 2 : 0), 0, ind ? 0 : (uint64_t)(uint32_t)(di ? di->count : dw ? dw->count : 0), (ind ? 0ull : (uint64_t)(uint32_t)(inst > 0 ? inst : 1)) | ((uint64_t)delta << 32), (uint64_t)(uint8_t)g_ce[g_ce_cur % CE_ENC].kind | g_ce_cur << 8, vk); }   // T-363/T-364 per-draw counts + state-delta bitmask
     for (int st = 0; st < 5; st++) if (pr->sh[st]) cl_shader_reads(pr->sh[st], st, first);
     if (!g_cl_buf) return;   // T-301 step 3B
     for (int st = 0; st < 5; st++) if (pr->sh[st]) cl_shader_bufs(pr->sh[st], st, first);
@@ -26824,15 +26957,15 @@ void mtl_exec(const uint8_t *p) {
                     // here, so the continuation is begun with the buffer and its samples are counted (they used not to be: RED "occlusion query counting began in a pass without a visibility buffer")
                     if (g_enc && !g_enc_has_vis) { PD("M %llu occlusion query counting starts: render pass split here", g_stat_pass); rp_end(); } }
                 break; }
-            case OP_CLEAR_BUF: { const p_clear_buf *cb = a; mtl_sub_fill(cb->addr, cb->size, cb->value); if (__builtin_expect(g_dm_cl_on && g_cl_buf, 0)) cl_note_buf(6, 2, cb->addr, cb->size); break; }
+            case OP_CLEAR_BUF: { const p_clear_buf *cb = a; mtl_sub_fill(cb->addr, cb->size, cb->value); if (__builtin_expect(g_dm_cl_on, 0)) { g_cl_pdraw.mid_upd = 1; if (g_cl_buf) cl_note_buf(6, 2, cb->addr, cb->size); } break; }
             case OP_COPY_B2B: { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8);
                 PD("Y copy_b2b cmd=%p src=%#llx dst=%#llx bytes=%llu", p, (unsigned long long)s_, (unsigned long long)d, (unsigned long long)n); sub_copy(s_, d, n, 1);
-                if (__builtin_expect(g_dm_cl_on && g_cl_buf, 0)) { cl_note_buf(6, 1, s_, n); cl_note_buf(6, 2, d, n); } break; }
+                if (__builtin_expect(g_dm_cl_on, 0)) { g_cl_pdraw.mid_upd = 1; if (g_cl_buf) { cl_note_buf(6, 1, s_, n); cl_note_buf(6, 2, d, n); } } break; }
             case OP_UPDATE_UB: { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8);
                 if (p == g_mdx_stop) { g_mdx_epoch++; g_mdx_stop = NULL; }   // it writes a record or count that masked copies were made of (mdx_run)
                 PD("Y update_ub cmd=%p src=%#llx dst=%#llx bytes=%llu f=%g,%g,%g,%g", p, (unsigned long long)((const uint8_t *)a + 16), (unsigned long long)d, (unsigned long long)n,
                    n >= 4 ? ((const float *)((const uint8_t *)a + 16))[0] : 0.f, n >= 8 ? ((const float *)((const uint8_t *)a + 16))[1] : 0.f, n >= 12 ? ((const float *)((const uint8_t *)a + 16))[2] : 0.f, n >= 16 ? ((const float *)((const uint8_t *)a + 16))[3] : 0.f); mtl_sub_update((const uint8_t *)a + 16, d, n);
-                if (__builtin_expect(g_dm_cl_on && g_cl_buf, 0)) cl_note_buf(6, 2, d, n); break; }
+                if (__builtin_expect(g_dm_cl_on, 0)) { g_cl_pdraw.mid_upd = 1; if (g_cl_buf) cl_note_buf(6, 2, d, n); } break; }
             case OP_SET_RT: {
                 const p_set_rt *r = a; g_setrt_n++; g_split_resume = 0;   // a split's resume is for its own pass only
                 int pend = R.clear_d || R.clear_s; for (int i = 0; i < 8; i++) pend |= R.clear_c[i];
