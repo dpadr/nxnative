@@ -1,0 +1,20 @@
+abba 0 valid False MHz 1368 1386 zone 0.0 new 8.0
+abba 1 valid False MHz 1310 1397 zone 1.0 new 0.0
+abba 2 valid False MHz 1238 1292 zone 1.0 new 0.0
+abba 3 valid False MHz 1169 1222 zone 1.0 new 0.0
+baab 0 valid True MHz 1380 1388 zone 0.0 new 0.0
+baab 1 valid True MHz 1396 1397 zone 0.0 new 0.0
+baab 2 valid True MHz 1396 1397 zone 0.0 new 0.0
+baab 3 valid False MHz 1318 1392 zone 1.0 new 0.0
+MHz 1392.3333 1392.5278 0.1944 0.014 deltas 0.75 -0.5 0.333
+Mcycles 40.2904 39.1662 -1.1242 -2.79 deltas -0.551 -1.361 -1.46
+frame 29.2978 28.4722 -0.8255 -2.818 deltas -0.738 -0.909 -0.83
+gpu 25.8551 24.8578 -0.9973 -3.857 deltas -0.969 -1.005 -1.018
+draws 2539.9167 2550.6667 10.75 0.423 deltas 15.25 11.25 5.75
+frag_us 871.6333 625.2167 -246.4167 -28.271 deltas -260.85 -218.7 -259.7
+frag_draws 1.0 1.0 0.0 0.0 deltas 0.0 0.0 0.0
+vertex_pass_us 5940.2 5655.9 -284.3 -4.786 deltas -281.95 -304.45 -266.5
+vertex_pass_draws 698.3333 701.3333 3.0 0.43 deltas 4.0 2.5 2.5
+small_us 10721.75 10361.3333 -360.4167 -3.362 deltas -526.8 -361.2 -193.25
+small_count 74.1667 74.0 -0.1667 -0.225 deltas -0.5 0.0 0.0
+active 0.9734 0.9765 0.0031 0.314 deltas 0.009 -0.0 0.001
