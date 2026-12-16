@@ -1,5 +1,7 @@
 # T-349 · Does flat guest memory pay for itself?
 
+[Current results and next experiments](findings.md) cover P9 gameplay and the P10 compiler survey.
+
 ## Decision
 
 Measure speed first. Keep the current architecture until matched end-to-end data support a change. The earlier T-350 hypothesis is closed. The [single-buffer experiment](../flat/README.md) established addressability on one M2. The [file-backed control](../census/origin/README.md) shows why an unused resident resource can still consume RAM. Neither predicts frame time.

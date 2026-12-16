@@ -1,0 +1,7 @@
+# T-349 p6 guarded gameplay
+
+Run build.sh p6 then play.sh p6 in the OoT build and run queues. Requires the p5 scratch state, p3 trace inputs, pinned image and B3 reference sources. Keep the ordinary p4/p5 and p6 shader directories distinct. Generated binaries belong only in the OoT work folder.
+
+The unchecked compiler experiment cannot be used for gameplay. Both 5ad65c0e and b1f06157 derive offsets from shader values. The host marks whole 16 KiB pages covered by one flat logical interval. The p6 map carries its own delta and page directory. A shader checks both page eligibility and the width of a word, vector or group before using the delta. On a miss the original translated helper runs out of line with an empty local cache. Its original range and second-segment handling remain available. This drops cache reuse across probes. The guard and call overhead may outweigh any gain. The build records pair_stats for both pairs. It does not measure achieved occupancy.
+
+verify.py uses the captured map and interval references to check packing, page selection and containment. It does not test shader execution. The gameplay pilot compares stock addressing on the B1 host with guarded addressing on the same binary. Use the paired warm-up clones and check ABBA clock and power conditions. The frame 1850 binding log checks both targets. In the later profiling window the report matches slow argument setup to sampled encoders using exact pass IDs. Reused arguments can escape the log. A matched pass includes other work and cannot establish per-shader time or hit rate.

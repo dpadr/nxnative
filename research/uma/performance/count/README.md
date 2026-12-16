@@ -1,0 +1,7 @@
+# T-349 Kokiri p5 GPU lookup census
+
+The p4 trials recorded 44 distinct raw table binding keys each at frame 1850 in encode_args_slow. Their union contains 45 keys, with 43 common to all four trials. All 45 ordinary libraries contain dmsh_raw_find. This sample can miss reused argument blocks and other variants. The selected 21 appeared in all four trials.
+
+coverage.py joins prefixes against the earlier t301-42-kk layer1_passes summary. The selected group touches three of the ten largest passes and 4.498 of 26.595 ms summed pass time. Some passes list only representative programs. The same join for the full 45 does not identify more passes. Do not attribute whole passes to individual shaders or assume the historical weights are current. The leading vertex and fragment pair in the 7.6124 ms terrain pass lacks dmsh_raw_find in the pinned image.
+
+Use build.sh p5 then play.sh p5 via the queue, from the p4 scratch state. The diagnostic host and B shaders must stay paired. Three sampled map generations use separate GPU counter regions retained for the process lifetime. At frames 1850, 1950 and 2050 each instrumented dmsh_raw_find call increments one sharded atomic for a full-page hit, in-heap page miss or outside-directory miss. The report requires two identical snapshots at least 100 frames later. It counts executed searches after any shader register-cache reuse. Atomics may affect shader optimization, early depth rejection and scheduling. Never use this run for timings.
