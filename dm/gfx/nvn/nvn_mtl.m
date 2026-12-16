@@ -454,9 +454,9 @@ static void commit_thread_name(char *th, size_t n) {
 // the window and a detached thread merges the rows by time after the window's last completions (150 ms). Off: one flag read per hook. In the window encoder labels are forced on
 // (enc_label_on) and each Metal 4 commit gets labels f<frame>.c<serial> and a feedback handler for its done row. Row meanings are in the file's header
 enum { CL_ENC_B, CL_ENC_E, CL_COMMIT, CL_DONE, CL_WAIT_EV, CL_SIGNAL_EV, CL_FWAIT_B, CL_FWAIT_E, CL_SYNC_B, CL_SYNC_E, CL_PRESENT, CL_RES_COMMIT, CL_GPU_ENC, CL_CB_DONE, CL_SUBMIT, CL_FLUSH,
-       CL_PASS, CL_BARRIER, CL_NQ_SIG, CL_NQ_WAIT, CL_GATE_SIG, CL_GATE_WAKE, CL_GATE_EXEC, CL_CPU_ENC, CL_COND, CL_GPU_MID, CL_RKEY, CL_DISP, CL_PROG, CL_TREAD, CL_NQ_PROD, CL_STORE, CL_BUF, CL_GPU_PRE, CL_NOPS };   // T-301: the one capture's rows
+       CL_PASS, CL_BARRIER, CL_NQ_SIG, CL_NQ_WAIT, CL_GATE_SIG, CL_GATE_WAKE, CL_GATE_EXEC, CL_CPU_ENC, CL_COND, CL_GPU_MID, CL_RKEY, CL_DISP, CL_PROG, CL_TREAD, CL_NQ_PROD, CL_STORE, CL_BUF, CL_GPU_PRE, CL_DRAW, CL_NOPS };   // T-301: the one capture's rows
 static const char *const cl_op_name[CL_NOPS] = { "enc_begin", "enc_end", "commit", "done", "wait_ev", "signal_ev", "fence_wait_b", "fence_wait_e", "syncwait_b", "syncwait_e", "present", "res_commit", "gpu_enc", "cb_done", "submit", "flush",
-    "pass", "barrier", "nq_sig", "nq_wait", "gate_sig", "gate_wake", "gate_exec", "cpu_enc", "cond", "gpu_mid", "rkey", "disp", "prog", "tread", "nq_prod", "store", "buf", "gpu_pre" };
+    "pass", "barrier", "nq_sig", "nq_wait", "gate_sig", "gate_wake", "gate_exec", "cpu_enc", "cond", "gpu_mid", "rkey", "disp", "prog", "tread", "nq_prod", "store", "buf", "gpu_pre", "draw" };
 typedef struct { uint64_t t, cb, fence, arg; uint32_t frame, lbl; uint8_t op, q; uint16_t pad; } cl_row;   // 48 bytes
 // Rows per thread grow in chunks of CL_CHROWS (3 MB), the next allocated when a thread's row count reaches it, so a window never drops rows (fixed sizes did: 1024 rows a frame
 // filled the replay thread by frame 129 of 300 at Castle Town, 217 at Donkey Kong Bananza; that thread writes about 2,400 rows a frame at Castle Town and Kokiri, more with
@@ -677,7 +677,8 @@ static void *cl_dump(void *unused) {
                "#   tread fence with bit 63: no GPU writer seen; bit 62 set: a CPU upload (pkg_upload / movie frame) at frame = low 32 bits; else the texture's kind when read: 1 uploaded from guest memory (NvPkg) 2 GPU-owned (render target / shader write) 3 other host texture 4 no live entry 5 other object\n"
                "#   barrier enc adds gbits=<guest NVN barrier bits since the last draw pass>; B labels end :c<copies>d<dispatches>\n");
     fprintf(f, "# T-301 phase 4: gpu_pre (tpre=%s): t = the main command buffer's timestamp written just before the render encoder was created (after the work before it completed; 1: none),\n"
-               "#   cb = commit serial, fence = 1 written, arg = kind | eid << 8; disp fence bits 16-31 = the NVN queue being translated (g_cl_nq)\n", g_ce_pheap ? "on" : "off");
+               "#   cb = commit serial, fence = 1 written, arg = kind | eid << 8; disp fence bits 16-31 = the NVN queue being translated (g_cl_nq)\n"
+               "# T-363: draw: q = indexed | indirect << 1, cb = vertex/index count (0 indirect), fence = instance count (0 indirect), arg = kind | eid << 8, enc = v<vs_key>\n", g_ce_pheap ? "on" : "off");
     fprintf(f, "# enc_ts_lost %llu (ring full) enc_ts_missing %llu (a stamp not written on an encoder with work) enc_ts_nowork %llu (a stamp not written, no draw, dispatch or copy)\n",
             (unsigned long long)atomic_load(&g_ce_lost), (unsigned long long)atomic_load(&g_ce_nots), (unsigned long long)atomic_load(&g_ce_nowork));
     fprintf(f, "t_ns\ttid\tthread\tframe\top\tq\tcb\tenc\tfence\targ\n");
@@ -21428,6 +21429,7 @@ static __attribute__((noinline)) void cl_shader_tsteps(NvShader *sh, int st) {
 static __attribute__((noinline)) void cl_draw_note(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     if (!g_ce_e || !pr) return;
     int first = cl_note_prog((__bridge const void *)pr, pr->sh[0] ? pr->sh[0]->key : NULL, pr->sh[1] ? pr->sh[1]->key : "-");
+    { int ind = (di && di->ind) || (dw && dw->ind), inst = di ? di->instances : dw ? dw->instances : 0; char vk[12]; snprintf(vk, sizeof vk, "v%.8s", pr->sh[0] ? pr->sh[0]->key : "-"); cl_put_(CL_DRAW, (di ? 1 : 0) | (ind ? 2 : 0), 0, ind ? 0 : (uint64_t)(uint32_t)(di ? di->count : dw ? dw->count : 0), ind ? 0 : (uint64_t)(inst > 0 ? inst : 1), (uint64_t)(uint8_t)g_ce[g_ce_cur % CE_ENC].kind | g_ce_cur << 8, vk); }   // T-363 per-draw counts
     for (int st = 0; st < 5; st++) if (pr->sh[st]) cl_shader_reads(pr->sh[st], st, first);
     if (!g_cl_buf) return;   // T-301 step 3B
     for (int st = 0; st < 5; st++) if (pr->sh[st]) cl_shader_bufs(pr->sh[st], st, first);
