@@ -1,0 +1,7 @@
+# T-349 p4 gameplay pilot
+
+Run build.sh p4 then play.sh p4 through the OoT build and run queues respectively. Requires the p3 scratch checkout and sibling b1/check.py. Both arms run the B1 host path. A uses recompiled stock lookup code. B extends each immutable map with a base, count and packed 16 KiB directory, including the cost of rebuilding it. Only fully covered flat pages return an original range index. Partial, mixed or unlisted pages use the unchanged lookup. Shader inputs come from 802d58183c87 for the 21 Kokiri keys in t350/abk/keys-hot.txt. Only ordinary _b libraries are replaced, leaving alternate variants untouched.
+
+The same scratch binary loads private Metal libraries by filename and preserves the loader's content digest. Keep this build and its extended shaders together. No chain or shared image edits. Generated sources, binaries and captures remain in the game work area.
+
+Each arm warms on a private APFS clone of t347-A. Four measured launches clone their corresponding warmed archives. Aw and Bw are warm-ups. A1 B1 B2 A2 are run labels in ABBA order. A denotes the B1 architecture and B denotes B2. score.py checks library selection and a sample of raw map bindings at frame 1850. These are host observations and do not count GPU hits. Check comparable workload, clocks, power, images and A repeat spread before attributing differences. Compare frames 1800–2099 and profiling samples 2100–2339 separately. One ABBA block is exploratory.
