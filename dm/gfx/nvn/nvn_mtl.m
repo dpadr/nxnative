@@ -1001,7 +1001,11 @@ void mtl_sub_begin(void) {
     void arena_begin(void); arena_begin();
 }
 
-static void rp_end(void);
+static void rp_end_at(int line);
+#define rp_end() rp_end_at(__LINE__)   // DM_NVN_PASS_ENDS counts the ends by call site
+static void rp_flush_at(int line);
+#define rp_flush() rp_flush_at(__LINE__)
+static void pe_report_ext(uint64_t f);
 static void geo_mesh_flush_pass(void);   // a waiting run of mesh draws is drawn before its pass ends (nvn_geometry.inc)
 // DM_NVN_PASSGPU_SERIAL=1 (for measurement): before creating each encoder on the main command buffer, encode 'signal n+1 → wait for signal n+1' - the signal is only raised once all prior work has completed,
 // so the following encoder starts only after the previous one has fully finished; on TBDR passes no longer overlap in the pipeline, and the per-pass start-to-end span of DM_NVN_PASSGPU is that pass's exclusive time (the whole-frame total is inflated; look only at relative cost)
@@ -1034,6 +1038,8 @@ static inline void m4_end(id e) {
 // DM_NVN_BARRIER=ab... alternates game and full with the DM_AB phases (measurement)
 static int sw_mode(const char *name, int dflt); static inline int sw_on(int m);
 static int barrier_game(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_BARRIER"); v = e && !strncmp(e, "ab", 2) ? sw_mode("DM_NVN_BARRIER", 0) : e && !strcmp(e, "game"); if (v == 1) MLOG("DM_NVN_BARRIER=game: draw passes are ordered by the game's own barriers (fragment work still has barriers between passes; vertex work may overlap the previous pass's fragments)"); } return sw_on(v); }
+// DM_NVN_BARRIER_HEAPS=1 keeps the game's barriers while image heaps exist (test switch, from the Ocarina of Time gaps session; ab alternates with the DM_AB phases)
+static int barrier_heaps_ok(void) { if (!atomic_load_explicit(&g_image_heap_n, memory_order_relaxed)) return 1; static int m = -1; if (m < 0) { m = sw_mode("DM_NVN_BARRIER_HEAPS", 0); if (m) MLOG("DM_NVN_BARRIER_HEAPS: the game's draw barriers stay on while image heaps exist (mode %d)", m); } return sw_on(m); }
 void mtl_barrier_stats(uint64_t *skip, uint64_t *full) { *skip = g_bar_skip; *full = g_bar_full; }
 uint64_t mtl_cut_count(void);
 // DM_NVN_GPUPROF=first frame[-last frame] (diagnostic): GPU time of every encoder of the main command buffers in those frames. A relaxed timestamp is written into a counter heap when an
@@ -1111,13 +1117,13 @@ static void gp_report(int n, gp_lab *lab, uint64_t frame) {   // the frame's las
 }
 static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescriptor *d) {   // the draw passes (rp_begin_ex); see barrier_game
     id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d];
-    if (g_last_end_relaxed && !g_game_barrier && barrier_game() && !g_image_heap_n) g_bar_skip++;
+    if (g_last_end_relaxed && !g_game_barrier && barrier_game() && barrier_heaps_ok()) g_bar_skip++;
     else { [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()]; g_bar_full++; }
     g_game_barrier = 0;
     [e setArgumentTable:g_vt atStages:MTLRenderStageVertex]; [e setArgumentTable:g_ft atStages:MTLRenderStageFragment]; gp_begin(e, 'R', d); return e;
 }
 static inline void enc_r_end_pass(id e) {
-    if (!barrier_game() || g_image_heap_n) { m4_end(e); return; }
+    if (!barrier_game() || !barrier_heaps_ok()) { m4_end(e); return; }
     gp_end(e); [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageVertex | MTLStageMesh | MTLStageFragment beforeQueueStages:MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:resource_vis()];
     [e endEncoding]; g_last_end_relaxed = 1;
 }
@@ -1573,7 +1579,8 @@ static uint64_t gpu_ticks(void) { uint64_t g = guest_ns(); if (!g) { struct time
 // so a game that waits for the fence reads one submission's reports together; a segment whose feedback has not arrived by then takes the last segment's times
 #define SEG_CLK_N 1024
 struct seg_clk { _Atomic int refs; _Atomic uint64_t t[SEG_CLK_N][2]; };   // per submission (g_sclk, allocated at its first cut): guest ns of each cut segment's GPU start / end (0 = no feedback yet)
-static int seg_ts(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_GPU_TS"); v = e && *e ? !strcmp(e, "segment") : DM_GAME_GPU_TS_SEGMENT; MLOG("counter timestamps: %s (profile key gpu_timestamps; DM_NVN_GPU_TS=segment / submission)", v ? "GPU start / end time of their segment" : "one time for the whole submission"); } return v; }
+static int g_seg_gaps;   // DM_NVN_GPU_TS=segment_gaps: segment times keep the GPU's idle gaps between segments (see seg_gap_before)
+static int seg_ts(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_GPU_TS"); g_seg_gaps = e && !strcmp(e, "segment_gaps"); v = e && *e ? !strcmp(e, "segment") || g_seg_gaps : DM_GAME_GPU_TS_SEGMENT; MLOG("counter timestamps: %s (profile key gpu_timestamps; DM_NVN_GPU_TS=segment / submission)", v ? "GPU start / end time of their segment" : "one time for the whole submission"); } return v; }
 static void seg_clk_put(seg_clk *c) { if (c && atomic_fetch_sub(&c->refs, 1) == 1) free(c); }
 static uint64_t gpu_s_guest_ns(double s) {   // a feedback GPU time (seconds on the mach absolute time base) on the guest clock; 0 when unknown
     static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
@@ -1581,10 +1588,26 @@ static uint64_t gpu_s_guest_ns(double s) {   // a feedback GPU time (seconds on 
     if (s <= 0 || !g || at > now || now - at > g) return 0;
     return g - (now - at);
 }
+// The GPU idles between segments while the host translates and commits the next one; a Switch GPU runs a submission's commands without such gaps. A game that times its GPU work as
+// the difference of two reports (agl's dynamic resolution: Mario Kart World, Donkey Kong Bananza, Splatoon Raiders) read the gaps as GPU work, saw its budget exceeded at times and stepped its
+// resolution down and up again from frame to frame: thin distant geometry flickered (Mario Kart World's mountains and bridges, on the title screen already; GitHub issue #1290 for Splatoon Raiders).
+// So each segment's times move back by the idle gaps before it in the submission (a segment with no feedback yet ends the sum); DM_NVN_GPU_TS=segment_gaps keeps them
+static uint64_t seg_gap_before(seg_clk *sc, uint32_t seg, uint32_t last, uint64_t c0) {
+    uint64_t gap = 0, prev_end = 0;
+    for (uint32_t i = 0; i <= seg && i <= last && i < SEG_CLK_N; i++) {
+        uint64_t st = i < last ? atomic_load(&sc->t[i][0]) : c0, en = i < last ? atomic_load(&sc->t[i][1]) : 0;
+        if (!st) break;
+        if (prev_end && st > prev_end) gap += st - prev_end;
+        prev_end = en;
+    }
+    return gap;
+}
 static uint64_t rep_ticks(const post_op *o, seg_clk *sc, uint32_t last, uint64_t c0, uint64_t c1) {   // the time a counter report records (614.4 MHz); c0 / c1: the last segment's GPU start / end on the guest clock
     int top = o->type == 0x10; uint64_t ns = 0;
     if (sc && o->seg < last && o->seg < SEG_CLK_N) ns = atomic_load(&sc->t[o->seg][!top]);
     if (!ns) ns = top ? c0 : c1;
+    static int keep = -1; if (keep < 0) keep = sw_mode("DM_NVN_SEG_KEEP_GAPS", 0);   // test switch: 1 keeps the gaps (as segment_gaps), ab alternates with the DM_AB phases
+    if (ns && sc && !g_seg_gaps && !sw_on(keep)) { uint64_t gap = seg_gap_before(sc, o->seg < last ? o->seg : last, last, c0); if (gap < ns) ns -= gap; }
     return ns ? nvn_timestamp_from_ns(ns) : gpu_ticks();
 }
 
@@ -1699,7 +1722,7 @@ static void gpu_capture_frame(uint64_t f) {
         else MLOG("[RED] DM_GPU_CAPTURE: the capture did not start: %s", err.localizedDescription.UTF8String);
     } else if (g_cap_on && f >= (uint64_t)g_cap_f0 + (uint64_t)g_cap_n) { [m stopCapture]; g_cap_on = 0; g_cap_f0 = -1; gpu_thr = 0; MLOG("DM_GPU_CAPTURE: capture stopped at frame %llu (the trace is written in the background)", (unsigned long long)f); }
 }
-void mtl_set_frame(uint64_t f) { atomic_store(&g_cur_frame, f); if (g_ub_n) ub_frame(f); if (ab_len()) ab_frame(f); gpu_capture_frame(f); }
+void mtl_set_frame(uint64_t f) { atomic_store(&g_cur_frame, f); pe_report_ext(f); if (g_ub_n) ub_frame(f); if (ab_len()) ab_frame(f); gpu_capture_frame(f); }
 // GPU timing registration: gpu_tag_begin(frame) before commit, gpu_tag_done(frame, GPU start, GPU end) on completion (seconds on the CACurrentMediaTime base).
 // Old-queue command buffers go through gpu_tag_f; the Metal 4 main submission backfills in the feedback of mtl_sub_commit (when switching to Metal 4 all the call sites were lost and the GPU column of the timing line became empty)
 static void gpu_tag_begin(uint64_t f) {
@@ -1732,7 +1755,6 @@ int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) {
     *t0 = atomic_load(&g_gpu[k].t0); *t1 = atomic_load(&g_gpu[k].t1);
     return *t1 >= *t0 && *t1;
 }
-static void rp_flush(void);
 static const char *cctx_snap(void);   // What is in this submission (printed into the failure line on error; defined before mtl_exec)
 static void lc_land(void);
 // A submission's CPU-side writes at its end (events, samples-passed and counter reports): run once, by its feedback handler or, when a game's SyncWait wakes on the
@@ -4018,7 +4040,25 @@ static void rt_mirror_flush(void) {
     }
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
 }
-static void rp_end(void) { if (g_enc) { AP_B; geo_mesh_flush_pass();
+// DM_NVN_PASS_ENDS=1 (diagnostic): which call site ends each render pass, with the draws since the previous end, logged every 600 frames ("[passends]"): where a frame's passes come from
+enum { PE_N = 64 }; static int g_pe_on = -1; static int g_pe_line[PE_N]; static uint64_t g_pe_n[PE_N], g_pe_dr[PE_N], g_pe_d0, g_pe_f0, g_pe_total;
+static void pe_count(int line) {
+    if (g_pe_on < 0) { const char *e = getenv("DM_NVN_PASS_ENDS"); g_pe_on = e && atoi(e) > 0; }
+    if (!g_pe_on) return;
+    int k = 0; while (k < PE_N - 1 && g_pe_line[k] && g_pe_line[k] != line) k++;
+    g_pe_line[k] = line; g_pe_n[k]++; g_pe_dr[k] += g_stat_draw - g_pe_d0; g_pe_d0 = g_stat_draw; g_pe_total++;
+}
+static void pe_report(uint64_t f) {
+    if (g_pe_on <= 0 || f % 600 || f == g_pe_f0) return;
+    uint64_t nf = f - g_pe_f0; if (!g_pe_f0) { g_pe_f0 = f; memset(g_pe_n, 0, sizeof g_pe_n); memset(g_pe_dr, 0, sizeof g_pe_dr); g_pe_total = 0; return; }
+    char b[1024]; int o = 0;
+    for (int r = 0; r < 14; r++) { int bi = -1; for (int k = 0; k < PE_N; k++) if (g_pe_n[k] && (bi < 0 || g_pe_n[k] > g_pe_n[bi])) bi = k; if (bi < 0) break;
+        o += snprintf(b + o, sizeof b - (size_t)o, " L%d %.1f (%.1f draws)", g_pe_line[bi], (double)g_pe_n[bi] / nf, (double)g_pe_dr[bi] / (double)g_pe_n[bi]); g_pe_n[bi] = 0; if (o > 900) break; }
+    MLOG("[passends] frames %llu-%llu: %.1f pass ends a frame, by line of nvn_mtl.m:%s", (unsigned long long)g_pe_f0, (unsigned long long)f, (double)g_pe_total / nf, b);
+    g_pe_f0 = f; memset(g_pe_n, 0, sizeof g_pe_n); memset(g_pe_dr, 0, sizeof g_pe_dr); g_pe_total = 0;
+}
+static void pe_report_ext(uint64_t f) { if (g_pe_on > 0) pe_report(f); }
+static void rp_end_at(int line) { if (g_enc) { AP_B; pe_count(line); geo_mesh_flush_pass();
     if (enc_label_on()) { static uint64_t lf = ~0ull, base; uint64_t f = atomic_load(&g_cur_frame); if (f != lf) { lf = f; base = g_stat_pass - 1; }   // Intra-frame serial: the same pass has the same name every frame, so the table can aggregate by name
         [(id)g_enc setLabel:[NSString stringWithFormat:@"p%02llu %dx%d %s d%d", (unsigned long long)(g_stat_pass - base), g_el_w, g_el_h, g_el_key[0] ? g_el_key : "-", g_el_draws]]; }
 #ifdef NVN_RT_RANGE_TEST
@@ -4398,11 +4438,11 @@ static void rt_dims(NSUInteger *tw, NSUInteger *th) {
     *tw = t0 ? mip_extent(t0.width, level) : 16384; *th = t0 ? mip_extent(t0.height, level) : 16384;   // no targets: an attachment-less pass can be up to 16384 (bare_dims)
 }
 // There are pending clears but no draw in the pass: open a pass once to land the clears
-static void rp_flush(void) {
+static void rp_flush_at(int line) {
     int pend = R.clear_d || R.clear_s;
     for (int i = 0; i < 8; i++) pend |= R.clear_c[i];
     if (pend && !g_enc && g_cb) rp_begin_ex(1);
-    rp_end();
+    rp_end_at(line);   // counted at rp_flush's caller (DM_NVN_PASS_ENDS)
 }
 static int scissor_full(const tex_t *t, const view_t *v, int has_v) {
     NSUInteger level = has_v && v->set_levels ? v->base_level : 0;
