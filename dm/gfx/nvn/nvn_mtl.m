@@ -216,6 +216,9 @@ static int gpu_err_has(NSError *e, NSInteger code, int depth) {
     for (NSError *u in e.underlyingErrors) if (gpu_err_has(u, code, depth + 1)) return 1;
     return 0;
 }
+// Whether a command buffer's error is its own: a victim of another's fault and a submission refused after one ran nothing of their own (Splatoon Raiders, issue #1289), so
+// the failed command buffer reports (cbs_feedback, subrec_failed) leave them out
+static int cb_err_own(NSError *e) { NSString *d = e.description; return e && ![d containsString:@"InnocentVictim"] && ![d containsString:@"SubmissionsIgnored"]; }
 static void gpu_lost_check(NSError *e, const char *where) {
     if (!e || atomic_load(&g_gpu_lost) || !gpu_err_has(e, MTL4CommandQueueErrorAccessRevoked, 0) || atomic_exchange(&g_gpu_lost, 1)) return;
     MLOG("[RED] GPU access revoked: the %s command buffer was ignored (fences back %llu of %llu); macOS runs none of this process's GPU work any more, so the game stops", where,
@@ -369,7 +372,8 @@ static void res_top(const char *why) { @autoreleasepool {
 } }
 static void rel_stats(void);
 void mem_census(const char *why);
-void dm_gfx_restop(void) { res_top("DM_CTL restop"); rel_stats(); mem_census("DM_CTL restop"); }
+static void big_stats(void); static void newtex_stats(void);
+void dm_gfx_restop(void) { res_top("DM_CTL restop"); big_stats(); newtex_stats(); rel_stats(); mem_census("DM_CTL restop"); }
 // Going on helps nobody once command buffers keep failing: no frame reaches the window, and each attempt asks the driver to wire more. A host left running like that on a 16 GB Mac took the whole
 // system down, hung for hours and then a kernel panic in IOGPUGroupMemory at 14.7 GB wired. So 32 failures within a minute end the game
 static void res_top_once(NSError *err) {
@@ -810,6 +814,19 @@ static int big_lookup(big_pool *b, uint64_t addr, uint64_t len) {
     b->chunk[k] = n + 1;
     return n;
 }
+// DIAG (DM_CTL restop): what the large pools' chunks hold: live entries, buffers a longer chunk replaced, how many are in the residency set, and the pages they cover without overlap
+static void big_stats(void) { @autoreleasepool {
+    pthread_mutex_lock(&g_mu);
+    for (int k = 0; k < g_nbig; k++) { big_pool *b = &g_big[k]; uint64_t n = 0, bytes = 0, nres = 0, bres = 0, ob = 0; uint8_t *cov = calloc(((b->b - b->a) >> 14) + 1, 1);
+        for (int i = 0; i < g_npool; i++) if (g_pools[i].key == b->mem) { n++; bytes += g_pools[i].buf.length; if (g_pools[i].res) { nres++; bres += g_pools[i].buf.length; }
+            if (cov) for (uintptr_t a = g_pools[i].base; a < g_pools[i].base + g_pools[i].buf.length && a < b->b; a += 16384) cov[(a - b->a) >> 14] = 1; }
+        for (id<MTLBuffer> o in b->old) ob += o.length;
+        uint64_t c = 0; if (cov) { for (uintptr_t a = 0; a < ((b->b - b->a) >> 14); a++) c += cov[a]; free(cov); }
+        MLOG("  large pool %p+%llu MB: %llu chunks %llu MB (%llu in the residency set, %llu MB), %llu replaced %llu MB, %s; distinct pages covered %llu MB", b->mem, (unsigned long long)((b->hi - b->lo) >> 20),
+             (unsigned long long)n, (unsigned long long)(bytes >> 20), (unsigned long long)nres, (unsigned long long)(bres >> 20), (unsigned long long)b->old.count, (unsigned long long)(ob >> 20), b->full ? "whole-pool entry" : "no whole-pool entry", (unsigned long long)(c * 16384 >> 20)); }
+    pthread_mutex_unlock(&g_mu);
+    MLOG("  GPU allocated %llu MB, residency set %llu MB (%lu allocations), recommended working set %llu MB", (unsigned long long)(g_dev.currentAllocatedSize >> 20), (unsigned long long)(g_res.allocatedSize >> 20), (unsigned long)g_res.allocationCount, (unsigned long long)(g_dev.recommendedMaxWorkingSetSize >> 20));
+} }
 static int rel_wired(uintptr_t lo, uintptr_t hi) {   // whether a pool entry over [lo, hi) is in the residency set (its pages are wired through a zero-copy buffer); the pool table is only read
     int w = 0; pthread_mutex_lock(&g_mu);
     for (int i = 0; i < g_npool; i++) if (g_pools[i].res && g_pools[i].lo < hi && g_pools[i].hi > lo) { w = 1; break; }
@@ -832,7 +849,22 @@ static int mtl_addr_known(uint64_t addr, uint64_t len) {
 }
 // Whether [addr, addr + len) lies in one memory pool, as mtl_addr finds it, without making the pool resident. hle_nvn.c keys_hash checks this way that a shader's code is mapped:
 // through mtl_addr it made every pool holding shader code resident, which the GPU never reads, since the shaders run translated (Ocarina of Time: 222 pools, 334 MB)
-int mtl_pool_holds(uint64_t addr, uint64_t len) { pthread_mutex_lock(&g_mu); int i = pool_find(addr, len); pthread_mutex_unlock(&g_mu); return i >= 0; }
+// DM_NVN_LOOKUP_NOCHUNK=1 (test, off by default): a lookup that only asks (pool_query) makes no chunk of a large pool. pool_find's big_lookup makes or lengthens one, a zero-copy buffer over the
+// stride and BIG_UNKNOWN past it, kept for the pool's life; asked through mtl_pool_holds (a program's code) and the pool walk's statistics (pool_find(lo, 1) per texture), Ocarina of Time's 2,432 MB
+// pool got 57 of them, 5.1-5.2 GB of GPU allocations over 1.08 GB of pages, never resident (DM_CTL restop)
+static int lookup_nochunk(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_LOOKUP_NOCHUNK"); v = e && atoi(e) > 0; } return v; }
+static int pool_query(uint64_t addr, uint64_t len, int *in_big) {   // caller holds g_mu: the entry holding [addr, addr + len) if one exists, with no side effect; *in_big: the range lies in a large pool
+    if (in_big) *in_big = 0;
+    if (!lookup_nochunk()) return pool_find(addr, len);
+    int k = g_nbig ? big_of(addr) : -1;
+    if (k < 0) return pool_find(addr, len);
+    big_pool *b = &g_big[k]; uint64_t want = len > 1 ? len : 1;
+    if (in_big) *in_big = addr + want <= b->hi;
+    if (b->full) return b->full - 1;
+    int i = b->chunk[(addr - b->a) >> 24] - 1;
+    return i >= 0 && addr + want <= g_pools[i].end ? i : -1;
+}
+int mtl_pool_holds(uint64_t addr, uint64_t len) { pthread_mutex_lock(&g_mu); int big = 0, i = pool_query(addr, len, &big); pthread_mutex_unlock(&g_mu); return i >= 0 || big; }
 int mtl_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off) {
     const pc_ent *c = pc_get(addr, len);
     if (c) { *buf = (__bridge void *)c->buf; *off = addr - c->base; return 1; }
@@ -1058,9 +1090,147 @@ void mtl_prepare(void) {
 }
 static void sub_cut_begin(void); static void ts_sub_begin(void), ts_boundary(void); static int ts_on(void);
 static void gmem_commit_patch(void);   // the raw pool table words of the arguments encoded so far follow the pools (gmem_slot_note)
+// GPU hang watchdog. A shader that never ends (Hyrule Warriors: Age of Imprisonment's light-list loops in a battle: the game README, "Found on this game") keeps the GPU busy
+// without a fault, so no command buffer completes, no feedback handler runs, g_done stops, and every wait on the CPU for the GPU blocks for good: the allocator wait of the next
+// submission (WS_ALLOC, no timeout) froze the host silently. Metal cannot abort GPU work, so the watchdog only tells: a wait that sees no fence complete for DM_NVN_GPU_WATCHDOG
+// seconds (5 by default, 0 off) while submissions are in flight logs one [RED] line per stuck fence naming the pipelines of the oldest submission in flight (the GPU runs them in
+// order, so that is the one it is stuck on) and of the two after it, from a record each submission keeps of the distinct (vertex, fragment) pairs its draws bound and the compute
+// shaders it dispatched (subrec_add from draw_ and dispatch), per command buffer of the submission and in the order they first ran there, each with the render pass it first ran in.
+// The record is filled by the submit thread and read by other threads only for fences already committed, which the ring rewrites 64 submissions later. The line names what to pass
+// to DM_NVN_SKIP_FS to play on without the looping draws (docs/env_switches.tsv).
+// The same record is printed when a command buffer of the submission fails (subrec_failed): macOS ends a shader that runs too long by aborting its command buffer (issue #1326,
+// Ocarina of Time), so the fence completes with an error, g_done moves on and the watchdog never fires
+#define SUBREC_RING 64
+#define SUBREC_PAIRS 640   // per submission, over all its command buffers; the rest is only counted (n_more)
+#define SUBREC_LINE 65536   // the longest line a report builds: 48 pairs of two 16-character keys with their pass marks fit with room to spare
+// vs / fs: shader keys (16 hex digits, or a builtin's name cut to 16); cb: the command buffer of the submission it ran in (0 = the first, 255 = that one or later);
+// pass: render passes begun since the submission began when it first ran in that command buffer (65535 = that many or more)
+typedef struct { char vs[17], fs[17]; uint8_t cb; uint16_t pass; } subrec_pair;
+// last: the program or compute shader of the previous add (most draws repeat it); cb: the command buffer being encoded (its index in the submission), cb_first: its first entry in p
+// (pairs are kept once per command buffer, so a failed one lists all it ran); pass0: g_stat_pass when the submission began; fb: subrec_failed's state, SUBREC_FB_* bits
+typedef struct { uint64_t fence, frame, pass0; uint32_t draws, dispatches, n, n_more, cb, cb_first; subrec_pair p[SUBREC_PAIRS]; const void *last; _Atomic uint32_t fb; } subrec_t;
+static subrec_t g_subrec[SUBREC_RING]; static subrec_t *g_subrec_cur;   // g_subrec_cur: the record draws go to, NULL between mtl_sub_commit and the next mtl_sub_begin
+static _Atomic uint64_t g_cur_frame;   // tentative, as below: the presented frame counter (mtl_set_frame)
+static uint64_t g_stat_pass;   // tentative, as below: render passes begun since launch (the number DM_NVN_PASSDUMP's lines carry)
+static void subrec_begin(uint64_t fence) { subrec_t *r = &g_subrec[fence % SUBREC_RING]; memset(r, 0, sizeof *r); r->fence = fence; r->frame = atomic_load(&g_cur_frame); r->pass0 = g_stat_pass; g_subrec_cur = r; }
+static void subrec_key(char *dst, const char *key, const char *builtin) { const char *s = key && key[0] ? key : builtin ? builtin : "(unnamed)"; size_t n = strlen(s); if (n > 16) n = 16; memcpy(dst, s, n); dst[n] = 0; }   // not "?" for the fallback: that string is DMSH_KIND_UNKNOWN, which test_dmsh_abi counts as an ABI literal
+// who: the NvProg of a draw or the NvShader of a dispatch, to skip the scan when a run of draws uses one program; vs / fs: the keys as subrec_key makes them
+static void subrec_add(const char *vs, const char *fs, const void *who, int dispatch) {
+    subrec_t *r = g_subrec_cur; if (!r) return;
+    if (dispatch) r->dispatches++; else r->draws++;
+    if (who == r->last) return;
+    r->last = who;
+    for (uint32_t i = r->cb_first; i < r->n; i++) if (!strcmp(r->p[i].vs, vs) && !strcmp(r->p[i].fs, fs)) return;   // only this command buffer's: a failed one lists every pipeline it ran
+    if (r->n == SUBREC_PAIRS) { r->n_more++; return; }
+    subrec_pair *e = &r->p[r->n];
+    memcpy(e->vs, vs, 17); memcpy(e->fs, fs, 17);
+    e->cb = (uint8_t)(r->cb < 255 ? r->cb : 255); uint64_t dp = g_stat_pass - r->pass0; e->pass = (uint16_t)(dp < 65535 ? dp : 65535);
+    r->n++;
+}
+// A segment of the submission is committed (sub_cut): the draws after it go to the next command buffer. Returns the index of the committed one, which its feedback handler gives
+// back to subrec_failed. Without a record (no submission begun) 0, which subrec_failed cannot match to a fence anyway
+static uint32_t subrec_cut(void) { subrec_t *r = g_subrec_cur; if (!r) return 0; uint32_t k = r->cb++; r->cb_first = r->n; r->last = NULL; return k; }
+// Appends to line, which holds o characters of size, without running past its end (snprintf returns the length it wanted, not what it wrote). Returns the new length, at most size - 1
+static int sr_put(char *line, size_t size, int o, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+static int sr_put(char *line, size_t size, int o, const char *fmt, ...) {
+    if (o < 0 || (size_t)o + 1 >= size) return o;
+    va_list ap; va_start(ap, fmt); int n = vsnprintf(line + o, size - (size_t)o, fmt, ap); va_end(ap);
+    if (n < 0) return o;
+    return (size_t)o + (size_t)n >= size ? (int)size - 1 : o + n;
+}
+// One record as text: " fence F (frame N, D draws, X dispatches, C command buffers, from pass P): cb 0: pass +0 vs/fs vs/fs pass +2 -/cs | cb 1 FAILED: …;". failed: bit k marks
+// command buffer k as failed (bit 29: that one or a later one), 0 for none. A command buffer with no entry (no draw or dispatch of its own, or past a full record) shows only if it
+// failed, after the others ("cb K FAILED: none listed"). Its index counts the submission's commits, so it matches the shader list's "segment K" (cbs_report) except where game
+// timestamps (ts_boundary) numbered a segment without committing one
+static int subrec_fmt(char *line, size_t size, int o, const subrec_t *r, uint32_t failed) {
+    uint32_t listed = 0;   // the command buffers with an entry, as failed's bits
+    o = sr_put(line, size, o, " fence %llu (frame %llu, %u draws, %u dispatches, %u command buffers, from pass %llu):", (unsigned long long)r->fence, (unsigned long long)r->frame,
+               r->draws, r->dispatches, r->cb + 1, (unsigned long long)r->pass0);
+    for (uint32_t i = 0; i < r->n; i++) {
+        const subrec_pair *e = &r->p[i];
+        int new_cb = !i || e->cb != r->p[i - 1].cb;
+        uint32_t bit = 1u << (e->cb < 29 ? e->cb : 29); listed |= bit;
+        if (new_cb) o = sr_put(line, size, o, "%s cb %u%s:", i ? " |" : "", e->cb, failed & bit ? " FAILED" : "");
+        if (new_cb || e->pass != r->p[i - 1].pass) o = sr_put(line, size, o, " pass +%u", e->pass);
+        o = sr_put(line, size, o, " %s/%s", e->vs, e->fs);
+    }
+    for (uint32_t k = 0; k < 30; k++) if (failed >> k & 1 && !(listed >> k & 1)) o = sr_put(line, size, o, "%s cb %u%s FAILED: none listed", r->n || k ? " |" : "", k, k == 29 ? " or later" : "");
+    if (!r->n && !failed) o = sr_put(line, size, o, " no draw or dispatch");
+    if (r->n_more) o = sr_put(line, size, o, " (+%u more)", r->n_more);
+    return sr_put(line, size, o, ";");
+}
+// A failed command buffer of a submission, from its feedback handler: once all of the submission's command buffers are committed (its last one's handler has run, last = 1) and one
+// of its own failed, the record is printed, once per fence and for the first SUBREC_REPORTS fences. Every handler of the last command buffer calls it, failed or not, to close the
+// record; a segment's handler only on an error. The record is complete only after the last commit, so a segment that fails first leaves a bit for the last handler to print, and a
+// segment whose handler runs after the last one prints itself. Victims of another's fault and refused submissions ran nothing of their own (cb_err_own) and set no bit.
+// cb: the command buffer's index in the submission (subrec_cut, or the record's cb for the last). Returns 1 if it printed (for the tests)
+enum { SUBREC_FB_CLOSED = 1u << 31, SUBREC_FB_PRINTED = 1u << 30, SUBREC_FB_CBS = 30, SUBREC_REPORTS = 16 };
+static _Atomic uint32_t g_subrec_reports;
+static int cb_err_own(NSError *e);
+// DIAG (OoT #1326, not for upstream): the bind-time pointer words each submission's raw-load shaders read (encode_args, NVN_RB_GPTR), kept per fence and read again when a
+// command buffer of it fails: the word as the CPU saw it at bind and as it is after the GPU ran (FoliageShader's culling rewrites it), whether each value lies in a pool
+// (pool_find) and in the raw-memory table (addr_meets) the shader's load searches when the bind-time entry does not cover it
+#define GPR_N 24
+typedef struct { uint64_t fence; uint32_t n, more, unres; struct { char key[17]; uint8_t q; uint64_t at, ptr; } e[GPR_N]; } gpr_t;
+static gpr_t g_gpr[SUBREC_RING];
+static void gpr_note(uint64_t fence, const char *key, int q, uint64_t at, uint64_t ptr, int resolved) {
+    gpr_t *g = &g_gpr[fence % SUBREC_RING]; if (g->fence != fence) { memset(g, 0, sizeof *g); g->fence = fence; }
+    if (!resolved) g->unres++;
+    for (uint32_t i = 0; i < g->n; i++) if (g->e[i].at == at && !strncmp(g->e[i].key, key, 16)) { if (g->e[i].ptr != ptr) g->e[i].ptr = ptr; return; }
+    if (g->n == GPR_N) { g->more++; return; }
+    snprintf(g->e[g->n].key, 17, "%.16s", key); g->e[g->n].q = (uint8_t)q; g->e[g->n].at = at; g->e[g->n].ptr = ptr; g->n++;
+}
+static void gpr_dump(uint64_t fence) {
+    gpr_t *g = &g_gpr[fence % SUBREC_RING]; if (g->fence != fence) { MLOG("DIAG gptr of failed fence %llu: no record", (unsigned long long)fence); return; }
+    MLOG("DIAG gptr of failed fence %llu: %u distinct sites (+%u more), %u binds left unfilled", (unsigned long long)fence, g->n, g->more, g->unres);
+    for (uint32_t i = 0; i < g->n; i++) {
+        uint64_t now = 0; memcpy(&now, (const void *)(uintptr_t)g->e[i].at, 8);
+        pthread_mutex_lock(&g_mu);
+        int pb = g->e[i].ptr ? pool_find(g->e[i].ptr, 4) >= 0 : 0, tb = g->e[i].ptr ? addr_meets((uintptr_t)g->e[i].ptr, (uintptr_t)g->e[i].ptr + 1) : 0;
+        int pn = now ? pool_find(now, 4) >= 0 : 0, tn = now ? addr_meets((uintptr_t)now, (uintptr_t)now + 1) : 0, bg = now ? big_of(now) >= 0 : 0;
+        pthread_mutex_unlock(&g_mu);
+        MLOG("DIAG gptr %s site %u word %#llx: at bind %#llx (pool %d, table %d), now %#llx (pool %d, table %d, large %d)%s", g->e[i].key, g->e[i].q, (unsigned long long)g->e[i].at,
+             (unsigned long long)g->e[i].ptr, pb, tb, (unsigned long long)now, pn, tn, bg, now != g->e[i].ptr ? " CHANGED" : "");
+    }
+}
+static int subrec_failed(uint64_t fence, uint32_t cb, NSError *err, int last) {
+    subrec_t *r = &g_subrec[fence % SUBREC_RING];
+    if (r->fence != fence) return 0;   // rewritten by a submission 64 later, or never begun
+    uint32_t bit = err && cb_err_own(err) ? 1u << (cb < SUBREC_FB_CBS - 1 ? cb : SUBREC_FB_CBS - 1) : 0, set = bit | (last ? SUBREC_FB_CLOSED : 0);
+    uint32_t now = atomic_fetch_or(&r->fb, set) | set;   // one of the two handlers sees both the failure and the close, whichever order they run in
+    if (!(now & SUBREC_FB_CLOSED) || !(now & ((1u << SUBREC_FB_CBS) - 1))) return 0;
+    if (atomic_fetch_or(&r->fb, SUBREC_FB_PRINTED) & SUBREC_FB_PRINTED) return 0;
+    if (atomic_fetch_add(&g_subrec_reports, 1) >= SUBREC_REPORTS) return 0;
+    char *line = malloc(SUBREC_LINE); if (!line) return 0;
+    int o = sr_put(line, SUBREC_LINE, 0, "[RED] pipelines of the failed submission (vertex/fragment pairs and -/compute, per command buffer in the order they first ran):");
+    subrec_fmt(line, SUBREC_LINE, o, r, now & ((1u << SUBREC_FB_CBS) - 1));
+    MLOG("%s", line); free(line);
+    gpr_dump(fence);   // DIAG (OoT #1326)
+    return 1;
+}
+#define WD_SLICE_MS 2000ull   // a blocking wait is cut into slices of this length so the watchdog can look between them
+static long wd_secs(void) { static long v = -1; if (v < 0) { const char *e = getenv("DM_NVN_GPU_WATCHDOG"); v = e && *e ? strtol(e, NULL, 0) : 5; if (v < 0) v = 0; } return v; }
+static _Atomic uint64_t g_wd_reported;   // the oldest in-flight fence the last report named: one report per stuck fence, whichever threads wait
+// Called between slices of a blocking wait: done0 is g_done when the slice loop began or last saw progress, t0 that moment (CLOCK_UPTIME_RAW ns). Returns the current g_done
+static uint64_t wd_check(uint64_t waited_for, int site, uint64_t *t0, uint64_t done0) {
+    uint64_t done = atomic_load(&g_done), now = ws_t0();
+    if (done != done0) { *t0 = now; return done; }   // the GPU completed something: not stuck
+    long secs = wd_secs(); uint64_t newest = atomic_load(&g_fence);
+    if (!secs || now - *t0 < (uint64_t)secs * 1000000000ull || newest <= done) return done;   // nothing in flight: the wait is for work not committed yet, not the GPU's fault
+    uint64_t oldest = done + 1;
+    if (atomic_exchange(&g_wd_reported, oldest) == oldest) return done;
+    char *line = malloc(SUBREC_LINE); if (!line) return done;
+    int o = sr_put(line, SUBREC_LINE, 0, "[RED] GPU watchdog: no submission completed in %llu s (waiting for fence %llu at '%s', done %llu, committed %llu): the GPU is stuck on fence %llu or keeps it from running;",
+                   (unsigned long long)((now - *t0) / 1000000000ull), (unsigned long long)waited_for, ws_name[site], (unsigned long long)done, (unsigned long long)newest, (unsigned long long)oldest);
+    for (uint64_t f = oldest; f <= newest && f < oldest + 3; f++) { const subrec_t *r = &g_subrec[f % SUBREC_RING]; if (r->fence == f) o = subrec_fmt(line, SUBREC_LINE, o, r, 0); }
+    MLOG("%s", line); free(line);
+    MLOG("[RED] GPU watchdog: the host cannot abort GPU work; if a fragment shader above loops, relaunch with DM_NVN_SKIP_FS=<its key> (the title's env.txt on the Mac) to play on without its draws");
+    return done;
+}
 void mtl_sub_begin(void) {
     mtl_init(); g_sub_serial++; g_seg = 0; seg_clk_put(g_sclk); g_sclk = NULL; g_rc_npend = 0; g_rc_skip = 0;
     g_ndve_decoded = nil; g_ndve_skip_end = NULL;
+    subrec_begin(atomic_load(&g_fence) + 1);   // GPU hang watchdog: this submission's pipelines, under the fence mtl_sub_commit will give it
     sub_cut_begin();
     defer_drain();
     defer_reset();
@@ -1934,6 +2104,7 @@ uint64_t mtl_sub_commit(void) {
     treg_finish_submission();   // Late descriptor views retire behind this submission's fence.
     rt_preserve_bound();   // The game may reuse completed command memory; queue bindings must not point into its texture snapshots.
     uint64_t fence = ++g_fence;
+    uint32_t sr_cb = g_subrec_cur ? g_subrec_cur->cb : 0; g_subrec_cur = NULL;   // GPU hang watchdog: the record is complete; the feedback handler reads it (subrec_failed)
     gw_commit(fence);
     if (g_vis_ring_i >= 0) g_vis_ring[g_vis_ring_i].fence = fence;
     // CPU-visible effects after completion: copy the op table into the callback
@@ -1959,6 +2130,7 @@ uint64_t mtl_sub_commit(void) {
         uint64_t c0 = 0, c1 = 0; if (seg_ts()) { c0 = gpu_s_guest_ns(cb.GPUStartTime); c1 = gpu_s_guest_ns(cb.GPUEndTime); }
         if (cb.error) { atomic_store(&g_last_commit_error, 1); res_top_once(cb.error); static int n, nv; int victim = [cb.error.description containsString:@"InnocentVictim"]; if (victim ? nv++ < 1 : n++ < 8) MLOG("[RED] command buffer error details fence=%llu: %s | GPU %.3f→%.3f", (unsigned long long)fence, cb.error.description.UTF8String, cb.GPUStartTime, cb.GPUEndTime); if (!victim) MLOG("[RED] state of the failed submission fence=%llu: %s", (unsigned long long)fence, cctx.UTF8String); MLOG("[RED] command buffer execution error: %s", cb.error.localizedDescription.UTF8String); }
         char where[64]; snprintf(where, sizeof where, "fence %llu, its last command buffer", (unsigned long long)fence); cbs_feedback(cbs, cb.error, where);
+        subrec_failed(fence, sr_cb, cb.error, 1);   // the pipelines of this submission if one of its command buffers failed (closes its record either way)
         gpu_lost_check(lost_test ? gpu_lost_test_error() : cb.error, "submission");
         post_complete(fence, c0, c1);
         if (atomic_load(&g_gpu_lost)) gpu_lost_release();   // the GPU signals none of these fences
@@ -1991,9 +2163,15 @@ static void post_early(uint64_t fence) {
 static int mtl_wait_at(uint64_t fence, uint64_t timeout_ns, int site) {
     if (g_done >= fence) { if (ws_on()) ws_put(site, 0, 0); return 1; }
     uint64_t w0 = ws_t0();
+    uint64_t wd_t0 = w0, wd_done = atomic_load(&g_done);   // GPU hang watchdog (wd_check): progress seen so far
     if ((site == WS_SYNC || site == WS_SYNC_NEWEST || site == WS_ACQ) && fast_wake() && g_ev && fence <= g_fence) {   // the game's own wait: wake on the GPU's signal (rec_signal(g_ev, fence) after each submission)
         uint64_t ms = timeout_ns / 1000000ull; if (ms > 3600000ull) ms = 3600000ull;
-        if ([g_ev waitUntilSignaledValue:fence timeoutMS:ms]) post_early(fence);
+        for (;;) {   // in slices, so a GPU that never signals is reported (wd_check) instead of waited for in silence
+            uint64_t slice = ms > WD_SLICE_MS ? WD_SLICE_MS : ms;
+            if ([g_ev waitUntilSignaledValue:fence timeoutMS:slice]) { post_early(fence); break; }
+            ms -= slice; if (!ms) break;
+            wd_done = wd_check(fence, site, &wd_t0, wd_done);
+        }
         int ok = g_done >= fence;
         if (ws_on()) { ws_put(site, w0, 1); ws_wake(fence); }
         if (ok || timeout_ns < 1000000ull) return ok;
@@ -2009,7 +2187,14 @@ static int mtl_wait_at(uint64_t fence, uint64_t timeout_ns, int site) {
     dl.tv_sec += ns / 1000000000ull; dl.tv_nsec = ns % 1000000000ull;
     pthread_mutex_lock(&g_mu);
     int r = 0;
-    while (g_done < fence) if ((r = pthread_cond_timedwait(&g_cv, &g_mu, &dl))) break;
+    while (g_done < fence) {   // in slices of WD_SLICE_MS up to the deadline, with the watchdog looking between them (the lock is dropped for its report)
+        struct timespec sl; clock_gettime(CLOCK_REALTIME, &sl);
+        uint64_t sns = (uint64_t)sl.tv_nsec + WD_SLICE_MS * 1000000ull; sl.tv_sec += sns / 1000000000ull; sl.tv_nsec = sns % 1000000000ull;
+        int last = sl.tv_sec > dl.tv_sec || (sl.tv_sec == dl.tv_sec && sl.tv_nsec >= dl.tv_nsec);   // the slice reaches the deadline: wait to the deadline itself
+        if ((r = pthread_cond_timedwait(&g_cv, &g_mu, last ? &dl : &sl))) { if (r != ETIMEDOUT || last) break; r = 0; }
+        if (g_done >= fence) break;
+        pthread_mutex_unlock(&g_mu); wd_done = wd_check(fence, site, &wd_t0, wd_done); pthread_mutex_lock(&g_mu);
+    }
     int ok = g_done >= fence;
     pthread_mutex_unlock(&g_mu);
     if (ws_on()) { ws_put(site, w0, 1); if (site == WS_SYNC_NEWEST || site == WS_SYNC || site == WS_ACQ) ws_wake(fence); }
@@ -2182,6 +2367,20 @@ enum { ALIAS_IDLE = 16 };
 static uint64_t g_alias_taken;   // shared textures evicted when another texture took over their storage (for the memory report)
 static nvn_hmap g_ghost;   // defined below (finalized texture serials)
 static int serial_holds(nvn_hmap *m, id o) { for (uint32_t i = 0; i < m->cap; i++) if (m->vals[i] == (__bridge void *)o) return 1; return 0; }
+// DIAG (DM_CTL restop): GPU-only textures made with a Metal allocation of their own (not placed in a pool heap), by shape and pool flags, since the last restop
+enum { NT_N = 48 }; static struct { uint32_t w, h, fmt, pflags, tflags; uint64_t n, bytes; } g_nt[NT_N]; static uint64_t g_nt_other, g_nt_other_b;
+static void newtex_note(const tex_t *t, id<MTLTexture> mt) {
+    uint32_t pf = t->pool ? t->pool->flags : 0; int k = 0;
+    for (; k < NT_N && g_nt[k].n; k++) if (g_nt[k].w == t->d.width && g_nt[k].h == t->d.height && g_nt[k].fmt == t->d.format && g_nt[k].pflags == pf) break;
+    if (k == NT_N) { g_nt_other++; g_nt_other_b += mt.allocatedSize; return; }
+    g_nt[k].w = t->d.width; g_nt[k].h = t->d.height; g_nt[k].fmt = t->d.format; g_nt[k].pflags = pf; g_nt[k].tflags = t->d.flags; g_nt[k].n++; g_nt[k].bytes += mt.allocatedSize;
+}
+static void newtex_stats(void) {
+    uint64_t tn = g_nt_other, tb = g_nt_other_b; for (int k = 0; k < NT_N && g_nt[k].n; k++) { tn += g_nt[k].n; tb += g_nt[k].bytes; }
+    MLOG("  own-allocation textures made since the last restop: %llu, %llu MB (shapes past the table: %llu); taken over by storage %llu in total; by shape:", (unsigned long long)tn, (unsigned long long)(tb >> 20), (unsigned long long)g_nt_other, (unsigned long long)g_alias_taken);
+    for (int k = 0; k < NT_N && g_nt[k].n; k++) MLOG("    %ux%u format %#x texture flags %#x pool flags %#x: %llu, %llu KB", g_nt[k].w, g_nt[k].h, g_nt[k].fmt, g_nt[k].tflags, g_nt[k].pflags, (unsigned long long)g_nt[k].n, (unsigned long long)(g_nt[k].bytes >> 10));
+    memset(g_nt, 0, sizeof g_nt); g_nt_other = g_nt_other_b = 0;
+}
 static void alias_take_over(const alias_key *nk) {
     nvn_texlayout L; nvn_tex_layout(&nk->d, &L);
     if (!L.size) return;
@@ -2247,7 +2446,7 @@ static void tex_put(uint64_t k, id o) {   // serials from 2^62 up are external t
 // Host record of a packaged texture: the current MTLTexture, the upload stamp, and the global write generation at the last check
 // spare: the texture the last re-upload replaced, kept resident and written by the next re-upload once the GPU has passed spare_fence (a texture the CPU rewrites every frame, a movie frame,
 // alternates between two textures instead of allocating one per frame: Link's Awakening's title movie made and freed an 8 MB texture a frame)
-@interface NvPkg : NSObject { @public id<MTLTexture> tex, spare, view; uint64_t stamp, seen, hash, spare_fence, vgen, vseen, sub; const void *span; int sparse, vbase; uint8_t *edge[2]; uint32_t edge_n[2]; id ps; } @end   // hash: full hash of the uploaded content under DM_NVN_DIRTYCHECK; span: its tracked range (nvn_dirty_span, NULL = untracked);
+@interface NvPkg : NSObject { @public id<MTLTexture> tex, spare, view; uint64_t used; uint64_t stamp, seen, hash, spare_fence, vgen, vseen, sub; const void *span; int sparse, vbase; uint8_t *edge[2]; uint32_t edge_n[2]; id ps; } @end   // hash: full hash of the uploaded content under DM_NVN_DIRTYCHECK; span: its tracked range (nvn_dirty_span, NULL = untracked);
 // sparse: in a sparse virtual pool, read through its page table (hle_nvn.c nvn_sparse_*), vgen the page table's generation at the upload and vseen at the last look; view: what it is bound as (sparse_view)
 // ps: its placement sparse texture (NvSparse, sparse_make), which tex is: mapped and uploaded tile by tile (sparse_sync)
 // edge: the uploaded bytes of the storage's first and last host pages where other data shares them (pkg_edges_take)
@@ -3991,6 +4190,7 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct) {
         if (!pk) { id<MTLTexture> made = nil; NvSparse *ps = sparse_make(t, 0, &made);
             if (ps) { pk = [NvPkg new]; pk->ps = ps; pk->tex = made; pk->sparse = 1; sparse_sync(ps, t, 1); tex_put(t->serial, pk); return pk->tex; } }
         if (pk) {   // Already uploaded: check the covered pages only if there has been a guest write since the last check
+            pk->used = atomic_load(&g_cur_frame);   // texstat
             if (g_nabs) pkg_absorb_take(pk, t);
             if (g_nabsp && pkg_absorb_waits(t->serial)) return pk->view ? pk->view : pk->tex;
             uint64_t now = nvn_dirty_now();
@@ -4093,7 +4293,7 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct) {
         if (!mt) mt = pool_heap_texture(t, d);
         int filled = 0;
         if (!mt) { mt = [g_dev newTextureWithDescriptor:d];
-            if (mt) { res_add(mt); if (!(filled = tex_init_fill(t, mt))) tex_zero_fill(mt); } }
+            if (mt) { res_add(mt); newtex_note(t, mt); if (!(filled = tex_init_fill(t, mt))) tex_zero_fill(mt); } }
         if (mt && !filled && t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) && t->d.target != NVN_TEXTURE_TARGET_BUFFER) rel_push(t, 0);   // the GPU-only texture of a pool nobody reads: its guest pages mean nothing, the host never reads them
         if (!mt) { RED_ONCE(2, "failed to create MTLTexture %ux%u format %#x target %d", t->d.width, t->d.height, t->d.format, t->d.target); return nil; }
     }
@@ -4667,7 +4867,8 @@ static void rt_mirror_flush(void) {
     }
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
 }
-static void rp_end(void) { if (g_enc) { AP_B; geo_mesh_flush_pass();
+static void mtkd_pass_end(void);
+static void rp_end(void) { if (g_enc) { AP_B; geo_mesh_flush_pass(); mtkd_pass_end();
     if (enc_label_on()) { static uint64_t lf = ~0ull, base; uint64_t f = atomic_load(&g_cur_frame); if (f != lf) { lf = f; base = g_stat_pass - 1; }   // Intra-frame serial: the same pass has the same name every frame, so the table can aggregate by name
         [(id)g_enc setLabel:[NSString stringWithFormat:@"p%02llu %dx%d %s d%d", (unsigned long long)(g_stat_pass - base), g_el_w, g_el_h, g_el_key[0] ? g_el_key : "-", g_el_draws]]; }
 #ifdef NVN_RT_RANGE_TEST
@@ -8917,7 +9118,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
         for (int i = 0; i < n && rs; i++) { int id_ = base + i; if (id_ > 0 && g_treg[id_].ok && !g_treg[id_].gone && g_treg[id_].t.mem) { rs[nr].lo = (uint64_t)(uintptr_t)g_treg[id_].t.mem; rs[nr].hi = rs[nr].lo + pool_tex_size(&g_treg[id_].t); nr++; } }
         if (rs) { qsort(rs, (size_t)nr, sizeof *rs, pool_size_cmp); pthread_mutex_lock(&g_mu);
             for (int k = 0; k < g_npool; k++) { uint64_t sz = g_pools[k].hi - g_pools[k].lo; pall += sz; if (g_pools[k].res) pres += sz; }
-            uint64_t end = 0; for (int i = 0; i < nr; i++) { uint64_t lo = MAX(rs[i].lo, end), hi = rs[i].hi; if (hi <= lo) continue; end = hi; tall += hi - lo; int q = pool_find(lo, 1); if (q >= 0 && g_pools[q].res) tres += hi - lo; }
+            uint64_t end = 0; for (int i = 0; i < nr; i++) { uint64_t lo = MAX(rs[i].lo, end), hi = rs[i].hi; if (hi <= lo) continue; end = hi; tall += hi - lo; int q = pool_query(lo, 1, NULL); if (q >= 0 && g_pools[q].res) tres += hi - lo; }
             pthread_mutex_unlock(&g_mu); free(rs); }
         MLOG("pool walk: tables made %llu, reused %llu; passes ended after a pool shader that may read depth %llu", (unsigned long long)g_pool_made, (unsigned long long)g_pool_reused, (unsigned long long)g_fb_split_pool);
         MLOG("pool walk: %d IDs, %d left out, %u read by a shader (%llu MB), allocated %llu MB; memory pools %llu MB, wired %llu MB; texture storage %llu MB, in wired pools %llu MB", n, left, nseen, (unsigned long long)(bseen >> 20), (unsigned long long)(g_dev.currentAllocatedSize >> 20), (unsigned long long)(pall >> 20), (unsigned long long)(pres >> 20), (unsigned long long)(tall >> 20), (unsigned long long)(tres >> 20)); }
@@ -9169,7 +9370,7 @@ static void gml_read(id<MTLBuffer> b, id<MTLBuffer> map, int predicted, uint64_t
         if (known) continue;
         if (g_gml_n == GML_MAX) { g_gml_over = 1; break; }
         if (predicted) for (int j = 0; j < nr; j++) if (e[0] < rhi[j] && rlo[j] < e[1]) { shadowed++; break; }   // under a shadow? The whole pool counts: the log does not say where in it
-        pthread_mutex_lock(&g_mu); int p = pool_find(e[0], 1); double age = p >= 0 ? (double)(now - g_pools[p].born) / 1e6 : -1; pthread_mutex_unlock(&g_mu);
+        pthread_mutex_lock(&g_mu); int p = pool_query(e[0], 1, NULL); double age = p >= 0 ? (double)(now - g_pools[p].born) / 1e6 : -1; pthread_mutex_unlock(&g_mu);
         if (age >= 0) { if (age < age_lo) age_lo = age; if (age > age_hi) age_hi = age; }
         g_gml_lo[g_gml_n] = e[0]; g_gml_hi[g_gml_n++] = e[1]; added++;
     }
@@ -9363,8 +9564,8 @@ static void cbs_report(const cbs_list *l, const char *where, uint64_t nth) {   /
     free(b);
 }
 static void cbs_feedback(cbs_list *l, NSError *err, const char *where) {   // from a command buffer's feedback handler; owns l
-    if (err && l) { NSString *d = err.description;
-        if (![d containsString:@"InnocentVictim"] && ![d containsString:@"SubmissionsIgnored"]) {
+    if (err && l) {
+        if (cb_err_own(err)) {
             pthread_mutex_lock(&g_cbs_mu);
             uint64_t nth = ++g_cbs_failures;
             cbs_tally_add(l);
@@ -9596,7 +9797,9 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
                     if (!at || (u->size && sh->rf.gptr[q].off + 8u > u->size)) continue;
                     memcpy(&ptr, (const void *)(uintptr_t)at, 8);
                     void *mb; uint64_t mo, gpu;
-                    if (!ptr || !mtl_gpu_addr(ptr, 1, &mb, &mo, &gpu)) continue;
+                    int dg_ok = ptr && mtl_gpu_addr(ptr, 1, &mb, &mo, &gpu);
+                    { static int dg = -1; if (dg < 0) dg = getenv("DM_DIAG_GPTR") != NULL; if (dg && g_subrec_cur) gpr_note(g_subrec_cur->fence, sh->key, q, at, ptr, dg_ok); }   // DIAG (OoT #1326), with DM_DIAG_GPTR
+                    if (!dg_ok) continue;
                     __unsafe_unretained id<MTLBuffer> pb = (__bridge id<MTLBuffer>)mb;
                     uint64_t *e = ent + (size_t)q * (DMSH_GMEM_MAP_ENTRY / 8);
                     e[0] = ptr - mo; e[1] = ptr - mo + pb.length; e[2] = gpu - ptr; filled++;
@@ -11871,6 +12074,91 @@ static int mdx_next(const p_draw *dw, const p_draw_idx *di) {
 }
 #include "nvn_feedback.inc"
 
+// WORKAROUND (OoT #1326, not for upstream yet; the cause, which later write in the encoder races the task shader's range reads, is open): DM_NVN_MTK_SPLIT ends the render pass
+// around runs of task / mesh draws: 1 after a run (before the next other draw; the default here), 2 before a run, 3 both, 0 off. #1585's author reports the in-game task hangs cured by an encoder boundary after the task / mesh run
+static int g_mtk_after;
+// TEST (Salt): DM_NVN_MTK_BAR=1 orders the first other draw after a task / mesh run behind the run's object and mesh stages with a barrier inside the render pass, instead of ending it
+static uint64_t g_mtk_bars;
+static int mtk_bar(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTK_BAR"); v = e ? atoi(e) : 0; if (v) MLOG("DM_NVN_MTK_BAR=%d: a barrier from the object and mesh stages before the next other draw after a task / mesh run (test)", v); } return v; }
+static int mtk_split(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MTK_SPLIT"); v = e ? atoi(e) : 0;   /* off by default in Salt's diag host */ if (v) MLOG("DM_NVN_MTK_SPLIT=%d: render pass ends %s task / mesh runs (test)", v, v == 1 ? "after" : v == 2 ? "before" : "around"); } return v; }
+// DIAG (OoT #1326, Salt; not for upstream): with DM_DIAG_MTK, what follows a task / mesh run in the same render pass: each later draw's program, the stages it writes
+// (prog_swrites), any game barrier between, and whether its writable storage (or its raw pointers' targets) overlaps what the run reads: its storage buffers (s), the ones it writes (W),
+// the tables its bind-time pointers name (p, 64 KB from the pointer) and its indirect record (i)
+static int mtkd_on(void) { static int v = -1; if (v < 0) { v = getenv("DM_DIAG_MTK") != NULL; if (v) MLOG("DM_DIAG_MTK: logging what follows task / mesh runs in their render pass"); } return v; }
+typedef struct { uint64_t lo, hi; char tag; } mtkd_r;
+static struct { int active, nr, nd; uint32_t bar; char tk[17]; mtkd_r r[64]; } g_mtkd;
+typedef struct { char tk[17], k0[17], k1[17]; int w, gm, mtk, idx; char ov; uint32_t bar; uint64_t n, f0; } mtkd_e;
+#define MTKD_N 128
+static mtkd_e g_mtkde[MTKD_N]; static int g_mtkden; static uint64_t g_mtkd_last, g_mtkd_runs, g_mtkd_pass_ends, g_mtkd_lone;
+static void mtkd_add(uint64_t lo, uint64_t len, char tag) { if (!lo || g_mtkd.nr >= 64) return; g_mtkd.r[g_mtkd.nr++] = (mtkd_r){lo, lo + (len ? len : 4), tag}; }
+static char mtkd_hit(uint64_t lo, uint64_t len) { if (!lo) return 0; uint64_t hi = lo + (len ? len : 4); char t = 0; for (int i = 0; i < g_mtkd.nr; i++) if (lo < g_mtkd.r[i].hi && g_mtkd.r[i].lo < hi) { if (!t || g_mtkd.r[i].tag == 'p' || g_mtkd.r[i].tag == 'i') t = g_mtkd.r[i].tag; } return t; }
+static void mtkd_key(char *d, NvShader *sh) { snprintf(d, 17, "%.16s", sh ? sh->key : "-"); }
+static void mtkd_ranges(NvShader *sh, int st) {
+    if (!sh) return;
+    for (int i = 0; i < sh->rf.nb; i++) { const typeof(sh->rf.b[0]) *b = &sh->rf.b[i]; if (b->kind == NVN_RB_SBUFP && b->reg < 16) mtkd_add(S.ssbo[st][b->reg].addr, S.ssbo[st][b->reg].size, b->rw ? 'W' : 's'); }
+    for (int q = 0; q < sh->rf.ngptr; q++) { int r = sh->rf.gptr[q].reg; if (r < 0 || r >= 16 || !S.ssbo[st][r].addr) continue; uint64_t ptr = 0; memcpy(&ptr, (const void *)(uintptr_t)(S.ssbo[st][r].addr + sh->rf.gptr[q].off), 8); mtkd_add(ptr, 0x10000, 'p'); }
+}
+// RAW between task / mesh runs of one pass: each run's writable storage (W) kept with its key; a later run whose reads (s, p, i) meet one counts (writer -> reader, draws between)
+typedef struct { uint64_t lo, hi; char key[17]; } mtkd_w;
+static mtkd_w g_mtkw[64]; static int g_mtkwn;
+typedef struct { char wk[17], rk[17]; char tag; int between; uint64_t n, f0; } mtkd_raw;
+static mtkd_raw g_mtkraw[64]; static int g_mtkrawn;
+static int mtkd_trace(void) { static long a = -1, b = -1; if (a == -1) { const char *e = getenv("DM_DIAG_MTK_TRACE"); a = -2; if (e) { a = atol(e); const char *d = strchr(e, '-'); b = d ? atol(d + 1) : a; } } long f = (long)atomic_load(&g_cur_frame); return a >= 0 && f >= a && f <= b; }
+static void mtkd_dump(void) {
+    for (int x = 0; x < g_mtkrawn; x++) MLOG("DIAG mtk RAW %s -> %s (%c) %s draws between: %llu (first frame %llu)", g_mtkraw[x].wk, g_mtkraw[x].rk, g_mtkraw[x].tag, g_mtkraw[x].between ? "with" : "no", (unsigned long long)g_mtkraw[x].n, (unsigned long long)g_mtkraw[x].f0);
+    MLOG("DIAG mtk: %llu barriers (DM_NVN_MTK_BAR); %llu task / mesh runs, %llu passes ended after them, %llu with nothing after them in the pass; what followed (task, next draw's two keys, writes w, overlap, raw writes, barrier bits, position):", (unsigned long long)g_mtk_bars, (unsigned long long)g_mtkd_runs, (unsigned long long)g_mtkd_pass_ends, (unsigned long long)g_mtkd_lone);
+    for (int pass = 0; pass < 2; pass++) for (int i = 0; i < g_mtkden; i++) { mtkd_e *e = &g_mtkde[i]; if ((pass == 0) != (e->ov || e->w)) continue;
+        MLOG("DIAG mtk   %s -> %s %s/%s w=%d ov=%c gm=%d bar=%#x idx=%d: %llu (first frame %llu)", e->tk, e->mtk ? "mtk" : "draw", e->k0, e->k1, e->w, e->ov ? e->ov : '-', e->gm, e->bar, e->idx, (unsigned long long)e->n, (unsigned long long)e->f0); }
+}
+static void mtkd_follow(NvProg *pr, int is_mtk) {   // a draw in the pass after a task / mesh run (before it is encoded)
+    if (!pr) return;
+    if (!is_mtk && mtkd_trace()) MLOG("DIAG mtkT frame %llu pass %llu draw %.16s/%.16s w=%d", (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-", prog_swrites(pr));
+    int w = prog_swrites(pr), gm = 0; char ov = 0;
+    for (int st = 0; st < 6; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
+        for (int i = 0; i < sh->rf.nb; i++) { const typeof(sh->rf.b[0]) *b = &sh->rf.b[i]; if (!b->rw) continue;
+            if (b->kind == NVN_RB_SBUFP && b->reg < 16) { char t = mtkd_hit(S.ssbo[st][b->reg].addr, S.ssbo[st][b->reg].size); if (t && (!ov || t == 'p' || t == 'i')) ov = t; }
+            else if (b->kind == NVN_RB_GMEM) gm = 1; }
+        if (gm) for (int q = 0; q < sh->rf.ngptr; q++) { int r = sh->rf.gptr[q].reg; if (r < 0 || r >= 16 || !S.ssbo[st][r].addr) continue; uint64_t ptr = 0; memcpy(&ptr, (const void *)(uintptr_t)(S.ssbo[st][r].addr + sh->rf.gptr[q].off), 8); char t = mtkd_hit(ptr, 4); if (t) { gm = 2; if (!ov) ov = (char)(t - 32 + 32); } } }
+    if (gm && (w & 1) && !is_mtk && pr->sh[0]) {   // a reset draw's pointer list (Lichii 7abf1f95: c0 + 0x110, each listed address gets {0,1,0,0,0}): does one name what the run reads
+        uint64_t pl[16] = {0}; ubo_read(0, 0, 0x110, sizeof pl, pl); static int shown;
+        char line[1024]; int o = 0, hits = 0;
+        for (int q = 0; q < 16; q++) { if (!pl[q]) continue; char t = mtkd_hit(pl[q], 20); if (t) { hits++; gm = 3; if (!ov) ov = t; }
+            if (o < 900) o += snprintf(line + o, sizeof line - (size_t)o, " %#llx%s%c", (unsigned long long)pl[q], t ? "=" : "", t ? t : ' '); }
+        if (shown < 40 && (hits || shown < 12)) { shown++; MLOG("DIAG mtk c0ptr frame %llu pass %llu after %s: vs %.16s fs %.16s, %d of the listed addresses in the run's ranges:%s", (unsigned long long)atomic_load(&g_cur_frame), (unsigned long long)g_stat_pass, g_mtkd.tk, pr->sh[0]->key, pr->sh[1] ? pr->sh[1]->key : "-", hits, line); }
+    }
+    char k0[17], k1[17]; mtkd_key(k0, is_mtk ? pr->sh[3] : pr->sh[0]); mtkd_key(k1, is_mtk ? pr->sh[4] : pr->sh[1]);
+    int idx = g_mtkd.nd < 3 ? g_mtkd.nd : 3; g_mtkd.nd++;
+    for (int i = 0; i < g_mtkden; i++) { mtkd_e *e = &g_mtkde[i];
+        if (e->w == w && e->gm == gm && e->mtk == is_mtk && e->idx == idx && e->ov == ov && e->bar == g_mtkd.bar && !strcmp(e->tk, g_mtkd.tk) && !strcmp(e->k0, k0) && !strcmp(e->k1, k1)) { e->n++; return; } }
+    if (g_mtkden < MTKD_N) { mtkd_e *e = &g_mtkde[g_mtkden++]; memset(e, 0, sizeof *e); strcpy(e->tk, g_mtkd.tk); strcpy(e->k0, k0); strcpy(e->k1, k1); e->w = w; e->gm = gm; e->mtk = is_mtk; e->idx = idx; e->ov = ov; e->bar = g_mtkd.bar; e->n = 1; e->f0 = atomic_load(&g_cur_frame);
+        if ((ov || w) && g_mtkden < 64) MLOG("DIAG mtk new: frame %llu pass %llu %s -> %s %s/%s w=%d ov=%c gm=%d bar=%#x idx=%d", (unsigned long long)e->f0, (unsigned long long)g_stat_pass, e->tk, is_mtk ? "mtk" : "draw", k0, k1, w, ov ? ov : '-', gm, g_mtkd.bar, idx); }
+}
+static void mtkd_raw_check(NvProg *pr, int nd) {
+    char rk[17]; mtkd_key(rk, pr->sh[3] ? pr->sh[3] : pr->sh[4]);
+    for (int st = 3; st <= 4; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
+        uint64_t rl[40][2]; char rt[40]; int nr = 0;
+        for (int i = 0; i < sh->rf.nb && nr < 40; i++) { const typeof(sh->rf.b[0]) *b = &sh->rf.b[i]; if (b->kind == NVN_RB_SBUFP && b->reg < 16 && S.ssbo[st][b->reg].addr) { rl[nr][0] = S.ssbo[st][b->reg].addr; rl[nr][1] = S.ssbo[st][b->reg].addr + (S.ssbo[st][b->reg].size ? S.ssbo[st][b->reg].size : 4); rt[nr++] = 's'; } }
+        for (int q = 0; q < sh->rf.ngptr && nr < 40; q++) { int r = sh->rf.gptr[q].reg; if (r < 0 || r >= 16 || !S.ssbo[st][r].addr) continue; uint64_t ptr = 0; memcpy(&ptr, (const void *)(uintptr_t)(S.ssbo[st][r].addr + sh->rf.gptr[q].off), 8); if (ptr) { rl[nr][0] = ptr; rl[nr][1] = ptr + 0x10000; rt[nr++] = 'p'; } }
+        for (int k = 0; k < nr; k++) for (int j = 0; j < g_mtkwn; j++) if (rl[k][0] < g_mtkw[j].hi && g_mtkw[j].lo < rl[k][1]) {
+            int found = 0; for (int x = 0; x < g_mtkrawn && !found; x++) { mtkd_raw *e = &g_mtkraw[x]; if (e->tag == rt[k] && e->between == (nd > 0) && !strcmp(e->wk, g_mtkw[j].key) && !strcmp(e->rk, rk)) { e->n++; found = 1; } }
+            if (!found && g_mtkrawn < 64) { mtkd_raw *e = &g_mtkraw[g_mtkrawn++]; strcpy(e->wk, g_mtkw[j].key); strcpy(e->rk, rk); e->tag = rt[k]; e->between = nd > 0; e->n = 1; e->f0 = atomic_load(&g_cur_frame);
+                MLOG("DIAG mtk RAW new: frame %llu pass %llu: run %s reads (%c %#llx..%#llx) what run %s in the same pass may write (%#llx..%#llx), %d draws between", (unsigned long long)e->f0, (unsigned long long)g_stat_pass, rk, rt[k], (unsigned long long)rl[k][0], (unsigned long long)rl[k][1], g_mtkw[j].key, (unsigned long long)g_mtkw[j].lo, (unsigned long long)g_mtkw[j].hi, nd); } }
+    }
+}
+static void mtkd_run(NvProg *pr, uint64_t ind) {   // a task / mesh run was encoded
+    g_mtkd_runs++;
+    if (!g_mtkd.active) g_mtkwn = 0;
+    mtkd_raw_check(pr, g_mtkd.active ? g_mtkd.nd : 0);
+    { char wk[17]; mtkd_key(wk, pr->sh[3] ? pr->sh[3] : pr->sh[4]);
+      for (int st = 3; st <= 4; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue; for (int i = 0; i < sh->rf.nb; i++) { const typeof(sh->rf.b[0]) *b = &sh->rf.b[i];
+          if (b->rw && b->kind == NVN_RB_SBUFP && b->reg < 16 && S.ssbo[st][b->reg].addr && g_mtkwn < 64) { g_mtkw[g_mtkwn].lo = S.ssbo[st][b->reg].addr; g_mtkw[g_mtkwn].hi = g_mtkw[g_mtkwn].lo + (S.ssbo[st][b->reg].size ? S.ssbo[st][b->reg].size : 4); strcpy(g_mtkw[g_mtkwn].key, wk); g_mtkwn++; } } } }
+    if (mtkd_trace()) { char line[1500]; int o = 0; for (int st = 3; st <= 4; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue; for (int i = 0; i < sh->rf.nb && o < 1300; i++) { const typeof(sh->rf.b[0]) *b = &sh->rf.b[i]; if (b->kind == NVN_RB_SBUFP && b->reg < 16) o += snprintf(line + o, sizeof line - (size_t)o, " st%d s%d%s %#llx+%llu", st, b->reg, b->rw ? "W" : "", (unsigned long long)S.ssbo[st][b->reg].addr, (unsigned long long)S.ssbo[st][b->reg].size); } }
+        MLOG("DIAG mtkT frame %llu pass %llu run %.16s/%.16s fs %.16s ind %#llx after %d draws:%s", (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass, pr->sh[3] ? pr->sh[3]->key : "-", pr->sh[4] ? pr->sh[4]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-", (unsigned long long)ind, g_mtkd.active ? g_mtkd.nd : 0, line); }
+    if (!g_mtkd.active) { memset(&g_mtkd, 0, sizeof g_mtkd); g_mtkd.active = 1; mtkd_key(g_mtkd.tk, pr->sh[3] ? pr->sh[3] : pr->sh[4]); }
+    mtkd_ranges(pr->sh[3], 3); mtkd_ranges(pr->sh[4], 4); if (ind) mtkd_add(ind, 8, 'i');
+    uint64_t f = atomic_load(&g_cur_frame); if (f >= g_mtkd_last + 600) { if (g_mtkd_last) mtkd_dump(); g_mtkd_last = f; }
+}
+static void mtkd_pass_end(void) { if (g_mtkd.active) { if (mtkd_trace()) MLOG("DIAG mtkT pass %llu ends after %d draws", g_stat_pass, g_mtkd.nd); g_mtkd.active = 0; g_mtkd_pass_ends++; if (!g_mtkd.nd) g_mtkd_lone++; } }
 #include "nvn_geometry.inc"
 static int geo_drawing(void) { return g_geo_program != nil || g_geo_mesh.on; }
 
@@ -12137,6 +12425,9 @@ static void draw_multi(const p_multi_draw *m) {
 static void draw_(const p_draw *dw, const p_draw_idx *di);
 static void draw(const p_draw *dw, const p_draw_idx *di) { cp_stamp start = cp_begin(); if (dw && dw->prim == DM_PRIM_MESH_TASKS) mesh_tasks_draw(dw); else draw_(dw, di); cp_end(5, start); }
 static void draw_(const p_draw *dw, const p_draw_idx *di) {
+    if (!g_mtk.on && g_mtk_after) { g_mtk_after = 0; if (g_enc && (mtk_split() & 1)) rp_end();   // TEST DM_NVN_MTK_SPLIT
+        else if (g_enc && mtk_bar()) { [g_enc barrierAfterEncoderStages:MTLStageObject | MTLStageMesh beforeEncoderStages:MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment visibilityOptions:resource_vis()]; g_mtk_bars++; } }   // TEST DM_NVN_MTK_BAR
+    if (g_mtkd.active && g_enc && mtkd_on()) { __unsafe_unretained NvProg *fp = g_mtk.on ? prog_get(S.prog) : g_geo_program ? g_geo_program : S.prog ? prog_get(S.prog) : nil; mtkd_follow(fp, g_mtk.on); }   // DIAG DM_DIAG_MTK
     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);   // c0 + 0x644 of the stages that read the driver segment (encode_args)
     if (passdump()) { NvProg *p = g_geo_program ? g_geo_program : S.prog ? prog_get(S.prog) : nil;
         PD("j %llu draw-entry vs=%s fs=%s gs=%s prim=%d count=%d instances=%d indexed=%d indirect=%#llx discard=%d feedback=%d", g_stat_pass + !g_enc,
@@ -12280,6 +12571,10 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
     __unsafe_unretained id<MTLRenderPipelineState> ps = cur_ps;
     if (!ps) { PD("Z %llu draw skipped: no render pipeline (vertex %s fragment %s)", g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-"); return; }
     if (ps != g_enc_pso) { enc_r_pso(en, ps); g_enc_pso = ps; }
+    if (g_subrec_cur && g_subrec_cur->last != (__bridge const void *)pr) {   // GPU hang watchdog: the pipelines of this submission (a repeated program costs one compare)
+        char vk[17], fk[17]; subrec_key(vk, pr->sh[0] ? pr->sh[0]->key : NULL, pr->sh[0] ? pr->sh[0]->builtin : NULL); subrec_key(fk, pr->sh[1] ? pr->sh[1]->key : NULL, pr->sh[1] ? pr->sh[1]->builtin : "-");
+        subrec_add(vk, fk, (__bridge const void *)pr, 0); }
+    else if (g_subrec_cur) g_subrec_cur->draws++;
     if (g_sm_pass && g_sm_applied != g_sm_cur) {   // the layer this draw goes to (see g_sm_plan)
         MTLVertexAmplificationViewMapping vm = {0, (uint32_t)(g_sm_cur - g_sm_lo)}; [(id<MTL4RenderCommandEncoder>)en setVertexAmplificationCount:1 viewMappings:&vm]; g_sm_applied = g_sm_cur; }
     static id<MTLDepthStencilState> cur_ds; static uint64_t cur_ds_pass;
@@ -12716,6 +13011,7 @@ static void dispatch(const p_dispatch *dp, const uint8_t *next) {
     id<MTLComputeCommandEncoder> ce = own ? pg_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(1);
     PD("X %llu dispatch %s groups %llux%llux%llu%s%s", g_stat_pass, cs->key, (unsigned long long)dp->x, (unsigned long long)dp->y, (unsigned long long)dp->z, dp->ind ? " indirect" : "", own ? " (own encoder)" : g_disp_last_beside ? " beside the one before" : " after a barrier");
     enc_c_pso(ce, ps);
+    { char ck[17]; subrec_key(ck, cs->key, cs->builtin); subrec_add("-", ck, (__bridge const void *)cs, 1); }   // GPU hang watchdog: the compute shaders of this submission
     g_dispatch_dim[0] = (uint32_t)dp->x; g_dispatch_dim[1] = (uint32_t)dp->y; g_dispatch_dim[2] = (uint32_t)dp->z;   // read back by the driver segment c0 (encode_args_)
     g_c0_dim_buf = nil;
     encode_args(ce, cs, 5, 0);
@@ -13474,7 +13770,7 @@ static void sub_cut(void) {
     uint64_t f = atomic_load(&g_cur_frame); gpu_tag_begin(f);
     uint32_t k = g_seg++; seg_clk *sc = NULL;   // reports encoded so far keep this segment's GPU times (seg_ts)
     if (seg_ts()) { if (!g_sclk) { g_sclk = calloc(1, sizeof *g_sclk); atomic_store(&g_sclk->refs, 1); } sc = g_sclk; atomic_fetch_add(&sc->refs, 1); }
-    cbs_list *cbs = cbs_take(); uint64_t cbs_fence = g_fence + 1;
+    cbs_list *cbs = cbs_take(); uint64_t cbs_fence = g_fence + 1; uint32_t sr_cb = subrec_cut();
     MTL4CommitOptions *o = [MTL4CommitOptions new];
     atomic_fetch_add(&g_seg_inflight, 1);
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> cb) {
@@ -13483,6 +13779,7 @@ static void sub_cut(void) {
         if (sc) { if (k < SEG_CLK_N) { atomic_store(&sc->t[k][0], gpu_s_guest_ns(cb.GPUStartTime)); atomic_store(&sc->t[k][1], gpu_s_guest_ns(cb.GPUEndTime)); } seg_clk_put(sc); }
         if (cb.error) { atomic_store(&g_last_commit_error, 1); static int k; if (k++ < 8) MLOG("[RED] segment command buffer execution error: %s", cb.error.description.UTF8String); res_top_once(cb.error); }
         char where[64]; snprintf(where, sizeof where, "fence %llu, segment %u", (unsigned long long)cbs_fence, k); cbs_feedback(cbs, cb.error, where);
+        if (cb.error) subrec_failed(cbs_fence, sr_cb, cb.error, 0);   // printed with the whole submission once its last command buffer is committed
         gpu_lost_check(cb.error, "segment");
     }];
     gmem_commit_patch();
@@ -13809,7 +14106,8 @@ void mtl_exec(const uint8_t *p) {
                 }
                 if (g_csh_n && csh_take(p)) { PD("H %llu dispatch already run ahead of the pass", g_stat_pass); break; }
                 dispatch(a, p + h.size); break;
-            case OP_BARRIER: { int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note); in one without, before its next write (prog_swrites)
+            case OP_BARRIER: { int32_t bits; memcpy(&bits, a, 4); if (g_mtkd.active) g_mtkd.bar |= (uint32_t)bits;   // DIAG DM_DIAG_MTK
+                // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note); in one without, before its next write (prog_swrites)
                 int order = g_enc && (bits & (NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT)), split = order && g_pass_swrite;
                 PD("I %llu barrier bits %#x%s", g_stat_pass, bits, split ? ": ends the pass (shader writes)" : order ? " (render pass open; a later shader write is ordered after its draws)" : g_enc ? " (render pass open)" : "");
                 if (split) { rp_end(); static int once; if (!once++) MLOG("a game barrier (bits %#x) after shader writes in a draw pass: the pass ends there (first case pass %llu)", bits, (unsigned long long)g_stat_pass); }
@@ -14023,6 +14321,66 @@ void dm_gfx_texlist(int target) {
         MLOG("[texlist] tid=%d ser=%llu target %d %ux%ux%u format %#x levels %u flags %#x storage %p size %#llx block height/depth log2 %u/%u", i, (unsigned long long)t->serial, t->d.target,
              t->d.width, t->d.height, t->d.depth, t->d.format, t->d.levels, t->d.flags, (void *)t->mem, (unsigned long long)t->L.size, t->L.tileH, t->L.tileD); }
     os_unfair_lock_unlock(&g_rmu);
+}
+// The Mac's DM_CTL "poolstat" (hle_hid.c): how much of the resident memory pools is texture storage. Every texture the GPU samples has its own Metal copy, so the pool bytes under a
+// texture are resident twice; a pool that is almost all texture storage is GPU memory a raw access could still reach but no sampler reads
+static int ps_cmp(const void *a, const void *b) { const uint64_t *x = a, *y = b; return x[0] < y[0] ? -1 : x[0] > y[0]; }
+void dm_gfx_poolstat(void) {
+    int nt = 0, cap = 0; uint64_t (*tx)[2] = NULL;
+    os_unfair_lock_lock(&g_rmu);
+    for (int i = 1; i < g_ntreg; i++) { const tex_t *t = &g_treg[i].t; if (!g_treg[i].ok || !t->mem || !t->L.size) continue;
+        if (nt == cap) { cap = cap ? cap * 2 : 4096; tx = realloc_or_die(tx, cap * sizeof *tx, "the poolstat texture ranges"); }
+        tx[nt][0] = (uint64_t)t->mem; tx[nt][1] = (uint64_t)t->mem + t->L.size; nt++; }
+    os_unfair_lock_unlock(&g_rmu);
+    qsort(tx, nt, sizeof *tx, ps_cmp);
+    int m = 0; for (int i = 0; i < nt; i++) { if (m && tx[i][0] <= tx[m - 1][1]) { if (tx[i][1] > tx[m - 1][1]) tx[m - 1][1] = tx[i][1]; } else { tx[m][0] = tx[i][0]; tx[m][1] = tx[i][1]; m++; } }   // merged texture ranges
+    enum { TOP = 12 }; struct { uint64_t len, texb; uintptr_t lo; } top[TOP] = {{0}};
+    uint64_t res_n = 0, res_b = 0, tex_b = 0, b90 = 0, n90 = 0, b50 = 0, b0 = 0, n0 = 0;
+    pthread_mutex_lock(&g_mu);
+    for (int k = 0; k < g_npool; k++) { const pool_ent *p = &g_pools[k]; if (!p->res || !p->buf) continue;
+        uint64_t lo = p->base, hi = p->base + p->buf.length, cov = 0;
+        int a = 0, b = m; while (a < b) { int c = (a + b) / 2; if (tx[c][1] <= lo) a = c + 1; else b = c; }   // first texture range ending past lo
+        for (int i = a; i < m && tx[i][0] < hi; i++) cov += MIN(hi, tx[i][1]) - MAX(lo, tx[i][0]);
+        uint64_t len = hi - lo; res_n++; res_b += len; tex_b += cov;
+        if (cov * 10 >= len * 9) { b90 += len; n90++; } else if (cov * 2 >= len) b50 += len; else if (!cov) { b0 += len; n0++; }
+        for (int q = 0; q < TOP; q++) if (len > top[q].len) { memmove(&top[q + 1], &top[q], (TOP - q - 1) * sizeof top[0]); top[q].len = len; top[q].texb = cov; top[q].lo = lo; break; }
+    }
+    pthread_mutex_unlock(&g_mu);
+    const double M = 1048576.0;
+    MLOG("[poolstat] resident pool buffers %llu, %.0f MB; texture storage inside them %.0f MB (%llu merged texture ranges); pools >= 90%% texture %llu, %.0f MB; 50-90%% %.0f MB; no texture at all %llu, %.0f MB",
+         (unsigned long long)res_n, res_b / M, tex_b / M, (unsigned long long)m, (unsigned long long)n90, b90 / M, b50 / M, (unsigned long long)n0, b0 / M);
+    for (int q = 0; q < TOP && top[q].len; q++) MLOG("[poolstat]   %#lx: %.0f MB, texture storage %.0f MB (%.0f%%)", (unsigned long)top[q].lo, top[q].len / M, top[q].texb / M, 100.0 * top[q].texb / top[q].len);
+    free(tx);
+}
+// The Mac's DM_CTL "texstat" (hle_hid.c): the host textures by kind and, for those made from guest memory (NvPkg: they can be made again from it), by the frames since their last use
+static double ps_span(const uint64_t *a, int n) { uint64_t lo = ~0ull, hi = 0; for (int i = 0; i < n; i++) if (a[i]) { lo = MIN(lo, a[i]); hi = MAX(hi, a[i]); } return hi >= lo && hi ? (double)(hi - lo) : 0; }   // address span of a group's storage starts
+void dm_gfx_texstat(void) {
+    uint64_t now = atomic_load(&g_cur_frame), pk_n[4] = {0}, pk_b[4] = {0}, spare_b = 0, other_n = 0, other_b = 0, rt_b = 0, rt_n = 0;
+    static uint64_t gk[256], gn[256], gb[256]; int ng = 0;   // render targets grouped by width, height, format, layers
+    static uint64_t gd[256][64]; static int gdn[256]; memset(gdn, 0, sizeof gdn); static uint64_t glive[256]; memset(glive, 0, sizeof glive);   // distinct guest storage addresses per group (up to 64)
+    nvn_hmap smem = {.klen = 8};
+    os_unfair_lock_lock(&g_rmu);
+    for (int i = 1; i < g_ntreg; i++) if (g_treg[i].ok && g_treg[i].t.serial && g_treg[i].t.mem) nvn_hm_put(&smem, &g_treg[i].t.serial, (void *)g_treg[i].t.mem);
+    os_unfair_lock_unlock(&g_rmu);
+    pthread_mutex_lock(&g_smu);
+    CFMutableSetRef seen_objs = CFSetCreateMutable(NULL, 0, NULL);   // count each host texture once: serials sharing storage name the same one
+    for (uint32_t i = 0; i < g_by_serial.cap; i++) { void *v = g_by_serial.vals[i]; if (!v) continue; id o = (__bridge id)v; uint64_t ser; memcpy(&ser, g_by_serial.keys + (size_t)i * g_by_serial.klen, 8);
+        if (CFSetContainsValue(seen_objs, v)) continue; CFSetAddValue(seen_objs, v);
+        if ([o isKindOfClass:[NvPkg class]]) { NvPkg *pk = o; uint64_t b = pk->tex.allocatedSize, age = now - pk->used; int k = pk->used == 0 ? 3 : age < 60 ? 0 : age < 600 ? 1 : 2;
+            pk_n[k]++; pk_b[k] += b; spare_b += pk->spare.allocatedSize; }
+        else if ([o conformsToProtocol:@protocol(MTLTexture)]) { id<MTLTexture> t = o; if (t.parentTexture) continue; uint64_t b = t.allocatedSize;
+            if (t.usage & MTLTextureUsageRenderTarget) { rt_n++; rt_b += b;
+                uint64_t key = ((uint64_t)t.width << 40) | ((uint64_t)t.height << 20) | ((uint64_t)t.pixelFormat << 4) | (MIN(t.arrayLength * t.depth, 15u));
+                int q = 0; while (q < ng && gk[q] != key) q++; if (q == ng && ng < 256) { gk[ng] = key; gn[ng] = 0; gb[ng] = 0; ng++; } if (q < 256) { gn[q]++; gb[q] += b; if (nvn_hm_get(&g_tex_live, &ser)) glive[q]++; uint64_t mem = (uint64_t)nvn_hm_get(&smem, &ser); int seen = 0; for (int d = 0; d < gdn[q]; d++) seen |= gd[q][d] == mem; if (!seen && gdn[q] < 64) gd[q][gdn[q]++] = mem; } }
+            else { other_n++; other_b += b; } } }
+    pthread_mutex_unlock(&g_smu); CFRelease(seen_objs);
+    const double M = 1048576.0;
+    MLOG("[texstat] frame %llu: from guest memory (NvPkg) used in the last 1 s %llu / %.0f MB, 1-10 s ago %llu / %.0f MB, over 10 s ago %llu / %.0f MB, never stamped %llu / %.0f MB, their spares %.0f MB; render targets %llu / %.0f MB; other GPU textures %llu / %.0f MB",
+         (unsigned long long)now, (unsigned long long)pk_n[0], pk_b[0] / M, (unsigned long long)pk_n[1], pk_b[1] / M, (unsigned long long)pk_n[2], pk_b[2] / M, (unsigned long long)pk_n[3], pk_b[3] / M, spare_b / M,
+         (unsigned long long)rt_n, rt_b / M, (unsigned long long)other_n, other_b / M);
+    for (int r = 0; r < 14; r++) { int best = -1; for (int q = 0; q < ng; q++) if (gb[q] && (best < 0 || gb[q] > gb[best])) best = q; if (best < 0) break;
+        MLOG("[texstat]   render targets %llux%llu format %llu layers %llu: %llu, %.0f MB, %d%s distinct guest storage (span %.1f MB from %#llx), %llu with a live serial", (unsigned long long)(gk[best] >> 40), (unsigned long long)((gk[best] >> 20) & 0xfffff), (unsigned long long)((gk[best] >> 4) & 0xffff), (unsigned long long)(gk[best] & 15), (unsigned long long)gn[best], gb[best] / M, gdn[best], gdn[best] == 64 ? "+" : "", ps_span(gd[best], gdn[best]) / M, (unsigned long long)gd[best][0], (unsigned long long)glive[best]); gb[best] = 0; }
+    free(smem.keys); free(smem.vals);
 }
 void dm_gfx_texdump_next(const char *path) {
     if (g_td_frame == -2) td_note(nil, 0);   // read DM_NVN_TEXDUMP first, so it does not override the request
