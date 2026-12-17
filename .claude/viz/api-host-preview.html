@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NVN, Metal, Host</title>
+<style>
+:root{
+  color-scheme:light;
+  --bg:#f6f5f2; --surface:#fcfcfb; --line:#e3e1dc; --grid:#ecebe7;
+  --ink:#0b0b0b; --ink2:#52514e; --ink3:#7a7975;
+  --scene:#2a78d6; --scene2:#5598e7; --scene3:#9ec5f4;
+  --compute:#eb6834; --pre:#1baf7a; --light:#eda100; --fx:#e87ba4; --post:#008300;
+  --cpu:#6250d6; --idle:#b9b7b0; --idle-bg:#e9e7e2;
+  --good:#0ca30c; --warn:#fab219; --bad:#d03b3b; --null:#8a8984; --goal:#d03b3b;
+}
+@media (prefers-color-scheme:dark){ :root:not([data-theme="light"]){
+  color-scheme:dark; --bg:#121211; --surface:#1a1a19; --line:#2f2f2c; --grid:#262624;
+  --ink:#f0efec; --ink2:#c3c2b7; --ink3:#8f8e88;
+  --scene:#3987e5; --scene2:#6da7ec; --scene3:#b7d3f6;
+  --compute:#d95926; --pre:#199e70; --light:#c98500; --fx:#d55181; --post:#2f9b2f;
+  --cpu:#9085e9; --idle:#5c5b57; --idle-bg:#2a2a28; --null:#8f8e88;
+}}
+:root[data-theme="dark"]{
+  color-scheme:dark; --bg:#121211; --surface:#1a1a19; --line:#2f2f2c; --grid:#262624;
+  --ink:#f0efec; --ink2:#c3c2b7; --ink3:#8f8e88;
+  --scene:#3987e5; --scene2:#6da7ec; --scene3:#b7d3f6;
+  --compute:#d95926; --pre:#199e70; --light:#c98500; --fx:#d55181; --post:#2f9b2f;
+  --cpu:#9085e9; --idle:#5c5b57; --idle-bg:#2a2a28; --null:#8f8e88;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:22px;margin:0 0 4px} h2{font-size:16px;margin:0 0 4px} .sub{color:var(--ink2);margin:0 0 16px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;margin:0 0 16px}
+.muted{color:var(--ink3)} .small{font-size:12px}
+.draft{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;border:1px dashed var(--ink3);color:var(--ink2);border-radius:999px;padding:1px 8px;margin-left:6px;vertical-align:middle}
+.map{display:grid;grid-template-columns:minmax(0,1fr) 120px minmax(0,1fr) minmax(0,1.1fr);gap:0;font-size:12.5px}
+.map > div{padding:7px 8px;border-bottom:1px solid var(--grid)}
+.map .h{font-weight:600;color:var(--ink2);border-bottom:1px solid var(--line)}
+.map .nvn b,.map .mtl b{display:block;font-size:12.5px}
+.map .nvn span,.map .mtl span{color:var(--ink2);font-size:11.5px}
+.fit{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:2px}
+.badge{font-size:11px;font-weight:600;border-radius:999px;padding:2px 8px;white-space:nowrap}
+.b-fit{color:var(--good);border:1.5px solid var(--good)}
+.b-cpu{color:var(--cpu);border:1.5px solid var(--cpu)}
+.b-gpu{color:var(--scene);border:1.5px solid var(--scene)}
+.b-both{color:var(--bad);border:1.5px solid var(--bad)}
+.arrow{color:var(--ink3);font-size:16px;line-height:1}
+.cost{font-size:11.5px;color:var(--ink2)}
+.cost .m{color:var(--ink)} .cost .e{font-style:italic}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--ink2);margin:8px 0 0}
+svg text{fill:var(--ink2);font-size:11px;font-family:inherit}
+svg .lab{fill:var(--ink);font-size:11px}
+svg .code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;fill:var(--ink2)}
+#tip{position:fixed;pointer-events:none;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;max-width:340px;box-shadow:0 4px 16px rgba(0,0,0,.18);display:none;z-index:9}
+#tip b{display:block;margin-bottom:2px}
+code{font-size:11.5px}
+ul.q{margin:6px 0 0;padding-left:18px;color:var(--ink2);font-size:12.5px}
+@media (max-width:820px){.map{grid-template-columns:1fr}.map .fit{align-items:flex-start}}
+</style>
+</head>
+<body>
+<main>
+<h1>NVN, Metal and the host, on OoT's frame <span class="draft">rough preview</span></h1>
+<p class="sub">Two drafts for feedback, in the visual language of oot-frame-progress.html. Numbers are OoT on the M2 Air (LKG, 1440x810). <b>m</b> = measured, <i>e</i> = estimate or unmeasured split. Sources: .claude/oot-render-architecture.md, the dashboard's Results board, docs/reference/{rendering,nvn-objects,shaders}.md, file headers in dm/gfx/nvn and dm/host on origin/main.</p>
+
+<section class="card">
+  <h2>1 · What the game asks for (NVN) against what the M2 wants (Metal)</h2>
+  <p class="muted small" style="margin:0 0 8px">One row per NVN concept: how the host translates it, and whether the fit is near 1:1 (cheap) or a mismatch that costs CPU on the submit thread or GPU time.</p>
+  <div class="map" id="map"></div>
+  <div class="legend"><span class="badge b-fit">≈ 1:1</span> cheap <span class="badge b-cpu">CPU cost</span> submit thread <span class="badge b-gpu">GPU cost</span> encoders, barriers, passes <span class="badge b-both">both</span></div>
+</section>
+
+<section class="card">
+  <h2>2 · Which code produces each part of the frame</h2>
+  <p class="muted small" style="margin:0 0 8px">The frame timeline again (play clock ~3 GHz), with one lane per host thread and every segment labelled with the code that produces it. Hover a segment for the files. CPU lanes run at the same time; GPU segments are grouped by pass family, not in time order.</p>
+  <svg id="arch" viewBox="0 0 1100 470" width="100%" role="img" aria-label="Host architecture on the frame"></svg>
+  <div class="legend" id="archLegend"></div>
+</section>
+
+<section class="card">
+  <h2>Questions for the feedback round</h2>
+  <ul class="q">
+    <li>Fold these into oot-frame-progress.html (as a switch between "levers", "API fit" and "code" on the same timeline), or keep a separate page?</li>
+    <li>Section 1: a table like this, or a two-column diagram with lines from each NVN concept to its Metal pieces?</li>
+    <li>Section 2: the split of the replay thread into phases is unmeasured except lookups (12.1 %, m). A CPU Time Profiler pass by function (Cumin's trace) would make it real. Worth a queue job?</li>
+  </ul>
+</section>
+</main>
+<div id="tip"></div>
+<script>
+const $ = s=>document.querySelector(s);
+const NS='http://www.w3.org/2000/svg';
+const el=(t,a={},p)=>{const e=document.createElementNS(NS,t); for(const k in a){const v=String(a[k]); if((k==='fill'||k==='stroke')&&v.startsWith('var(')) e.style.setProperty(k,v); else e.setAttribute(k,v);} if(p) p.appendChild(e); return e;};
+const tip=$('#tip');
+document.addEventListener('mousemove',e=>{const t=e.target.closest('[data-tip]'); if(!t){tip.style.display='none';return;} tip.innerHTML=t.getAttribute('data-tip'); tip.style.display='block'; tip.style.left=Math.min(e.clientX+14,innerWidth-360)+'px'; tip.style.top=(e.clientY+14)+'px';});
+
+// ---------- 1. API map ----------
+const MAP = [
+ {n:'Command buffers / command memory', ns:'the game records into memory it owns; submits lists to a queue', m:'Recorded, replayed at submit', ms:'hle_nvn.c records non-visible state as commands; the replay thread re-translates every list into Metal 4 command buffers each frame', fit:'cpu',
+  cost:'<span class="m">30–36 M submit cycles a frame (m)</span>, ~40–44k instructions a draw (m), ~1,600 draws'},
+ {n:'Memory pools, GPU address = CPU address', ns:'shaders load raw pointers into pools', m:'Zero-copy MTLBuffers; #1833: Metal\'s own gpuAddress', ms:'raw loads become direct loads; a pool lookup only where the address can\'t be proven', fit:'fit',
+  cost:'was a GPU cost: <span class="m">#1833 −3.27 ms frame (m)</span>; 0 of 272 frame shaders still look up'},
+ {n:'Bindless texture / sampler handles', ns:'IDs in uniform buffers, resolved per draw by the GPU', m:'Argument tables + texture views per ID', ms:'each draw\'s IDs resolved on the CPU to Metal views (nvn_mtl.m bind_args, texture-ID tables)', fit:'cpu',
+  cost:'<span class="m">lookups 12.1 % of submit, ~4.2 M cycles (m)</span>; views 330 → 38 a frame with vc2 (<span class="m">−1.72 M, m</span>); only 3–4 % of argument blocks repeat (m)'},
+ {n:'Uniform buffers in guest memory', ns:'the game writes them in place between draws', m:'Copied and bound per draw', ms:'uniform copy thread (dm-ub-copy, nvn_rec.h)', fit:'cpu',
+  cost:'<span class="e">part of the submit cycles; #2078 drops its mutex (untested here)</span>'},
+ {n:'Events / semaphores, 2 logical queues', ns:'~25 waits and 19 signals a frame across queues 1 and 7', m:'One Metal queue in physical order, MTLEvents', ms:'host scheduler serializes both queues (nvn_queue.inc)', fit:'gpu',
+  cost:'<span class="e">event waits ~0.5 ms, encode-late ~3 ms idle (trace, e split)</span>; #2096: replay idles until end-of-frame'},
+ {n:'Barriers (~70 a frame)', ns:'ORDER_PRIMITIVES | INVALIDATE_TEXTURE, cheap on Ampere', m:'Stage barriers, full All→All at compute/copy', ms:'enc_r_begin_pass / enc_r_end_pass force full barriers while an image heap lives', fit:'gpu',
+  cost:'#1970 relaxes 26k barriers / 300 frames: <span class="m">no gain (m)</span>; the cost is per encoder, not per barrier'},
+ {n:'Render-target changes', ns:'SetRenderTargets is a state change', m:'A new render encoder each time', ms:'73 game target changes + 43 compute↔render + ~24 host-inserted = 142 encoders', fit:'gpu',
+  cost:'<span class="m">43–47 µs fixed per boundary (seambench, m)</span> → <span class="e">~4–7 ms a frame (e)</span>; graph needs 109'},
+ {n:'Occlusion queries + conditional render', ns:'GPU-side predicate, no CPU round trip', m:'Visibility buffers; conditional state across submissions', ms:'render_cond kept across Metal submission boundaries; compute held behind queries', fit:'gpu',
+  cost:'#1952 hoists compute past them: <span class="m">−0.05 ms GPU p50 (m)</span>'},
+ {n:'Mesh / task shaders', ns:'task culls meshlets, mesh emits them', m:'Metal object / mesh stages', ms:'outputs staged through 8–13 KB threadgroup memory', fit:'fit',
+  cost:'task ≈ 0 (m); mesh stage ≈ 2.7 ms, raster+fragment ≈ 4.3 (m, sE); AIR 3.1× guest'},
+ {n:'SASS shaders (Ampere)', ns:'42,850 shaders, incl. 500 mesh / 20 task', m:'MSL via the dmsh chain, then AIR', ms:'dm/gfx/tools/dmsh_*.py + Ryujinx translator; PSO archive from pso_manifest.tsv', fit:'gpu',
+  cost:'fragment 1.6–3.6× instructions (m); knockout ceiling ~1.4 ms in the main pass (m)'},
+ {n:'Clears, load / store (immediate-mode)', ns:'no tile memory: a pass split costs nothing', m:'TBDR load / store actions per pass', ms:'MTK split, pending clears and same-target splits reload tiles', fit:'gpu',
+  cost:'~300 MB a frame attachment traffic (m), 21–29 MB dead (<span class="m">~0.1–0.2 ms, m</span>)'},
+ {n:'GPU timestamps', ns:'read anywhere (dynamic resolution, wind step)', m:'Counters only at stage boundaries', ms:'nvn_timestamp.h (614.4 MHz guest ticks)', fit:'fit',
+  cost:'correctness, not time; forces sample points'},
+ {n:'Window / present', ns:'vsync-paced present', m:'CAMetalLayer + present thread', ms:'nvn_pace.h pacer, nvn-present thread; display link off on Macs', fit:'fit',
+  cost:'present ≈ 0 idle (trace, m)'},
+];
+const BADGE={fit:['b-fit','≈ 1:1'],cpu:['b-cpu','CPU cost'],gpu:['b-gpu','GPU cost'],both:['b-both','both']};
+$('#map').innerHTML = '<div class="h">NVN (the game)</div><div class="h" style="text-align:center">fit</div><div class="h">Metal (the host)</div><div class="h">What it costs on OoT</div>' +
+  MAP.map(r=>`<div class="nvn"><b>${r.n}</b><span>${r.ns}</span></div><div class="fit"><span class="arrow">→</span><span class="badge ${BADGE[r.fit][0]}">${BADGE[r.fit][1]}</span></div><div class="mtl"><b>${r.m}</b><span>${r.ms}</span></div><div class="cost">${r.cost}</div>`).join('');
+
+// ---------- 2. Architecture on the frame ----------
+(function(){
+  const svg=$('#arch'), W=1100, L=210, R=16, MAX=34, x=ms=>L+(W-L-R)*ms/MAX;
+  for(let t=0;t<=MAX;t+=5){ el('line',{x1:x(t),x2:x(t),y1:16,y2:440,stroke:'var(--grid)'},svg); const e=el('text',{x:x(t),y:458,'text-anchor':'middle'},svg); e.textContent=t+' ms'; }
+  const H=30;
+  const LANES=[
+    {y:24,  t:'Game threads', s:'rewritten guest code', segs:[[0,12,'--cpu',.25,'game logic + NVN recording (time not split out, e)','<b>Game threads (guest code)</b>The game\'s own Arm code, rewritten only where Apple\'s kernel needs it (dm/tools/patch_nso.py, games/&lt;id&gt;/patches.py); threads by hle_thread.c ("0x1001 main thread"). NVN calls land in thunks (nvn_thunks.S → hle_nvn.c) that record commands into game memory.<br><i>Its share of the ~15.3 ms CPU busy (m) is not split out: e</i>']]},
+    {y:62,  t:'SVC / services', s:'dm/host/hle_*.c', segs:[[0,12,'--cpu',.12,'SVCs, fs, hid, audio, time… (unmeasured)','<b>Horizon host</b>hle_svc.c (SVCs), hle_os.c, hle_fs.c, hle_hid.c, hle_audren.c, hle_time.c, hle_sf.c (services). Runs on the game threads that call it; audio and movie have their own threads (hle_movie.c "dm movie decoder"). <i>Per-frame time unmeasured.</i>']]},
+    {y:110, t:'NVN queue replay', s:'nvn_queue.inc → nvn_mtl.m', segs:[
+      [0,3.06,'--idle',1,'waits for the frame\'s recordings','<b>Encode late</b>The replay waits until the game hands over its lists (end-of-frame event, #2096): ~3 ms after frame start (trace, m).'],
+      [3.06,4.4,'--cpu',.55,'parse','<b>Parse + walk records</b>nvn_queue.inc ("NVN queue replay" thread) walks the recorded commands; dirty-page checks (nvn_dirty.c). <i>Split unmeasured: e</i>'],
+      [4.4,5.7,'--cpu',.75,'lookups 12 %','<b>Texture-ID / pool lookups</b>12.1 % of the submit thread, ~4.2 M cycles (Cumin, Time Profiler, m). vc2 view reuse −1.72 M (m); lookup memo est −1.2–1.5 M.'],
+      [5.7,6.6,'--cpu',.6,'PSO','<b>Pipeline state</b>pso_key_fill / pso_pend_* in nvn_mtl.m, nvn_pso_skey.h; archive hits from the PSO cache (warm start ~0.6 s). <i>Per-frame share e</i>'],
+      [6.6,9.4,'--cpu',.85,'bind + encode Metal calls','<b>Bindings and Metal encoding</b>bind_args / bind_vbufs, argument tables, encoder begin/end (enc_r_begin_pass, enc_c_*). nvn_rec.h: ~40 % of the submit thread is inside Metal itself (measured on BotW, <i>e for OoT</i>); DM_NVN_ENC_THREAD moves it to dm-encode (no gain on OoT, m).'],
+      [9.4,13.9,'--cpu',.55,'rest of 32.5 M cycles','<b>Remaining translation</b>The rest of ~32.5 M cycles at 3 GHz ≈ 10.8 ms (model, m); phase split here is <i>e</i>.']]},
+    {y:150, t:'Uniform copy', s:'dm-ub-copy, nvn_rec.h', segs:[[3.5,12.5,'--cpu',.3,'uniform buffer copies (e)','<b>dm-ub-copy</b>Copies guest uniform buffers for the replay (nvn_rec.h). #2078 removes its mutex. <i>Duration e</i>']]},
+    {y:200, t:'GPU: render passes', s:'enc_r_* in nvn_mtl.m', segs:[
+      [3.67,4.2,'--pre',1,'shadows','<b>Shadows</b> 0.53 ms (m)'],[4.2,4.67,'--pre',1,'','<b>Probes</b> 0.47 ms (m)'],
+      [4.67,10.17,'--scene',1,'main pass','<b>Main scene pass</b> 5.5 ms (m). Render encoder from enc_r_begin_pass; fragment shaders from the dmsh chain (1e4d2630, bd75f296, 19f99e92).'],
+      [10.17,12.87,'--scene2',1,'mesh','<b>Foliage mesh pass</b> 2.7 ms (m). Mesh/object stages (dmsh_mesh.py, dmsh_meshstage.py).'],
+      [12.87,15.47,'--scene3',1,'other','<b>Scene other</b> 2.6 ms (m)'],[15.47,16.36,'--light',1,'','<b>Lighting 720x405</b> 0.89 ms (m)'],
+      [16.36,19.23,'--fx',1,'transparent + small','<b>Transparent / FX + 87 small passes</b> 2.87 ms (m)'],
+      [19.23,19.83,'--post',1,'','<b>Post</b> 0.6 ms (m)'],[19.83,21.14,'--post',1,'MetalFX','<b>MetalFX</b> 1.31 ms (m): MTLFXSpatialScaler in nvn_mtl.m (#1459)'],[21.14,21.25,'--post',1,'','<b>UI</b> 0.11 ms']]},
+    {y:240, t:'GPU: compute', s:'enc_c_* in nvn_mtl.m', segs:[[0,3.67,'--compute',1,'compute / copy 3.67','<b>Compute / copy</b> 3.67 ms over ~32 encoders (m); enc_c_begin / enc_c_dispatch; geometry-shader emulation in nvn_geometry.inc. Interleaved through the real frame.']]},
+    {y:280, t:'GPU idle', s:'boundaries the host makes', segs:[[21.25,25.72,'--idle',1,'pass seams','<b>Pass seams</b> ~4.5 ms (trace share scaled, e): full barriers in enc_r_begin_pass / enc_r_end_pass while an image heap lives; 43–47 µs per boundary (m).'],[25.72,26.4,'--idle',1,'CB','<b>Command-buffer boundaries</b> ~0.7 ms (e)'],[26.4,26.8,'--idle',1,'','<b>Event / queue waits</b> ~0.4 ms (e): the 2-queue scheduler in nvn_queue.inc']]},
+    {y:340, t:'Present', s:'nvn-present, nvn_pace.h', segs:[[28.6,29.45,'--post',.5,'present','<b>Present</b> CAMetalLayer drawable, pacer nvn_pace.h (vsync semantics), "nvn-present" thread; front_mac.m owns the window. ≈ 0 idle (m).']]},
+    {y:390, t:'Offline (not in the frame)', s:'build time', segs:[[0,34,'--ink3',.12,'shader chain dmsh_*.py → MSL → AIR · PSO archive · patch_nso.py rewriter · pack_app.py','<b>Offline</b>The shader chain (DMSH_CHAIN), pipeline archive and NSO rewriter run at build time; at run time only the PSO cache lookup is in the frame.']]},
+  ];
+  LANES.forEach(l=>{
+    const a=el('text',{x:8,y:l.y+H/2,class:'lab'},svg); a.textContent=l.t;
+    const b=el('text',{x:8,y:l.y+H/2+13,class:'code'},svg); b.textContent=l.s;
+    l.segs.forEach(([s0,s1,c,op,lab,tipHtml])=>{
+      const g=el('g',{'data-tip':tipHtml},svg);
+      const r=el('rect',{x:x(s0)+1,y:l.y,width:Math.max(1,x(s1)-x(s0)-2),height:H,fill:`var(${c})`,rx:3,opacity:op},g);
+      if(c==='--idle'){ r.style.fill='var(--idle-bg)'; r.setAttribute('stroke-dasharray','4 2'); r.style.stroke='var(--idle)'; }
+      if(lab && lab.length*5.6 < x(s1)-x(s0)-6){ const t=el('text',{x:x(s0)+5,y:l.y+H/2+4,style:`pointer-events:none;font-size:10.5px;fill:${op>=.85&&c!=='--idle'?'#fff':'var(--ink)'}`},g); t.textContent=lab; }
+    });
+  });
+  // goal + frame
+  const vl=(ms,c,lab,d)=>{ el('line',{x1:x(ms),x2:x(ms),y1:16,y2:440,stroke:c,'stroke-width':2,'stroke-dasharray':d},svg); const t=el('text',{x:x(ms)+4,y:12,style:`fill:${c};font-weight:600`},svg); t.textContent=lab; };
+  vl(16.7,'var(--goal)','goal 16.7',''); vl(29.45,'var(--ink)','frame ~29.5','6 3');
+  el('line',{x1:8,x2:W-R,y1:190,y2:190,stroke:'var(--line)'},svg); const c=el('text',{x:W-R,y:186,'text-anchor':'end'},svg); c.textContent='CPU ↑   GPU ↓';
+  $('#archLegend').innerHTML = [['--cpu','CPU work (shade = how sure the split is)'],['--scene','scene passes'],['--compute','compute'],['--post','post / present']].map(([v,t])=>`<span><span style="display:inline-block;width:12px;height:10px;border-radius:2px;background:var(${v})"></span> ${t}</span>`).join('')+'<span><span style="display:inline-block;width:12px;height:10px;border-radius:2px;background:var(--idle-bg);border:1.5px dashed var(--idle)"></span> idle</span>';
+})();
+</script>
+</body>
+</html>

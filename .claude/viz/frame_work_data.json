@@ -1,0 +1,1405 @@
+{
+ "generated": "2026-11-10T13:55",
+ "since": "2026-10-12",
+ "rules": [
+  {
+   "id": "memory",
+   "label": "Memory / paging",
+   "regex": "memory|paging|swap(-| )?(ins?|outs?|ped)?\\b|footprint|working set|resident|evict|texture release|tex_release|allocator|alloc_max|pool chunk|watchdog sized|out of (gpu )?memory|purgeab|mip skip|leak"
+  },
+  {
+   "id": "pacing",
+   "label": "Frame pacing / feed",
+   "regex": "frame (lag|pacing|step|ratio|gen)|pacing|\\bpresent(s|ation)?\\b|vsync|display link|present_link|encode[- ]?(ahead|late)|late frames?|fps_hold|fps_target|cadence|hitch|stutter|end-of-frame|framegen|frame gen|interpolat|\\blag\\b|fclag|\\bfg(build|cap|gen)"
+  },
+  {
+   "id": "idle",
+   "label": "GPU idle / boundaries",
+   "regex": "barrier|encoder|command buffer|command segment|render pass(es)? (end|split|merge|overlap)|pass (merge|split|end|count|boundar)|passes overlap|boundar|overlap|segment|\\bidle\\b|\\bgap|seam|hoist|reorder|frame graph|mtk.?split|cut_idle|scoped|clears? wait|chunks into one|pass merge|\\bmg(ab|build)|\\bbar\\b|fcscoped|fclc|\\blc(build|o2)"
+  },
+  {
+   "id": "compute",
+   "label": "Compute",
+   "regex": "compute|dispatch|\\bkernel"
+  },
+  {
+   "id": "mesh",
+   "label": "Mesh / foliage",
+   "regex": "\\bmesh|task shader|task stage|meshlet|foliage|grass|object stage"
+  },
+  {
+   "id": "post",
+   "label": "Post / upscale",
+   "regex": "upscal|metalfx|ndsr|ndve|bloom|tonemap|\\bfsr\\b|post[- ]process|render scale|dynamic resolution|movie|av1|video"
+  },
+  {
+   "id": "submit",
+   "label": "CPU submit / translation",
+   "regex": "submit|\\bcpu\\b|cycles|instructions a|translat(e|ion) (thread|cost|time)|replay|lookup|uniform|descriptor|argument|view cache|texture view|\\bvc2?\\b|bindless handle|per draw|draw call|(submit|encode|replay|uniform copy) thread|enc_thread|mutex|-o2|\\bo2\\b|lkmemo|lkab|lkbuild|argkeep|cpu2|cpurun|repeat probe"
+  },
+  {
+   "id": "scene",
+   "label": "GPU scene passes",
+   "regex": "fragment|pixel|occupancy|early (fragment|z|depth)|depth|\\btile|attachment|load/store|store action|msaa|raster|shadow|prepass|\\bdraws?\\b|opaque|transparen|decal|main pass|scene pass|shader cost|hmma|hfma|alu|knockout|lean|\\bko\\b|window.crop"
+  },
+  {
+   "id": "measure",
+   "label": "Measurement / harness",
+   "regex": "gpuprof|profil|trace|xctrace|harness|a/b|\\bab\\b|abpair|\\bburn|soak|canary|bisect|probe|counter|benchmark|seambench|\\bhud\\b|gate|manifest|capture|timestamp|measure|regress"
+  },
+  {
+   "id": "support",
+   "label": "Game support / correctness",
+   "regex": "checked first, wins when the text has no perf word: plays on|plays at|plays through|plays from|runs on the|reaches|game profile|profile and note|profile [0-9a-f]{16}|provisional profile|\\bboots?\\b|bring-?up|twin profile|title id|\\(0[14]00[0-9a-f]{12}|no longer (draws|crashes|hangs|turns)|rewriter|\\btests? |\\bmerge pull request|^merge  ; or every path under dm/games/"
+  },
+  {
+   "id": "apps",
+   "label": "Builds, packing, apps, docs",
+   "regex": "no part rule matched and every path matches (docs/|readme|\\.github/|dm/ios/|dm/mac/|scripts/|dm/tools/nx_extract/|dm/gfx/tools/shader_split|dm/tools/(patch_nso|sdk_patches|nso_)) ; queue: build jobs"
+  },
+  {
+   "id": "other",
+   "label": "Unclassified",
+   "regex": "(no rule matched)"
+  }
+ ],
+ "perf_regex": "faster|slower|\\bslow|\\d(\\.\\d+)? ?ms\\b|perf\\b|performance|\\bcost|cheap|cycles|stall|hitch|overhead|speed ?up|throughput|fewer|\\breuse|latency|gpu time|\\bidle|gpu busy|saves? |gain|frame time|cpu-bound|gpu-bound|starv|in parallel|overlap|budget|p50|p95",
+ "sum": {
+  "commits": {
+   "memory": {
+    "n": 53,
+    "perf": 4,
+    "lines": 74237,
+    "oot": 14,
+    "oot_perf": 2
+   },
+   "pacing": {
+    "n": 62,
+    "perf": 25,
+    "lines": 57164,
+    "oot": 8,
+    "oot_perf": 7
+   },
+   "idle": {
+    "n": 21,
+    "perf": 0,
+    "lines": 3284,
+    "oot": 5,
+    "oot_perf": 0
+   },
+   "compute": {
+    "n": 13,
+    "perf": 1,
+    "lines": 9745,
+    "oot": 2,
+    "oot_perf": 1
+   },
+   "mesh": {
+    "n": 12,
+    "perf": 1,
+    "lines": 3474,
+    "oot": 7,
+    "oot_perf": 0
+   },
+   "post": {
+    "n": 34,
+    "perf": 3,
+    "lines": 191126,
+    "oot": 4,
+    "oot_perf": 2
+   },
+   "submit": {
+    "n": 58,
+    "perf": 11,
+    "lines": 206319,
+    "oot": 9,
+    "oot_perf": 4
+   },
+   "scene": {
+    "n": 73,
+    "perf": 7,
+    "lines": 109970,
+    "oot": 12,
+    "oot_perf": 4
+   },
+   "measure": {
+    "n": 75,
+    "perf": 1,
+    "lines": 355262,
+    "oot": 1,
+    "oot_perf": 0
+   },
+   "support": {
+    "n": 307,
+    "perf": 0,
+    "lines": 3548218,
+    "oot": 9,
+    "oot_perf": 0
+   },
+   "apps": {
+    "n": 137,
+    "perf": 0,
+    "lines": 574140,
+    "oot": 6,
+    "oot_perf": 0
+   },
+   "other": {
+    "n": 466,
+    "perf": 0,
+    "lines": 1529278,
+    "oot": 9,
+    "oot_perf": 0
+   }
+  },
+  "prs": {
+   "memory": {
+    "n": 37,
+    "perf": 6,
+    "lines": 168918,
+    "oot": 13,
+    "oot_perf": 4
+   },
+   "pacing": {
+    "n": 32,
+    "perf": 4,
+    "lines": 9650,
+    "oot": 7,
+    "oot_perf": 2
+   },
+   "idle": {
+    "n": 19,
+    "perf": 6,
+    "lines": 47554,
+    "oot": 3,
+    "oot_perf": 1
+   },
+   "compute": {
+    "n": 9,
+    "perf": 0,
+    "lines": 17723,
+    "oot": 1,
+    "oot_perf": 0
+   },
+   "mesh": {
+    "n": 7,
+    "perf": 0,
+    "lines": 5462,
+    "oot": 3,
+    "oot_perf": 0
+   },
+   "post": {
+    "n": 25,
+    "perf": 4,
+    "lines": 3890,
+    "oot": 8,
+    "oot_perf": 1
+   },
+   "submit": {
+    "n": 29,
+    "perf": 3,
+    "lines": 5368,
+    "oot": 6,
+    "oot_perf": 0
+   },
+   "scene": {
+    "n": 33,
+    "perf": 0,
+    "lines": 212498,
+    "oot": 3,
+    "oot_perf": 0
+   },
+   "measure": {
+    "n": 55,
+    "perf": 12,
+    "lines": 330655,
+    "oot": 9,
+    "oot_perf": 5
+   },
+   "support": {
+    "n": 87,
+    "perf": 0,
+    "lines": 1126580,
+    "oot": 3,
+    "oot_perf": 0
+   },
+   "apps": {
+    "n": 21,
+    "perf": 0,
+    "lines": 19160,
+    "oot": 3,
+    "oot_perf": 0
+   },
+   "other": {
+    "n": 368,
+    "perf": 0,
+    "lines": 901949,
+    "oot": 35,
+    "oot_perf": 0
+   }
+  },
+  "ours": {
+   "memory": {
+    "n": 14,
+    "perf": 13,
+    "lines": 0,
+    "oot": 4,
+    "oot_perf": 4
+   },
+   "pacing": {
+    "n": 12,
+    "perf": 12,
+    "lines": 0,
+    "oot": 5,
+    "oot_perf": 5
+   },
+   "idle": {
+    "n": 18,
+    "perf": 18,
+    "lines": 0,
+    "oot": 15,
+    "oot_perf": 15
+   },
+   "compute": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "mesh": {
+    "n": 1,
+    "perf": 1,
+    "lines": 0,
+    "oot": 1,
+    "oot_perf": 1
+   },
+   "post": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "submit": {
+    "n": 9,
+    "perf": 9,
+    "lines": 0,
+    "oot": 8,
+    "oot_perf": 8
+   },
+   "scene": {
+    "n": 1,
+    "perf": 1,
+    "lines": 0,
+    "oot": 1,
+    "oot_perf": 1
+   },
+   "measure": {
+    "n": 25,
+    "perf": 23,
+    "lines": 0,
+    "oot": 16,
+    "oot_perf": 14
+   },
+   "support": {
+    "n": 20,
+    "perf": 0,
+    "lines": 0,
+    "oot": 19,
+    "oot_perf": 0
+   },
+   "apps": {
+    "n": 26,
+    "perf": 0,
+    "lines": 0,
+    "oot": 17,
+    "oot_perf": 0
+   },
+   "other": {
+    "n": 4,
+    "perf": 0,
+    "lines": 0,
+    "oot": 2,
+    "oot_perf": 0
+   }
+  },
+  "ours_ports": {
+   "memory": {
+    "n": 3,
+    "perf": 0,
+    "lines": 0,
+    "oot": 3,
+    "oot_perf": 0
+   },
+   "pacing": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "idle": {
+    "n": 12,
+    "perf": 1,
+    "lines": 0,
+    "oot": 12,
+    "oot_perf": 1
+   },
+   "compute": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "mesh": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "post": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "submit": {
+    "n": 6,
+    "perf": 0,
+    "lines": 0,
+    "oot": 6,
+    "oot_perf": 0
+   },
+   "scene": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "measure": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "support": {
+    "n": 52,
+    "perf": 0,
+    "lines": 0,
+    "oot": 51,
+    "oot_perf": 0
+   },
+   "apps": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "other": {
+    "n": 10,
+    "perf": 1,
+    "lines": 0,
+    "oot": 10,
+    "oot_perf": 1
+   }
+  },
+  "queue": {
+   "memory": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "pacing": {
+    "n": 20,
+    "perf": 20,
+    "lines": 0,
+    "oot": 18,
+    "oot_perf": 18
+   },
+   "idle": {
+    "n": 19,
+    "perf": 19,
+    "lines": 0,
+    "oot": 19,
+    "oot_perf": 19
+   },
+   "compute": {
+    "n": 1,
+    "perf": 1,
+    "lines": 0,
+    "oot": 1,
+    "oot_perf": 1
+   },
+   "mesh": {
+    "n": 1,
+    "perf": 1,
+    "lines": 0,
+    "oot": 1,
+    "oot_perf": 1
+   },
+   "post": {
+    "n": 5,
+    "perf": 5,
+    "lines": 0,
+    "oot": 4,
+    "oot_perf": 4
+   },
+   "submit": {
+    "n": 17,
+    "perf": 17,
+    "lines": 0,
+    "oot": 17,
+    "oot_perf": 17
+   },
+   "scene": {
+    "n": 7,
+    "perf": 7,
+    "lines": 0,
+    "oot": 7,
+    "oot_perf": 7
+   },
+   "measure": {
+    "n": 79,
+    "perf": 79,
+    "lines": 0,
+    "oot": 65,
+    "oot_perf": 65
+   },
+   "support": {
+    "n": 1,
+    "perf": 0,
+    "lines": 0,
+    "oot": 1,
+    "oot_perf": 0
+   },
+   "apps": {
+    "n": 40,
+    "perf": 0,
+    "lines": 0,
+    "oot": 35,
+    "oot_perf": 0
+   },
+   "other": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   }
+  },
+  "results": {
+   "memory": {
+    "n": 3,
+    "perf": 3,
+    "lines": 0,
+    "oot": 3,
+    "oot_perf": 3
+   },
+   "pacing": {
+    "n": 4,
+    "perf": 4,
+    "lines": 0,
+    "oot": 4,
+    "oot_perf": 4
+   },
+   "idle": {
+    "n": 5,
+    "perf": 5,
+    "lines": 0,
+    "oot": 5,
+    "oot_perf": 5
+   },
+   "compute": {
+    "n": 2,
+    "perf": 2,
+    "lines": 0,
+    "oot": 2,
+    "oot_perf": 2
+   },
+   "mesh": {
+    "n": 3,
+    "perf": 3,
+    "lines": 0,
+    "oot": 3,
+    "oot_perf": 3
+   },
+   "post": {
+    "n": 3,
+    "perf": 3,
+    "lines": 0,
+    "oot": 3,
+    "oot_perf": 3
+   },
+   "submit": {
+    "n": 10,
+    "perf": 10,
+    "lines": 0,
+    "oot": 10,
+    "oot_perf": 10
+   },
+   "scene": {
+    "n": 5,
+    "perf": 5,
+    "lines": 0,
+    "oot": 5,
+    "oot_perf": 5
+   },
+   "measure": {
+    "n": 8,
+    "perf": 8,
+    "lines": 0,
+    "oot": 8,
+    "oot_perf": 8
+   },
+   "support": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "apps": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   },
+   "other": {
+    "n": 0,
+    "perf": 0,
+    "lines": 0,
+    "oot": 0,
+    "oot_perf": 0
+   }
+  }
+ },
+ "examples": {
+  "commits": {
+   "support": [],
+   "scene": [
+    "Switch 2 pixel shaders honour their early fragment tests flag, control byte +0x5b: job_for read the flag (+0x7",
+    "Pool marks test their bit with a plain load: an atomic load, even relaxed, is served by the GPU's shared cache",
+    "Extended products leave spirv-cross's optnone helper: scalar uint and int calls of spvMulExtended reach inline",
+    "Ocarina of Time runs at full resolution, and its dynamic resolution no longer sits at its floor: 128-bit raw g",
+    "Reads through a uniform buffer's handle table are no longer marked as texture pool reads: the mark went throug",
+    "Raw global memory lookups start from the entry they chose last: Ocarina of Time's 2,241 raw-memory shaders tak"
+   ],
+   "apps": [],
+   "submit": [
+    "A counter report of a running submission refuses a uniform shadow only over its own 16 bytes, not its whole 4 ",
+    "A pipeline base the archives lack is remembered for the run: a later ask for it skips the search, a non-compil",
+    "An argument block whose only change is what its uniform slots point at is patched instead of encoded again: a ",
+    "The uniform copy thread hands off without a mutex, and a shadow um_overlay writes into is copied on the submit",
+    "Each pipeline archive file has an index beside it, so a lookup asks the one file that holds the pipeline and a",
+    "A pool table takes again only the IDs a change reaches instead of being walked whole: registrations, memory po"
+   ],
+   "measure": [
+    "DM_HITCH_DUMP for every graphics API, and safe against exiting threads and the dyld lock (follow-up to #134's "
+   ],
+   "pacing": [
+    "Short sleeps are polls: a SleepThread from 20 \u00b5s up to the yield back-off's longest sleep (250 \u00b5s; DM_YIELD_BA",
+    "Whether a vertex shader writes the layer is in its reflection (layer_out), and the host and pso_offline.py rea",
+    "A presented texture is resolved on the submit thread, and the present thread never uploads: present_enqueue re",
+    "Fullscreen on a ProMotion screen holds 60 fps: a variable-refresh screen in fullscreen switches to a fixed-rat",
+    "Pipeline archive compaction takes run files by size tier from the pipeline count in their names, never a full ",
+    "Native task / mesh pipelines are recorded, prewarmed and kept in the pipeline archive: Ocarina of Time's folia"
+   ],
+   "other": [
+    "DLSS scalers outlive the submissions that encoded them: a replaced scaler is held until its submission complet",
+    "Building no longer needs .NET: the shader translator and nx_extract are committed as native universal executab",
+    "Hades II's render size is found as the one caller of nn::vi::CreateLayer, not by per-build fingerprints: an up",
+    "A Core Haptics engine that stops under a call raises an NSException: the rumble adapter drops it as a failed e",
+    "The NSP script takes an app icon: --icon / ICON, a JPEG or PNG of any size, before the control data's icon, wh",
+    "README lists Switch 2 games without screenshots"
+   ],
+   "compute": [
+    "An HMMA whose B repeats takes it from a slot of matrices in the SIMD-group instead of the scratch round trip: "
+   ],
+   "memory": [
+    "A GPU copy into a texture uploaded from its storage no longer uploads all of it again: Star Fox's 7-10 s frame",
+    "A pool buffer's protected pages are opened, not counted as written: nvn_dirty_open hashes each and makes it wr",
+    "Render targets in a GPU-only pool are placed in heaps of their own, and a freed target's heap waits resident f",
+    "Snapshot textures taken by format and size, readback buffers kept for reuse: no texture or buffer made per use"
+   ],
+   "idle": [],
+   "post": [
+    "nn::ndve's movie network runs as the host's own Metal kernels, on by default: Ocarina of Time's title movie ta",
+    "HMMA chains keep their accumulators and A in the SIMD-group's matrices, and A loads where its LDSM read it: Oc",
+    "A game's own upscaler drawn by MetalFX, the player's choice in the launcher: Donkey Kong Bananza's NDSR networ"
+   ],
+   "mesh": [
+    "Mesh geometry draws gathered into one dispatch: Donkey Kong Bananza's depth prepass, 480 mesh draws 1.50 \u2192 0.6"
+   ]
+  },
+  "prs": {
+   "other": [
+    "Fix constant-buffer metadata in the pool reflection test",
+    "test_dmsh_pool_arrays: the reflect() calls pass an empty cbufs",
+    "Touch screen states keep one sampling sequence across docked and handheld, so a game started docked takes touc",
+    "5.1 audio output on six-channel routes",
+    "Super Smash Bros. Ultimate 13.0.1 renders docked at 2560x1440 with the launcher's Resolution (DM_RENDER_SIZE)",
+    "Validate yield backoff settings and normalize long host sleeps"
+   ],
+   "apps": [],
+   "support": [],
+   "compute": [],
+   "idle": [
+    "Compute dispatches can be ordered by the game's own barriers (profile key dispatch_barriers game): Kirby Air R",
+    "A submission's first pass cut while the GPU is idle (DM_NVN_CUT_FIRST), and GPU idle on the timing line",
+    "Draw passes overlap again while image heaps are alive and after fragment-only game barriers",
+    "The game's compute dispatches with no game barrier between them run side by side (profile key dispatch_overlap",
+    "NXNative: keep wide GPU writes from stalling unrelated draws",
+    "Compute dispatches can be ordered by the memory they touch (DM_NVN_DISPATCH_DEPS=1, opt-in): Fire Emblem Fortu"
+   ],
+   "submit": [
+    "A long range of the CPU vertex conversion runs on every core: the Estadio da Luz's 7.65 million vertices a sub",
+    "Cache dirty-range lookups without changing overlapping-pool selection",
+    "perf(nvn): avoid CPU conversion for eligible native i2f fetch"
+   ],
+   "memory": [
+    "DM_POOL_BUDGET_MB makes textures up front against the residency set",
+    "Upload staging shrinks back when it sits idle on iOS: the three slots no longer keep 192 MB of private GPU mem",
+    "Ocarina of Time (Switch 2): GPU-written texture ranges fix the terrain holes; opt-in texture release saves ~2.",
+    "Raw global memory's pool table lists only the pools the game took a buffer address in: every pool was wired fo",
+    "Profile key pool_skip_retired: pool tables give a finalized texture's ID the dummy instead of making its textu",
+    "Mario Party Superstars: M4 Mac validation and allocator recycling performance experiment"
+   ],
+   "pacing": [
+    "Keep automatic frame CPU budgets per frame and per thread",
+    "Ocarina of Time holds a steady 30 fps on the iPhone: present snapshots, display-link latency 2 at a 30 fps cap",
+    "FINAL FANTASY RESONANCE: High quality settings for Unreal games, shorter first-use pipeline stalls",
+    "Arkham Knight Performance: 120 fps, 60 fps, 1080 resolution unlocked. Tested."
+   ],
+   "scene": [],
+   "post": [
+    "Ocarina of Time takes the launcher's Render scale: the 3D views at that fraction of the game's own size, the d",
+    "AV1 pictures by the movie's clock: a game slower than its movie skips late pictures instead of playing the mov",
+    "AV1 on dav1d decodes frames in parallel, each picture with its packet's timestamp, outside the decoder lock",
+    "Ampere HMMA through Metal 4 tensor operations on Apple10 GPUs: Donkey Kong Bananza's own upscaler goes from 3."
+   ],
+   "measure": [
+    "Ignore unavailable upload GPU timestamps before accumulating durations",
+    "Ocarina of Time: test saves that load Link at a chosen place (`scripts/ocarina_test_save.py`)",
+    "DM_NVN_CPUPROF reports again: its counters are shared atomics instead of thread-local",
+    "Ocarina of Time on an M1 Max: what is left of the exterior frame is work, not idle",
+    "Ocarina of Time's intermittent GPU hangs measured: 0.03-0.27 per 1,000 frames, against 5.00 in the run macOS s",
+    "DM_NVN_GPUPROF_GEOM: split each render pass's GPU time into geometry and pixels"
+   ],
+   "mesh": []
+  },
+  "ours": {
+   "idle": [
+    "DM_NVN_MTK_SPLIT_OFF=ab: the task / mesh split off in the A/B harness's B phases (test)",
+    "OoT sF.rd-hH.bar.cut4: DM_NVN_CUT_BUSY takes ab (DM_AB phases): decided at each cut, so a phase change takes e",
+    "OoT sF.rd-hH.bar.cut3: DM_NVN_SCOPED_BAR (default off): a copy encoder of the game's fully-bound dispatches en",
+    "Reference: every encoder boundary costs an M2 ~45 us of GPU, and independent passes and compute overlap ~40 % ",
+    "OoT sF.rd-hH.bar.cut: DM_NVN_CUT_IDLE, a pass boundary commits when no command buffer is in flight",
+    "DM_NVN_LC_REPORTS and DM_NVN_LC_TEX take ab (sw_mode): an in-run A/B of the waiting-clear merge"
+   ],
+   "measure": [
+    "DM_BURN=<M> (DM_BURN_AB=ab with DM_AB): the submit thread spins M million cycles at a frame's first submission",
+    "OoT sF.rd-hH.bar.cut5: [ab] phase lines give the submit thread's M cycles / M instructions a frame (Cumin's 51",
+    "nvn_replay keeps no decoded copy of a capture's memory: the file is mapped, region and texture chunks are deco",
+    "Frame capture records each submit's queue and each queue's starting state; the replay switches queues as the l",
+    "Under DM_DETCLOCK a thread that polls the system counter while the guest clock stands still (256 reads in a ro",
+    "Under DM_DETCLOCK the guest clock skips to the earliest guest deadline while every guest thread waits and the "
+   ],
+   "submit": [
+    "OoT sF.rd-hH.bar.cut5b: DM_NVN_VC2 defaults to 1 (Cumin's vc2, 6fc0304e: in-run -1.72 M submit cycles a frame ",
+    "DM_NVN_REPEAT: [argwhy] lines: argument blocks reused and encoded a frame, why each was encoded again (first, ",
+    "DM_NVN_REPEAT v2: the bind state by kind (resource IDs, pool tables, handle tables, uniform buffers, storage p",
+    "DM_NVN_LKMEMO (default 0, ab with DM_AB): the submit thread's repeated lookups answered from what it already f",
+    "OoT cut4.vc2: each [ab] phase line also gives the submitting thread's M cycles and M instructions a frame (dm_",
+    "Splatoon Raiders' note keeps what limits its combat frame rate on a 16 GB M2 Air: the submit thread's trace, w"
+   ],
+   "support": [],
+   "pacing": [
+    "OoT sF.rd-hH.bar.cut4: DM_NVN_FRAME_LAG_AB / DM_NVN_FRAME_LAG_EARLY_AB (1 default, 0, ab[:k/n]) alternate the ",
+    "OoT sF.rd-hH.bar.cut4: event-park counter (issue #2096): at each release of a parked event wait, its park time",
+    "SR m0 (local): gpu_timestamps segment in the profile, and the shader tables split again",
+    "DM_GPU_KEEP=ab and DM_NVN_ACQ_FENCE=ab: the GPU clock keeper (auto duty, held through the off phases) and the ",
+    "SR m0k (local): m0 plus #1847's acquire fence and GPU clock keeper (host only)",
+    "DM_NVN_GPU_TS_PAD stretches a submission's reported GPU times, headroom for a game's dynamic resolution (on #1"
+   ],
+   "apps": [],
+   "memory": [
+    "Star Fox's prologue fits through #1310: with it off the third load runs out of GPU memory again, its re-upload",
+    "Star Fox's prologue fits a 16 GB Mac at full texture quality too: without mip skipping GPU allocated peaks at ",
+    "Star Fox's prologue fits a 16 GB Mac with #1319, #1310 and #1393: GPU allocated at most 3.4 GB through all fiv",
+    "Splatoon Raiders' note keeps the first boss fight's memory findings: paging seen at its third stage, and the d",
+    "Switch 2 games on a 16 GB Mac: Splatoon Raiders, Star Fox and Ocarina of Time fill Metal's working set with di",
+    "DM_TEX_RELEASE gives back the guest copy of an uploaded texture once the GPU has it, and a texture made again "
+   ],
+   "other": [
+    "The Mac game can pause while its window is not key (DM_FOCUS_PAUSE, the settings window's Pause in the backgro",
+    "audren: read SDK 22 AudioRenderSystem update lock offset from UpdateImpl",
+    "pragmata-shader-chain-2c1651 (uncommitted)",
+    "sr-lkg-pause-test (uncommitted)"
+   ],
+   "scene": [
+    "A raw global access's pool table lookup is built once per shader, not once per call: spirv-cross marks every f"
+   ],
+   "mesh": [
+    "nxnative-buildMC (uncommitted)"
+   ]
+  },
+  "ours_ports": {
+   "submit": [],
+   "idle": [
+    "OoT sF.rd-hH.bar.cut2: idle test also on the fence before a segment is committed, idle-cut outcome counters; +"
+   ],
+   "memory": [],
+   "support": [],
+   "other": [
+    "Merge #1394 into the Ocarina of Time build, and #1393's key off again",
+    "nxnative-buildF (uncommitted)",
+    "nxnative-buildFmfx (uncommitted)",
+    "nxnative-buildG (uncommitted)",
+    "nxnative-buildH (uncommitted)",
+    "nxnative-buildHc (uncommitted)"
+   ]
+  },
+  "queue": {
+   "measure": [
+    "aaH ab  sE-hH sE-hH",
+    "cap1 run DM_NVN_CAPTURE DM_PSO_HYBRID sE-hH",
+    "lkg-gate run  ",
+    "lkgprof2 run DM_NVN_GPUPROF DM_NVN_PASSDUMP DM_NVN_PASSDUMP_ALL DM_PSO_HYBRID DM_TEX_RELEASE LKG",
+    "lkgprof3 run DM_NVN_GPUPROF DM_NVN_PASSDUMP DM_NVN_PASSDUMP_ALL DM_PSO_HYBRID DM_TEX_RELEASE LKG",
+    "cap2 run DM_NVN_CAPTURE DM_NVN_TEXDUMP DM_PSO_HYBRID DM_TEX_RELEASE sF.rd-hH.cap"
+   ],
+   "scene": [
+    "probe1833 run  ",
+    "window-crop run  ",
+    "rdAB ab DM_TEX_RELEASE LKG sF.rd-hH",
+    "rdAB2 ab DM_TEX_RELEASE LKG sF.rd-hH",
+    "rdAB3 ab DM_TEX_RELEASE LKG sF.rd-hH",
+    "ko run  "
+   ],
+   "mesh": [
+    "meshprobe run  "
+   ],
+   "apps": [],
+   "post": [
+    "tm-movie run  ",
+    "v1decP ab DM_PSO_ARCHIVE DM_PSO_ARCHIVE sF.rd-hH sF.rd.v1dec-hH",
+    "v1fastP ab DM_PSO_ARCHIVE DM_PSO_ARCHIVE sF.rd-hH sF.rd.v1fast-hH",
+    "v1 run  ",
+    "srresab run  "
+   ],
+   "support": [],
+   "idle": [
+    "sF.rd-hH.bar build  ",
+    "gapT ab DM_NVN_GPUPROF LKG LKG",
+    "cutAB ab DM_NVN_CUT_IDLE sF.rd-hH.bar.cut sF.rd-hH.bar.cut",
+    "seambench run  ",
+    "cut2AB ab DM_NVN_CUT_IDLE DM_PSO_ARCHIVE DM_PSO_ARCHIVE sF.rd-hH.bar.cut2 sF.rd-hH.bar.cut2",
+    "incut run DM_AB DM_PSO_ARCHIVE DM_NVN_FRAME_LAG DM_NVN_FRAME_LAG_EARLY DM_NVN_CUT_IDLE DM_NVN_FRAME_LAG_AB sF."
+   ],
+   "pacing": [
+    "hitch run  ",
+    "lagAB ab DM_NVN_CUT_IDLE DM_PSO_ARCHIVE DM_NVN_CUT_IDLE DM_NVN_FRAME_LAG DM_NVN_FRAME_LAG_EARLY DM_PSO_ARCHIVE",
+    "inlag run DM_AB DM_PSO_ARCHIVE DM_NVN_FRAME_LAG DM_NVN_FRAME_LAG_EARLY DM_NVN_CUT_IDLE DM_NVN_FRAME_LAG_AB sF.",
+    "inlagcut run DM_AB DM_PSO_ARCHIVE DM_NVN_FRAME_LAG DM_NVN_FRAME_LAG_EARLY DM_NVN_CUT_IDLE DM_NVN_FRAME_LAG_AB ",
+    "fclagcut run DM_AB DM_PSO_ARCHIVE DM_NVN_FRAME_LAG DM_NVN_FRAME_LAG_EARLY DM_NVN_CUT_IDLE DM_NVN_FRAME_LAG_AB ",
+    "fibench run  "
+   ],
+   "submit": [
+    "encthr2 ab DM_NVN_ENC_THREAD DM_PSO_ARCHIVE DM_NVN_ENC_THREAD DM_PSO_ARCHIVE sF.rd-hH.bar.cut5 sF.rd-hH.bar.cu",
+    "cpubuild build  ",
+    "cpurun run  ",
+    "vc2ab run  ",
+    "cpu2build build  ",
+    "cpu2run run  "
+   ],
+   "compute": [
+    "cdo run  "
+   ]
+  },
+  "results": {
+   "idle": [
+    "Salt: pass merge (clears wait), in-run A/B (20 pairs, 3.1 GHz)",
+    "GPU-side retests at full clock (in-run, B phases with A neighbours \u2265 2.7 GHz)",
+    "Boundary audit + frame graph + seambench (Paprika)",
+    "#1970 barrier relax (`sF.rd-hH.bar` vs LKG, N 4/3 at clock + trace)",
+    "#1901 dispatch overlap"
+   ],
+   "submit": [
+    "-O2 host (cut5b.O2 vs LKG, 6+6)",
+    "Low-clock positive control (burn 6 M + 2 background spinners, in-run, 40 pairs)",
+    "Positive control hot attempt (DM_BURN=6, in-run, 40 phase pairs, on battery)",
+    "Instruction bisect (Paprika, 2 passes per host)",
+    "Lookup memo sizing (Cumin, clean Time Profiler trace)",
+    "Positive control (Salt, DM_BURN=3 in-run, 20 pairs, CPU 3.14 GHz)"
+   ],
+   "pacing": [
+    "Frame-gen measurements (Saffron)",
+    "Hot in-run A/Bs (21 phase pairs each, CPU 1.7\u20132.7 GHz)",
+    "Saffron addendum 2 checks (Pepper, existing data)",
+    "host F PRs (#1879 #1880 #1876 #1888)"
+   ],
+   "measure": [
+    "Your own play logs (Pepper)",
+    "Metal HUD on/off (pooled 3 pairs)",
+    "Walking soak, LKG (32 min, B closes dialogs, hot)",
+    "Windowed vs headless (LKG, route4, ABAB N=4, same scene: ~1,630 draws both)",
+    "Hot soak, LKG (31 min windowed, gameplay; Link held in Saria's dialog from minute 5: a fixed ~1,385-draw scene",
+    "GPU clock residency (existing traces, Saffron A4)"
+   ],
+   "memory": [
+    "cut5b vs LKG (6+6 ABAB on route4, hot)",
+    "allocator cap 16 / 24 vs 48",
+    "#1447 texture release (`sE-hH.tex`)"
+   ],
+   "scene": [
+    "Geometry/pixel split (`3geom`, #1751)",
+    "Main-pass fragment knockouts (LKG, encoder time; only round 1 at full clock)",
+    "Window-crop rule (`sE-hH.crop`)",
+    "#1833 raw direct (`sF.rd-hH` vs LKG, N 5 / 7)",
+    "dead attachment traffic"
+   ],
+   "mesh": [
+    "Mesh stage on LKG (m2 / mC probes, GPU per pass)",
+    "Mesh/task study (t4 / m2 / m0 probes, 3 rounds)",
+    "mesh mA / mC on sE"
+   ],
+   "compute": [
+    "Compute pool fallback (7 shaders)",
+    "#1887 compute ranges / #1842 task isolation"
+   ],
+   "post": [
+    "Movie timing `sE-hH.tm` (#1377 + #1379)",
+    "#1903 render scale 0.75",
+    "#1459 MetalFX upscaler back"
+   ]
+  }
+ },
+ "results": [
+  {
+   "id": "11-10 Salt: pass merge (clears wait), in-run A/B (20 pairs, 3.1 GH",
+   "date": "2026-11-10",
+   "text": "Salt: pass merge (clears wait), in-run A/B (20 pairs, 3.1 GHz)",
+   "result": "clears wait 4.6 / taken 3.6 a frame, clear tests pass; submit \u22120.39 M cycles \u22121.75, +0.94], GPU p50 \u22120.20 ms, render encoders \u22120.9: all noise. Expected ~0.01 M cycles / ~0.14 ms, below resolution",
+   "verdict": "no gain: cleanup candidate only, not LKG",
+   "status": "null",
+   "oot": true,
+   "part": "idle",
+   "perf": true
+  },
+  {
+   "id": "11-10 GPU-side retests at full clock (in-run, B phases with A neig",
+   "date": "2026-11-10",
+   "text": "GPU-side retests at full clock (in-run, B phases with A neighbours \u2265 2.7 GHz)",
+   "result": "lag + cut idle: GPU p50 +0.00 \u22120.06, +0.17] (submit \u22121.15 M cycles, hidden); scoped barriers: noise (4 pairs); #1952 (8 pairs at 3.0 GHz): GPU p50 \u22120.05 ms \u22120.09, \u22120.035], frame \u22120.035 (small but real); its own test fail",
+   "verdict": "no GPU gain at play clock from pacing or overlap; #1952 slightly positive \u2192 into cut6",
+   "status": "win",
+   "oot": true,
+   "part": "idle",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-10 -O2 host (cut5b.O2 vs LKG, 6+6)",
+   "date": "2026-11-10",
+   "text": "-O2 host (cut5b.O2 vs LKG, 6+6)",
+   "result": "submit instructions \u22125.3 % a frame at equal draws, but cycles +0.4 % (noise): fewer instructions, same time; no clock-matched pair for frame",
+   "verdict": "safe, no measured gain on the M2; kept as cut6's base because main builds that way",
+   "status": "info",
+   "oot": true,
+   "part": "submit",
+   "perf": true
+  },
+  {
+   "id": "11-10 Low-clock positive control (burn 6 M + 2 background spinners",
+   "date": "2026-11-10",
+   "text": "Low-clock positive control (burn 6 M + 2 background spinners, in-run, 40 pairs)",
+   "result": "at ~2.1 GHz frame +3.42 ms (+0.57 ms per M, the model's 0.6 confirmed); at 2.3 GHz +0.73 (29 %); at 3.07 GHz +0.10 (5 %)",
+   "verdict": "two regimes confirmed: at the user's play clock (2.85\u20133.08 GHz) the frame is GPU-bound, so GPU work comes first; CPU cuts pay ~0.6 ms per M only in dips (background load or heat). GPU-side retests at ",
+   "status": "info",
+   "oot": true,
+   "part": "submit",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-10 Frame-gen measurements (Saffron)",
+   "date": "2026-11-10",
+   "text": "Frame-gen measurements (Saffron)",
+   "result": "MetalFX interpolation on the M2: 8.06 ms a generated frame at 1080p output, 4.96 ms at 1440x810 (pre-upscale); OoT's camera block matches #301's layout exactly (plus the previous frame's view at floats 84\u201395)",
+   "verdict": "cost + camera conditions met; full res cool = 33\u201337 ms (over by 0\u20134 ms); offline test (triplets for your review) next",
+   "status": "info",
+   "oot": true,
+   "part": "pacing",
+   "perf": true
+  },
+  {
+   "id": "11-10 Your own play logs (Pepper)",
+   "date": "2026-11-10",
+   "text": "Your own play logs (Pepper)",
+   "result": "CPU 2.8\u20133.1 GHz once warm; frame within 0.4\u20132.5 ms of the GPU span",
+   "verdict": "your play is GPU-bound: GPU-side work matters for you; CPU cuts help only during dips",
+   "status": "info",
+   "oot": true,
+   "part": "measure",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-10 Positive control hot attempt (DM_BURN=6, in-run, 40 phase pa",
+   "date": "2026-11-10",
+   "text": "Positive control hot attempt (DM_BURN=6, in-run, 40 phase pairs, on battery)",
+   "result": "the Mac stayed at ~3.07 GHz (29 of 40 phases \u2265 2.5 GHz): burn 1.9 ms \u2192 frame p50 +0.10, mean +0.26 (86\u201395 % hidden); frame = 21.4 + 24.8/clock, frame \u2212 span \u2248 2 ms down to 2.1 GHz",
+   "verdict": "low-clock claim still untested; this morning no throttling at all, which suggests the night's dips were mostly background load. Next: burn with a deliberate 2-core background load",
+   "status": "info",
+   "oot": true,
+   "part": "submit",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-10 Instruction bisect (Paprika, 2 passes per host)",
+   "date": "2026-11-10",
+   "text": "Instruction bisect (Paprika, 2 passes per host)",
+   "result": "~40\u201344k instructions a draw on every host on disk (sE-hE \u2192 cut5), within \u00b18 % pass-to-pass; the 26k \u2192 43k rise predates sE-hE",
+   "verdict": "no regression in our ports; going further needs long rebuilds (build D). LKG hung on the GPU in pass 2 (watchdog twice, a compute-only command buffer, 5 RED]); cut5b didn't hang in 6 gate runs",
+   "status": "info",
+   "oot": true,
+   "part": "submit",
+   "perf": true
+  },
+  {
+   "id": "11-10 Lookup memo sizing (Cumin, clean Time Profiler trace)",
+   "date": "2026-11-10",
+   "text": "Lookup memo sizing (Cumin, clean Time Profiler trace)",
+   "result": "lookups 12.1 % of the submit thread (~4.2 M cycles a frame)",
+   "verdict": "three low-risk items, ~1.2\u20131.5 M; approved for build",
+   "status": "info",
+   "oot": true,
+   "part": "submit",
+   "perf": true
+  },
+  {
+   "id": "11-10 Positive control (Salt, DM_BURN=3 in-run, 20 pairs, CPU 3.14",
+   "date": "2026-11-10",
+   "text": "Positive control (Salt, DM_BURN=3 in-run, 20 pairs, CPU 3.14 GHz)",
+   "result": "submit +3.77 M cycles +3.34, +4.22]; frame +0.10 ms +0.02, +0.16] for ~0.94 ms of burn: ~90 % hidden (GPU-bound at full clock)",
+   "verdict": "the in-run instrument works (resolves ~0.1 ms). At full clock CPU cuts don't show in frame time; the hot (low-clock) claim is still untested, so a hot repeat is queued",
+   "status": "info",
+   "oot": true,
+   "part": "submit",
+   "perf": true
+  },
+  {
+   "id": "11-10 Metal HUD on/off (pooled 3 pairs)",
+   "date": "2026-11-10",
+   "text": "Metal HUD on/off (pooled 3 pairs)",
+   "result": "30.9 vs 30.7 ms medians; matched pairs \u00b11 ms",
+   "verdict": "no measurable cost: keep it on",
+   "status": "null",
+   "oot": true,
+   "part": "measure",
+   "perf": true
+  },
+  {
+   "id": "11-10 Walking soak, LKG (32 min, B closes dialogs, hot)",
+   "date": "2026-11-10",
+   "text": "Walking soak, LKG (32 min, B closes dialogs, hot)",
+   "result": "walking 30.7 ms p50 at full clock (clean minutes 29.9\u201332.7, p95 33\u201335), no thermal drift; 13 clock dips (~15 of 32 min below 2.3 GHz, down to 1.26 GHz) = frame 32\u201339 ms. Dips line up with macOS background work (Spotlight",
+   "verdict": "many \"thermal\" clock drops were background processes, not heat alone; fix: exclude `/Users/d/Games` from Spotlight (your call)",
+   "status": "null",
+   "oot": true,
+   "part": "measure",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-10 Repeat probe v2 (Cumin)",
+   "date": "2026-11-10",
+   "text": "Repeat probe v2 (Cumin)",
+   "result": "resource IDs repeat 6\u201310 %, pipeline 12\u201316 %, combined 0 %; ~2,500\u20133,000 argument blocks encoded a frame, only 3\u20134 % identical to the previous one",
+   "verdict": "argument-block reuse dropped (~0 gain): blocks really change per draw; next, make each encode cheaper (lookup memo, per-binding resolution)",
+   "status": "null",
+   "oot": true,
+   "part": "submit",
+   "perf": true
+  },
+  {
+   "id": "11-10 Windowed vs headless (LKG, route4, ABAB N=4, same scene: ~1,",
+   "date": "2026-11-10",
+   "text": "Windowed vs headless (LKG, route4, ABAB N=4, same scene: ~1,630 draws both)",
+   "result": "frame 31.9 vs 32.2 ms, GPU span 28.7 vs 28.8, submit cycles 32.9 vs 31.9 M: all noise; low GPU perf state on both sides = the GPU waiting on the CPU",
+   "verdict": "the window makes no difference: headless verdicts stand, CPU-bound holds; Metal HUD pair queued",
+   "status": "null",
+   "oot": true,
+   "part": "measure",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-10 Hot soak, LKG (31 min windowed, gameplay; Link held in Saria",
+   "date": "2026-11-10",
+   "text": "Hot soak, LKG (31 min windowed, gameplay; Link held in Saria's dialog from minute 5: a fixed ~1,385-draw scene)",
+   "result": "steady 29.7 ms p50 (~34 fps) at ~2.6 GHz, p99 33\u201336, no slow drift; clock dips to 1.6\u20132.2 GHz at minutes 3\u20135, 10, 16 and 21 cause most slow frames (350\u20131,360 a minute over 33 ms)",
+   "verdict": "sustained baseline; the dips (every ~5\u201310 min) are what the player feels; walking soak queued",
+   "status": "info",
+   "oot": true,
+   "part": "measure",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-10 cut5b vs LKG (6+6 ABAB on route4, hot)",
+   "date": "2026-11-10",
+   "text": "cut5b vs LKG (6+6 ABAB on route4, hot)",
+   "result": "frame 33.15 \u2192 30.42 ms (\u22122.73 \u22124.82, +0.57], tie leaning better); swap-ins a second 96 \u2192 35 below 2.15 GHz; footprint unchanged; 0 RED]",
+   "verdict": "passes the gate; correctness build plus vc2",
+   "status": "win",
+   "oot": true,
+   "part": "memory",
+   "perf": true
+  },
+  {
+   "id": "11-10 Geometry/pixel split (`3geom`, #1751)",
+   "date": "2026-11-10",
+   "text": "Geometry/pixel split (`3geom`, #1751)",
+   "result": "geometry ends at ~10 % of the main passes and totals ~3.5 ms a frame",
+   "verdict": "the GPU frame is pixel-bound, not geometry-bound; the GPU-side lever is fragment and pass work (after the CPU term falls)",
+   "status": "info",
+   "oot": true,
+   "part": "scene",
+   "perf": true
+  },
+  {
+   "id": "11-10 Encode thread (`encthr2`, clock-matched pairs, hot)",
+   "date": "2026-11-10",
+   "text": "Encode thread (`encthr2`, clock-matched pairs, hot)",
+   "result": "submit thread \u22126.3 M cycles a frame, but +7\u201315 M on the encode thread (more total CPU, more heat); frame p50 35.41 \u2192 34.73 (noise)",
+   "verdict": "no gain; stays off. Its fewer encoders (GPU encoder sum \u22129 ms) are worth a look",
+   "status": "null",
+   "oot": true,
+   "part": "submit",
+   "perf": true
+  },
+  {
+   "id": "11-09 vc2 texture-view reuse (Cumin, hot in-run, 20 pairs)",
+   "date": "2026-11-09",
+   "text": "vc2 texture-view reuse (Cumin, hot in-run, 20 pairs)",
+   "result": "submit \u22121.72 M cycles a frame \u22121.91, \u22121.49] (\u22125.4 M instructions); ~0.6\u20131.0 ms depending on clock; frame p50 \u22120.17 (noise); views made 330 \u2192 38 a frame (finalized textures were remade every submission)",
+   "verdict": "win: first measured CPU cut; into the LKG candidate (cut5b)",
+   "status": "win",
+   "oot": true,
+   "part": "submit",
+   "perf": true
+  },
+  {
+   "id": "11-09 What limits the hot frame (Pepper, 144 windows from the in-r",
+   "date": "2026-11-09",
+   "text": "What limits the hot frame (Pepper, 144 windows from the in-run A/Bs)",
+   "result": "frame \u2248 20.0 + 32.5/clk ms: ~20 ms of GPU work plus the submit thread's fixed ~30\u201336 M cycles a frame (11 ms at 2.9 GHz, 21 ms at 1.7), mostly in series within the frame",
+   "verdict": "CPU cycles on the submit path are the main lever hot: each M cycles \u2248 0.35\u20130.6 ms. Cumin leads cycle reduction; Paprika tests the encode thread hot",
+   "status": "info",
+   "oot": true,
+   "part": "submit",
+   "perf": true
+  },
+  {
+   "id": "11-09 Hot in-run A/Bs (21 phase pairs each, CPU 1.7\u20132.7 GHz)",
+   "date": "2026-11-09",
+   "text": "Hot in-run A/Bs (21 phase pairs each, CPU 1.7\u20132.7 GHz)",
+   "result": "frame pacing \u22120.57 ms, lag+cut \u22120.40 (GPU p50 \u22120.23, 0.6 fewer passes), cut idle \u22120.13, scoped barriers \u22120.96 (span unchanged): all noise",
+   "verdict": "none adopted; cut idle stays on, the rest off. Hot frames don't respond to GPU-feed / overlap changes: checking whether hot OoT is CPU-bound",
+   "status": "null",
+   "oot": true,
+   "part": "pacing",
+   "perf": true
+  },
+  {
+   "id": "11-09 Boundary audit + frame graph + seambench (Paprika)",
+   "date": "2026-11-09",
+   "text": "Boundary audit + frame graph + seambench (Paprika)",
+   "result": "142 encoders: 73 target changes, 43 compute\u2194render alternations, ~24 host-inserted (10 MTK split); a graph schedule needs 109 (\u221223 %); critical path 79 % of node time; each boundary costs a fixed 43\u201347 \u00b5s on the M2 (~7 m",
+   "verdict": "next: dependency-scoped barriers on compute\u2194render (2\u20134 ms, Paprika); host boundaries (~1 ms, Salt); graph reorder (~1.5 ms) after",
+   "status": "info",
+   "oot": true,
+   "part": "idle",
+   "perf": true
+  },
+  {
+   "id": "11-09 Saffron addendum 2 checks (Pepper, existing data)",
+   "date": "2026-11-09",
+   "text": "Saffron addendum 2 checks (Pepper, existing data)",
+   "result": "frame pipelining bound 5.8\u20136.4 ms (frame \u2212 span 2.70 + encode-late 3.06\u20133.67; CPU 15.3 vs GPU 23.4 ms busy); depth prepass \u2248 1.1 ms (9 no-colour passes)",
+   "verdict": "#2073/#2074 move up (into cut2's build); \"drop the prepass\" dead; after pipelining the floor is GPU work ~23 ms",
+   "status": "null",
+   "oot": true,
+   "part": "pacing",
+   "perf": true
+  },
+  {
+   "id": "11-09 GPU clock residency (existing traces, Saffron A4)",
+   "date": "2026-11-09",
+   "text": "GPU clock residency (existing traces, Saffron A4)",
+   "result": "fed runs hold Maximum 98\u201399 % (barAB-BT 82 %); only CPU-starved runs drop (cutAB: 33\u201373 %)",
+   "verdict": "A4 doesn't hold for normal runs; per-pass times are at full clock; starved runs now excluded from per-pass metrics too; clock keeper only matters in the hot state (soak)",
+   "status": "info",
+   "oot": true,
+   "part": "measure",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-09 Main-pass fragment knockouts (LKG, encoder time; only round ",
+   "date": "2026-11-09",
+   "text": "Main-pass fragment knockouts (LKG, encoder time; only round 1 at full clock)",
+   "result": "1e4d2630 \u2248 0.55\u20130.65 ms, 19f99e92 \u2248 0.4\u20130.5, bd75f296 \u2248 0.3 of a 4.5 ms main pass (\u22481.3\u20131.45 ms together, the ceiling); pm1 (lean pool mark) noise",
+   "verdict": "modest: a leaner translation might save a few tenths of a ms; variants of 1e4d2630 queued",
+   "status": "info",
+   "oot": true,
+   "part": "scene",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-09 #1970 barrier relax (`sF.rd-hH.bar` vs LKG, N 4/3 at clock +",
+   "date": "2026-11-09",
+   "text": "#1970 barrier relax (`sF.rd-hH.bar` vs LKG, N 4/3 at clock + trace)",
+   "result": "active (~26k barriers saved / 300 frames, was 0), but frame p50 30.10 \u2192 30.20, GPU span 27.41 \u2192 27.71, busy 67.6 \u2192 65.3 %: noise; 0 hangs",
+   "verdict": "no gain on the M2: the seams are a ~15\u201320 \u00b5s fixed cost per encoder/pass, not barriers",
+   "status": "null",
+   "oot": true,
+   "part": "idle",
+   "perf": true
+  },
+  {
+   "id": "11-09 Mesh stage on LKG (m2 / mC probes, GPU per pass)",
+   "date": "2026-11-09",
+   "text": "Mesh stage on LKG (m2 / mC probes, GPU per pass)",
+   "result": "mesh body \u00d72 adds ~50 \u00b5s to the 720x405 pass; the 9-draw mesh pass unreadable in-game; mC within noise; ~5 runs in, the CPU clock falls below 2.9 GHz (no frame result)",
+   "verdict": "mesh stage small where measured; the main mesh pass needs the replay; harness needs thermal gating",
+   "status": "info",
+   "oot": true,
+   "part": "mesh",
+   "perf": true
+  },
+  {
+   "id": "11-09 Compute pool fallback (7 shaders)",
+   "date": "2026-11-09",
+   "text": "Compute pool fallback (7 shaders)",
+   "result": "false positive: 0 of 272 frame shaders still use #1833's pool lookup; the count matched ordinary storage-buffer helpers (byte loads, range checks, #1833's direct store)",
+   "verdict": "nothing to fix; 83df46a0's 0.71 ms needs per-dispatch timing",
+   "status": "info",
+   "oot": true,
+   "part": "compute",
+   "perf": true
+  },
+  {
+   "id": "11-09 Frame profile (LKG, 66 frames)",
+   "date": "2026-11-09",
+   "text": "Frame profile (LKG, 66 frames)",
+   "result": "encoder time 19.95 ms in a ~28 ms GPU span (~8 ms, 27 %, idle between encoders); 1440x810 main family 54 % (main pass 5.5 ms); compute 18 %; fragment shaders expand 1.6\u20133.6\u00d7 with 0 raw lookups left after #1833; 7 compute",
+   "verdict": "targets set",
+   "status": "info",
+   "oot": true,
+   "part": "measure",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-09 Window-crop rule (`sE-hH.crop`)",
+   "date": "2026-11-09",
+   "text": "Window-crop rule (`sE-hH.crop`)",
+   "result": "window pass 28.8 \u2192 16.2 MB a frame; frame time unchanged; load skip never engaged (cause open)",
+   "verdict": "keep crop area; drop load skip. `sE-hH.pass` built, not run (old base)",
+   "status": "win",
+   "oot": true,
+   "part": "scene",
+   "perf": true
+  },
+  {
+   "id": "11-09 #1833 raw direct (`sF.rd-hH` vs LKG, N 5 / 7)",
+   "date": "2026-11-09",
+   "text": "#1833 raw direct (`sF.rd-hH` vs LKG, N 5 / 7)",
+   "result": "frame p50 32.72 \u2192 29.45 ms (\u22123.27 \u22124.51, \u22122.63]), p95 \u22123.84, GPU span \u22123.58; +0.04 GiB; stale-pointer runs clean",
+   "verdict": "win; LKG candidate",
+   "status": "win",
+   "oot": true,
+   "part": "scene",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-09 Movie timing `sE-hH.tm` (#1377 + #1379)",
+   "date": "2026-11-09",
+   "text": "Movie timing `sE-hH.tm` (#1377 + #1379)",
+   "result": "movie 99.10 s by timestamps / 99.16 s wall, 6.5 % late frames skipped; play 32.5\u201334 ms, 10.27 GB, 0 hangs / red",
+   "verdict": "pass; LKG candidate",
+   "status": "win",
+   "oot": true,
+   "part": "post",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-09 Mesh/task study (t4 / m2 / m0 probes, 3 rounds)",
+   "date": "2026-11-09",
+   "text": "Mesh/task study (t4 / m2 / m0 probes, 3 rounds)",
+   "result": "OoT's ~7 ms mesh path: task stage \u2248 0, mesh stage \u2248 2.7 ms, raster + fragment \u2248 4.3 ms",
+   "verdict": "task de-emulation dropped (\u2264 0.3 ms); foliage fragment is the bigger target",
+   "status": "null",
+   "oot": true,
+   "part": "mesh",
+   "perf": true
+  },
+  {
+   "id": "11-09 A/A: sE-hH vs itself, 3+3 at 1440x810",
+   "date": "2026-11-09",
+   "text": "A/A: sE-hH vs itself, 3+3 at 1440x810",
+   "result": "B\u2212A frame +1.39 ms, 95 % CI \u22127.45, +3.75]; clock dropped in 4 of 8 runs (one at 48 ms)",
+   "verdict": "game-route floor \u2248 2 ms even at full clock; N \u2265 5 + `MINCLK=2.9`; replay A/B is the fix",
+   "status": "info",
+   "oot": true,
+   "part": "measure",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-08 #1903 render scale 0.75",
+   "date": "2026-11-08",
+   "text": "#1903 render scale 0.75",
+   "result": "1098x618 for +2.5 ms, visibly sharper",
+   "verdict": "keep",
+   "status": "win",
+   "oot": true,
+   "part": "post",
+   "perf": true
+  },
+  {
+   "id": "11-08 #1901 dispatch overlap",
+   "date": "2026-11-08",
+   "text": "#1901 dispatch overlap",
+   "result": "\u2264 1 ms",
+   "verdict": "noise; kept (harmless)",
+   "status": "null",
+   "oot": true,
+   "part": "idle",
+   "perf": true
+  },
+  {
+   "id": "11-08 #1459 MetalFX upscaler back",
+   "date": "2026-11-08",
+   "text": "#1459 MetalFX upscaler back",
+   "result": "upscale 2.50 \u2192 1.31 ms, frame \u22121.5 to \u22122.5 ms",
+   "verdict": "keep; issue #1911 filed",
+   "status": "win",
+   "oot": true,
+   "part": "post",
+   "perf": true
+  },
+  {
+   "id": "11-08 #1887 compute ranges / #1842 task isolation",
+   "date": "2026-11-08",
+   "text": "#1887 compute ranges / #1842 task isolation",
+   "result": "none / +2 ms and +1 GB",
+   "verdict": "drop",
+   "status": "null",
+   "oot": true,
+   "part": "compute",
+   "perf": true
+  },
+  {
+   "id": "11-08 host F PRs (#1879 #1880 #1876 #1888)",
+   "date": "2026-11-08",
+   "text": "host F PRs (#1879 #1880 #1876 #1888)",
+   "result": "warm starts already ~2 s; no frame change",
+   "verdict": "keep",
+   "status": "win",
+   "oot": true,
+   "part": "pacing",
+   "perf": true,
+   "hand": true
+  },
+  {
+   "id": "11-08 allocator cap 16 / 24 vs 48",
+   "date": "2026-11-08",
+   "text": "allocator cap 16 / 24 vs 48",
+   "result": "no memory or speed difference at equal clock",
+   "verdict": "keep 48",
+   "status": "win",
+   "oot": true,
+   "part": "memory",
+   "perf": true
+  },
+  {
+   "id": "11-08 dead attachment traffic",
+   "date": "2026-11-08",
+   "text": "dead attachment traffic",
+   "result": "21\u201329 MB a frame dead (~0.1\u20130.2 ms)",
+   "verdict": "small; window crop in test",
+   "status": "info",
+   "oot": true,
+   "part": "scene",
+   "perf": true
+  },
+  {
+   "id": "11-08 mesh mA / mC on sE",
+   "date": "2026-11-08",
+   "text": "mesh mA / mC on sE",
+   "result": "cold compiles 4\u00d7 faster, frame unchanged",
+   "verdict": "PR draft ready",
+   "status": "info",
+   "oot": true,
+   "part": "mesh",
+   "perf": true
+  },
+  {
+   "id": "11-09 #1447 texture release (`sE-hH.tex`)",
+   "date": "2026-11-09",
+   "text": "#1447 texture release (`sE-hH.tex`)",
+   "result": "breaks Kokiri Forest's picture",
+   "verdict": "broken with `DM_TEX_RELEASE=2`; picture correct at `=0` (Paprika's tm runs)",
+   "status": "null",
+   "oot": true,
+   "part": "memory",
+   "perf": true
+  }
+ ],
+ "queue_states": {
+  "done": 119,
+  "failed": 27,
+  "running": 1,
+  "pending": 43
+ },
+ "totals": {
+  "commits": 1311,
+  "prs": 722,
+  "ours": 130,
+  "ours_ports": 83,
+  "queue": 190,
+  "results": 43
+ },
+ "hand": {
+  "commits": 204,
+  "prs": 81,
+  "ours": 130,
+  "ours_ports": 0,
+  "queue": 185,
+  "results": 14
+ },
+ "perf_unlabelled": {
+  "commits": 0,
+  "prs": 0,
+  "ours": 0,
+  "ours_ports": 2,
+  "queue": 5,
+  "results": 29
+ }
+}

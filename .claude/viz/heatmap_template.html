@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Repo Work Heat Map</title>
+<style>
+:root{
+  color-scheme:light;
+  --bg:#f6f5f2; --surface:#fcfcfb; --line:#e3e1dc; --grid:#ecebe7;
+  --ink:#0b0b0b; --ink2:#52514e; --ink3:#7a7975;
+  --up:42,120,214; --ours:235,104,52; --zero:#f0efec;
+  --pos:#eb6834; --neg:#2a78d6; --mid:#f0efec;
+}
+@media (prefers-color-scheme:dark){ :root:not([data-theme="light"]){
+  color-scheme:dark; --bg:#121211; --surface:#1a1a19; --line:#2f2f2c; --grid:#262624;
+  --ink:#f0efec; --ink2:#c3c2b7; --ink3:#8f8e88; --up:57,135,229; --ours:217,89,38; --zero:#232321;
+  --pos:#d95926; --neg:#3987e5; --mid:#383835;
+}}
+:root[data-theme="dark"]{
+  color-scheme:dark; --bg:#121211; --surface:#1a1a19; --line:#2f2f2c; --grid:#262624;
+  --ink:#f0efec; --ink2:#c3c2b7; --ink3:#8f8e88; --up:57,135,229; --ours:217,89,38; --zero:#232321;
+  --pos:#d95926; --neg:#3987e5; --mid:#383835;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:22px;margin:0 0 4px} h2{font-size:16px;margin:0 0 4px} .sub{color:var(--ink2);margin:0 0 16px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;margin:0 0 16px;overflow-x:auto}
+.muted{color:var(--ink3)} .small{font-size:12px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.tile .v{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums} .tile .l{color:var(--ink2);font-size:12px}
+table.hm{border-collapse:separate;border-spacing:2px;font-size:12px}
+table.hm th{font-weight:600;color:var(--ink2);padding:2px 6px;white-space:nowrap;text-align:left}
+table.hm th.c{text-align:center;font-weight:500}
+table.hm td{min-width:52px;height:26px;text-align:center;border-radius:4px;font-variant-numeric:tabular-nums;color:var(--ink);cursor:default}
+table.hm td.l{background:transparent;text-align:left;color:var(--ink);white-space:nowrap;padding-right:8px;min-width:0}
+table.hm td.sep{min-width:10px;background:transparent}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--ink2);padding:6px 12px;font:inherit;cursor:pointer}
+.seg button.on{background:var(--ink);color:var(--surface)}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:10px}
+.obs{margin:0;padding-left:20px} .obs li{margin:0 0 8px}
+.scale{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink2);margin-top:8px}
+.scale i{display:inline-block;width:90px;height:10px;border-radius:3px}
+#tip{position:fixed;pointer-events:none;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;max-width:340px;box-shadow:0 4px 16px rgba(0,0,0,.18);display:none;z-index:9}
+table.files{border-collapse:collapse;width:100%;font-size:12.5px}
+table.files th,table.files td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--grid)}
+table.files th{color:var(--ink2)} code{font-size:12px}
+.tag{display:inline-block;font-size:11px;border:1px solid var(--line);border-radius:999px;padding:0 6px;margin:0 3px 2px 0;color:var(--ink2)}
+.gapflag{font-weight:600}
+.cols{display:block}
+</style>
+</head>
+<body>
+<main>
+<h1>Where work on nxnative is going</h1>
+<p class="sub" id="subtitle"></p>
+<div class="tiles" id="tiles"></div>
+
+<section class="card">
+  <h2>What we see</h2>
+  <ol class="obs" id="obs"></ol>
+</section>
+
+<section class="card">
+  <div class="row">
+    <div><h2>Upstream by subsystem, per week</h2><div class="muted small">rows = the repo's area labels (dm/tools/pr_areas.py), with the shader chain and game profiles split out; weeks start Monday</div></div>
+    <div class="seg" id="upMetric"></div>
+  </div>
+  <div id="upGrid"></div>
+  <div class="scale"><span>0</span><i id="upScale"></i><span id="upMax"></span></div>
+</section>
+
+<section class="card">
+  <div class="row">
+    <div><h2>Upstream vs our team, same days (<span id="winLabel"></span>)</h2><div class="muted small">each column is a share of its own total, so columns compare; the last column is ours (own work) minus upstream commits, in points of share</div></div>
+  </div>
+  <div id="cmpGrid"></div>
+  <div class="scale"><span>share 0</span><i style="background:linear-gradient(90deg,var(--zero),rgb(var(--up)))"></i><span>upstream max</span><i style="background:linear-gradient(90deg,var(--zero),rgb(var(--ours)))"></i><span>ours max</span>
+  <i style="background:linear-gradient(90deg,var(--neg),var(--mid),var(--pos))"></i><span>upstream-heavy ← → ours-heavy</span></div>
+</section>
+
+<div class="cols">
+<section class="card">
+  <h2>Our team: files touched, by owner</h2>
+  <div class="muted small">distinct files each owner's commits and uncommitted changes touch beyond origin/main (a shared base goes to the branch nearest its tip)</div>
+  <div id="ownGrid" style="margin-top:8px"></div>
+</section>
+<section class="card">
+  <h2>Our team: own work vs ports, by day</h2>
+  <div class="muted small">distinct files touched per day (commit date; uncommitted work by file time)</div>
+  <div id="dayGrid" style="margin-top:8px"></div>
+</section>
+</div>
+
+<section class="card">
+  <h2>Games</h2>
+  <div class="muted small">upstream profile commits per week (dm/games/&lt;id&gt;), PRs and issues by their game label; top games by total activity plus every game our team touches</div>
+  <div id="gameGrid" style="margin-top:8px"></div>
+</section>
+
+<section class="card">
+  <h2>Hottest upstream files, last 14 days, and who of ours is in them</h2>
+  <table class="files" id="files"><thead><tr><th>File</th><th>Area</th><th>Upstream commits</th><th>Our owners touching it</th></tr></thead><tbody></tbody></table>
+</section>
+
+<p class="muted small" id="sources"></p>
+</main>
+<div id="tip"></div>
+<script>
+const D = /*__DATA__*/null;
+const $ = s=>document.querySelector(s);
+const css = v=>`var(${v})`;
+const tip=$('#tip');
+document.addEventListener('mousemove', e=>{ const t=e.target.closest('[data-tip]'); if(!t){tip.style.display='none';return;} tip.innerHTML=t.dataset.tip; tip.style.display='block'; tip.style.left=Math.min(e.clientX+14, innerWidth-360)+'px'; tip.style.top=(e.clientY+14)+'px'; });
+const esc = s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+function shade(v, max, rgbVar){ if(!v) return `background:var(--zero)`; const a = 0.12 + 0.88*Math.sqrt(v/max); return `background:rgba(${css(rgbVar)},${a.toFixed(3)});color:${a>0.55?'#fff':'var(--ink)'}`; }
+function div(v, max){ // diverging: v in [-max,max]
+  if (Math.abs(v) < 0.5) return 'background:var(--mid)';
+  const a = 0.15 + 0.85*Math.min(1, Math.abs(v)/max); const c = v>0 ? css('--pos') : css('--neg');
+  return `background:color-mix(in srgb, ${c} ${Math.round(a*100)}%, var(--mid));color:${a>0.6?'#fff':'var(--ink)'}`; }
+const AREAS = D.areas.filter(a=>a!=='other');
+const W = D.weeks, wl = w=>w.slice(5);
+const gname = g=>D.game_names[g] || (g==='0400486024DEC000' ? 'The Legend of Zelda: Ocarina of Time' : g);
+const OWNERS = ['Paprika','Salt','Cumin','Pepper','Butter','Saffron','Coordinator builds','You / other local'];
+
+$('#subtitle').textContent = `origin/main through ${D.last_commit} (${D.ncommits} commits since ${W[0]}), ${D.nprs} pull requests and ${D.nissues} issues on GitHub, and ${D.work.length} pieces of our team's work in local branches and worktrees. Generated ${D.generated}.`;
+$('#sources').textContent = 'Sources: git log origin/main --numstat; gh pr/issue list (labels set by pr_areas.py / issue_areas.py); git worktree list and local branches (git log --first-parent origin/main..branch, git diff HEAD). Regenerate: heatmap_gather.py then make_viz.py.';
+
+const sum = o=>Object.values(o||{}).reduce((a,b)=>a+(Array.isArray(b)?b[0]:b),0);
+const own = D.work.filter(w=>w.kind==='own'), port = D.work.filter(w=>w.kind==='port');
+const openPRs = Object.values(D.open_prs_game).length ? null : null;
+$('#tiles').innerHTML = [
+  [D.ncommits, `commits on main since ${W[0].slice(5)}`],
+  [D.nprs, 'pull requests opened (all states)'],
+  [D.n_open_prs+' · '+D.n_open_issues, 'open PRs · open issues now'],
+  [own.length+' / '+port.length, 'our commits & trees: own / ports'],
+  [(D.open_prs_game['0400486024DEC000']||0)+' PRs · '+(D.open_issues_game['0400486024DEC000']||0)+' issues', 'open on Ocarina of Time, the most of any game'],
+].map(([v,l])=>`<div class="tile"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+
+// upstream grid
+const METRICS = [
+  ['commits', 'Commits landed', a=>W.map(w=>(D.upstream_commits[a]||{})[w]?.[0]||0)],
+  ['lines', 'Lines changed', a=>W.map(w=>(D.upstream_commits[a]||{})[w]?.[1]||0)],
+  ['prs', 'PRs opened', a=>W.map(w=>(D.prs_opened[a]||{})[w]||0)],
+  ['issues', 'Issues opened', a=>W.map(w=>(D.issues_opened[a]||{})[w]||0)],
+];
+let metric = 0;
+$('#upMetric').innerHTML = METRICS.map((m,i)=>`<button data-i="${i}" class="${i?'':'on'}">${m[1]}</button>`).join('');
+$('#upMetric').addEventListener('click', e=>{ const b=e.target.closest('button'); if(!b) return; metric=+b.dataset.i; $('#upMetric').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b)); drawUp(); });
+function drawUp(){
+  const [, name, f] = METRICS[metric];
+  const rows = AREAS.map(a=>[a, f(a)]).filter(r=>sum(r[1]) || metric<2);
+  const max = Math.max(1, ...rows.flatMap(r=>r[1]));
+  let h = `<table class="hm"><tr><th></th>${W.map(w=>`<th class="c">wk ${wl(w)}</th>`).join('')}<td class="sep"></td><th class="c">total</th></tr>`;
+  rows.forEach(([a, vals])=>{ const tot = vals.reduce((x,y)=>x+y,0);
+    h += `<tr><td class="l">${a}</td>${vals.map((v,i)=>`<td style="${shade(v,max,'--up')}" data-tip="<b>${a}</b>${name}, week of ${W[i]}: ${v.toLocaleString()}${i===W.length-1?'<br><span style=&quot;color:var(--ink3)&quot;>partial week</span>':''}">${v? (v>=10000? Math.round(v/1000)+'k' : v.toLocaleString()) : ''}</td>`).join('')}<td class="sep"></td><td class="l" style="text-align:right">${tot.toLocaleString()}</td></tr>`; });
+  h += '</table>';
+  if (metric>=2) h += '<div class="small muted" style="margin-top:6px">PRs and issues carry only the labels pr_areas.py / issue_areas.py set: no "game profiles" or "gfx other" rows (games are below). Most PRs close unmerged: the maintainer lands the change as a commit.</div>';
+  $('#upGrid').innerHTML = h; $('#upScale').style.background = `linear-gradient(90deg,var(--zero),rgb(var(--up)))`; $('#upMax').textContent = max.toLocaleString();
+}
+drawUp();
+
+// comparison, same window as our work
+const ourDays = Object.keys(D.ours_area_day).filter(Boolean).sort();
+const d0 = ourDays[0], d1 = D.last_commit;
+$('#winLabel').textContent = `${d0.slice(5)} → ${d1.slice(5)}`;
+const inWin = o=>Object.entries(o||{}).filter(([d])=>d>=d0 && d<=d1).reduce((a,[,v])=>a+v,0);
+const COLS = [
+  ['Upstream commits', a=>inWin(D.upstream_commits_day[a]), '--up'],
+  ['PRs opened', a=>inWin(D.prs_opened_day[a]), '--up'],
+  ['Open PRs now', a=>D.open_prs[a]||0, '--up'],
+  ['Open issues now', a=>D.open_issues[a]||0, '--up'],
+  ['Ours: own', a=>(D.ours_area_kind.own||{})[a]||0, '--ours'],
+  ['Ours: ports', a=>(D.ours_area_kind.port||{})[a]||0, '--ours'],
+];
+(function(){
+  const vals = AREAS.map(a=>COLS.map(c=>c[1](a)));
+  const tots = COLS.map((c,j)=>vals.reduce((s,r)=>s+r[j],0)||1);
+  const shares = vals.map(r=>r.map((v,j)=>100*v/tots[j]));
+  const maxs = COLS.map((c,j)=>Math.max(...shares.map(r=>r[j])));
+  const gaps = shares.map(r=>r[4]-r[0]); const gmax = Math.max(...gaps.map(Math.abs));
+  let h = `<table class="hm"><tr><th></th>${COLS.map(c=>`<th class="c">${c[0]}</th>`).join('')}<td class="sep"></td><th class="c">ours − upstream</th></tr>`;
+  AREAS.forEach((a,i)=>{
+    h += `<tr><td class="l">${a}</td>` + COLS.map((c,j)=>`<td style="${shade(shares[i][j],maxs[j],c[2])}" data-tip="<b>${a}</b>${c[0]}: ${vals[i][j]} (${shares[i][j].toFixed(1)} % of ${tots[j]})${j>=4?'<br>distinct files':''}">${vals[i][j] ? shares[i][j].toFixed(0)+'%' : ''}</td>`).join('') +
+      `<td class="sep"></td><td style="${div(gaps[i],gmax)}" data-tip="<b>${a}</b>our own-work share ${shares[i][4].toFixed(1)} % vs upstream commit share ${shares[i][0].toFixed(1)} %">${Math.abs(gaps[i])>=0.5?(gaps[i]>0?'+':'')+gaps[i].toFixed(0):'·'}</td></tr>`;
+  });
+  h += `<tr><td class="l muted">total</td>${tots.map(t=>`<td class="l muted" style="text-align:center">${t}</td>`).join('')}<td class="sep"></td><td></td></tr></table>`;
+  $('#cmpGrid').innerHTML = h;
+})();
+
+// owners × areas
+(function(){
+  const owners = OWNERS.filter(o=>D.ours_area_owner[o]);
+  const areas = AREAS.filter(a=>owners.some(o=>(D.ours_area_owner[o]||{})[a]));
+  const max = Math.max(...owners.flatMap(o=>areas.map(a=>D.ours_area_owner[o][a]||0)));
+  let h = `<table class="hm"><tr><th></th>${owners.map(o=>`<th class="c">${o.replace('Coordinator builds','Coord. builds').replace('You / other local','You / other')}</th>`).join('')}</tr>`;
+  areas.forEach(a=>{ h += `<tr><td class="l">${a}</td>${owners.map(o=>{const v=D.ours_area_owner[o][a]||0; return `<td style="${shade(v,max,'--ours')}" data-tip="<b>${o} · ${a}</b>${v} distinct files">${v||''}</td>`;}).join('')}</tr>`; });
+  $('#ownGrid').innerHTML = h + '</table>';
+})();
+
+// by day own vs ports
+(function(){
+  const days = ourDays;
+  const byDay = {own:{}, port:{}};
+  D.work.forEach(w=>{ if(!w.date) return; const k=byDay[w.kind]; k[w.date] = k[w.date]||{}; Object.entries(w.areas).forEach(([a,n])=>k[w.date][a]=(k[w.date][a]||0)+n); });
+  const areas = AREAS.filter(a=>days.some(d=>(D.ours_area_day[d]||{})[a]));
+  const max = Math.max(...areas.flatMap(a=>days.flatMap(d=>[(byDay.own[d]||{})[a]||0,(byDay.port[d]||{})[a]||0])));
+  let h = `<table class="hm"><tr><th></th>${days.map(d=>`<th class="c" colspan="2">${d.slice(5)}</th>`).join('')}</tr><tr><th></th>${days.map(()=>'<th class="c small">own</th><th class="c small">port</th>').join('')}</tr>`;
+  areas.forEach(a=>{ h += `<tr><td class="l">${a}</td>${days.map(d=>{const o=(byDay.own[d]||{})[a]||0,p=(byDay.port[d]||{})[a]||0; return `<td style="${shade(o,max,'--ours')}" data-tip="<b>${a} · ${d}</b>own work: ${o} file touches">${o||''}</td><td style="${shade(p,max,'--ours')};opacity:.75" data-tip="<b>${a} · ${d}</b>ports of upstream work: ${p} file touches">${p||''}</td>`;}).join('')}</tr>`; });
+  $('#dayGrid').innerHTML = h + '</table><div class="small muted" style="margin-top:6px">file touches summed over commits (a file changed twice counts twice)</div>';
+})();
+
+// games
+(function(){
+  const ids = new Set([...Object.keys(D.upstream_game_commits), ...Object.keys(D.open_prs_game), ...Object.keys(D.open_issues_game)]);
+  const oursG = {}; Object.values(D.ours_game_owner).forEach(m=>Object.entries(m).forEach(([g,n])=>oursG[g]=(oursG[g]||0)+n));
+  const score = g=>sum(D.upstream_game_commits[g]) + (D.open_prs_game[g]||0) + (D.open_issues_game[g]||0) + sum(D.prs_opened_game[g]);
+  let list = [...ids].sort((a,b)=>score(b)-score(a)).slice(0,18);
+  Object.keys(oursG).forEach(g=>{ if(!list.includes(g)) list.push(g); });
+  const cmax = Math.max(...list.flatMap(g=>W.map(w=>(D.upstream_game_commits[g]||{})[w]||0)));
+  const pmax = Math.max(...list.map(g=>D.open_prs_game[g]||0)), imax = Math.max(...list.map(g=>D.open_issues_game[g]||0)), omax = Math.max(...Object.values(oursG));
+  let h = `<table class="hm"><tr><th></th>${W.map(w=>`<th class="c">wk ${wl(w)}</th>`).join('')}<td class="sep"></td><th class="c">open PRs</th><th class="c">open issues</th><td class="sep"></td><th class="c">ours (files)</th><th class="c">who</th></tr>`;
+  list.forEach(g=>{
+    const who = Object.entries(D.ours_game_owner).filter(([,m])=>m[g]).map(([o])=>o.split(' ')[0]).join(', ');
+    h += `<tr><td class="l" title="${g}">${esc(gname(g)).slice(0,42)}</td>${W.map(w=>{const v=(D.upstream_game_commits[g]||{})[w]||0; return `<td style="${shade(v,cmax,'--up')}" data-tip="<b>${esc(gname(g))}</b>${g}<br>profile commits, week of ${w}: ${v}">${v||''}</td>`;}).join('')}
+      <td class="sep"></td><td style="${shade(D.open_prs_game[g]||0,pmax,'--up')}" data-tip="<b>${esc(gname(g))}</b>open PRs labelled game: ${g}">${D.open_prs_game[g]||''}</td>
+      <td style="${shade(D.open_issues_game[g]||0,imax,'--up')}" data-tip="<b>${esc(gname(g))}</b>open issues">${D.open_issues_game[g]||''}</td>
+      <td class="sep"></td><td style="${shade(oursG[g]||0,omax,'--ours')}" data-tip="<b>${esc(gname(g))}</b>distinct profile files our trees change">${oursG[g]||''}</td><td class="l small muted">${who}</td></tr>`;
+  });
+  $('#gameGrid').innerHTML = h + '</table>';
+})();
+
+// files
+$('#files tbody').innerHTML = D.top_files.slice(0,30).map(f=>`<tr><td><code>${esc(f.path)}</code></td><td>${f.area}</td><td>${f.upstream14}</td><td>${f.ours.length? f.ours.map(o=>`<span class="tag">${o}</span>`).join('') : '<span class="gapflag" style="color:var(--neg)">none</span>'}</td></tr>`).join('');
+
+// observations (computed from the data where it can be)
+(function(){
+  const o = [];
+  const sh = (col, a)=>{ const t = AREAS.reduce((s,x)=>s+col(x),0)||1; return 100*col(a)/t; };
+  const up = a=>inWin(D.upstream_commits_day[a]), ours = a=>(D.ours_area_kind.own||{})[a]||0;
+  const pkg = ['packing','ios','mac','rewriter'].map(a=>[a, sh(up,a), sh(ours,a), D.open_issues[a]||0]);
+  o.push(`<b>Ocarina of Time is upstream's hottest game, so our focus is not alone.</b> ${D.open_prs_game['0400486024DEC000']||0} open PRs and ${D.open_issues_game['0400486024DEC000']||0} open issues carry its label, more than any other game (next: Mario Kart World ${D.open_prs_game['0400C3F00006E000']||0} / ${D.open_issues_game['0400C3F00006E000']||0}). Overlap with outside contributors is the norm, which is why the upstream sweep matters.`);
+  o.push(`<b>Our own work is twice as concentrated in nvn as upstream's.</b> nvn is ${sh(ours,'nvn').toFixed(0)} % of our own-work files vs ${sh(up,'nvn').toFixed(0)} % of upstream commits in the same days (shader chain ${sh(ours,'shader chain').toFixed(0)} % vs ${sh(up,'shader chain').toFixed(0)} %, tools ${sh(ours,'tools').toFixed(0)} % vs ${sh(up,'tools').toFixed(0)} %: the profiler and A/B harness live only in our branches). Upstream's nvn PR inflow (${(D.prs_opened.nvn||{})[W[W.length-2]]||0} opened in the week of ${wl(W[W.length-2])}) is also the stream our ports come from: ${port.length} of ${D.work.length} pieces of our work are ports (+ upstream, Merge #n, cherry-picks in build trees).`);
+  o.push(`<b>Upstream writes its findings into the repo; we mostly don't.</b> docs and game profiles are ${(sh(up,'docs')+sh(up,'game profiles')).toFixed(0)} % of upstream commits against ${(sh(ours,'docs')+sh(ours,'game profiles')).toFixed(0)} % of our files: OoT's measurements (seams, regimes, the frame profile) sit in .claude and the work folder's notes, not in OoT's game note or docs/reference, where upstream contributors working on the same game would find them.`);
+  o.push(`<b>Areas upstream is busy in that we barely touch: packing, iOS, the Mac front end, the rewriter.</b> Together ${pkg.reduce((s,p)=>s+p[1],0).toFixed(0)} % of upstream commits and ${pkg.reduce((s,p)=>s+p[3],0)} open issues (Mac alone ${D.open_issues.mac||0}, the largest issue label), against ${pkg.reduce((s,p)=>s+p[2],0).toFixed(0)} % of our files. Fine for an OoT-on-the-Air team, but the Mac-app issues are where players report.`);
+  $('#obs').innerHTML = o.map(x=>`<li>${x}</li>`).join('');
+})();
+</script>
+</body>
+</html>

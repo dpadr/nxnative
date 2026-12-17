@@ -1,0 +1,80 @@
+{
+ "_about": "Hand-curated from .claude/oot-dashboard.md (Results board, 11/10 12:34), .claude/oot-render-architecture.md (11/9), notes/oot-frame-profile.md, .claude/saffron-review.md (second review), .claude/builds.md. m = measured, e = estimate / bound / model. Edit here, then run make_viz.py.",
+ "updated": "2026-11-10 12:34 (dashboard)",
+ "device": "M2 MacBook Air, 16 GB, handheld 1440x810 scene, MetalFX to 1920x1080, LKG = cut5b",
+ "goal_ms": 16.7,
+ "milestones": [25, 20],
+ "frame": {"lkg_cool_p50": 29.45, "cut5b_hot_route4": 30.42, "walking_soak_p50": 30.7, "hot_dips": [35, 40]},
+ "regimes": [
+  {"id": "play", "label": "Play clock ~3 GHz", "clock": 3.0, "frame": 30.0, "frame_note": "walking soak 30.7 ms p50, hot soak 29.7 at 2.6 GHz, LKG 29.45 cool (m)",
+   "bound": "GPU-bound", "per_m": "+0.03–0.10 ms per M cycles (≈90–95 % hidden; burn controls, m)"},
+  {"id": "dip", "label": "Clock dip ~2 GHz", "clock": 2.0, "frame": 37.5, "frame_note": "35–40 ms hot at 1.7–2.0 GHz (m); dips mostly macOS background work (Spotlight, Photos)",
+   "bound": "CPU-bound", "per_m": "+0.57 ms per M cycles (low-clock burn control at ~2.1 GHz, m)"}
+ ],
+ "submit_mcycles": [30, 36],
+ "submit_model": "submit thread ≈ 32.5 M cycles a frame ÷ clock (Pepper, 144 windows, m fit)",
+ "cpu_busy_ms": 15.3,
+ "gpu": [
+  {"id": "compute", "label": "Compute / copy", "ms": 3.67, "src": "m", "group": "compute", "note": "32 encoders: culling, particles, lighting/SH, exposure; interleaved through the frame, drawn first here"},
+  {"id": "shadow", "label": "Shadows", "ms": 0.53, "src": "m", "group": "pre", "note": "1000x1000 D16 ×~6 + 256x256 D32, ~114 draws"},
+  {"id": "probe", "label": "Probes 128²", "ms": 0.47, "src": "m", "group": "pre", "note": "128x128 RG11B10+D32 (probably environment probes, unconfirmed)"},
+  {"id": "main", "label": "Main scene pass", "ms": 5.5, "src": "m", "group": "scene", "note": "190 draws; fragment 1e4d2630 / bd75f296 / 19f99e92; pixel-bound (geometry ends at ~10 %)"},
+  {"id": "mesh", "label": "Foliage mesh pass", "ms": 2.7, "src": "m", "group": "scene", "note": "9 task/mesh draws (task 99280b7b); raster+fragment ≈ 4.3 ms of the mesh path"},
+  {"id": "scene_other", "label": "Scene other", "ms": 2.6, "src": "m", "group": "scene", "note": "prepass (9 depth-only passes ≈ 1.1 ms), decals, smaller opaque passes; 1440x810 family = 25 passes, 1,195 draws, 10.8 ms"},
+  {"id": "light", "label": "Lighting 720x405", "ms": 0.89, "src": "m", "group": "light", "note": "mesh-only target (outline producer 5ad65c0e)"},
+  {"id": "trans", "label": "Transparent / FX", "ms": 1.24, "src": "m", "group": "fx", "note": "1440x810 RGBA8 / RGBA16F passes"},
+  {"id": "small", "label": "87 small passes", "ms": 1.63, "src": "m", "group": "fx", "note": "the long tail"},
+  {"id": "post", "label": "Post", "ms": 0.6, "src": "m", "group": "post", "note": "fog / bloom chains 720x405, 360x202; 1920x1080 HDR"},
+  {"id": "mfx", "label": "MetalFX", "ms": 1.31, "src": "m", "group": "post", "note": "measured on its own (#1459: 2.50 → 1.31); may not show in GPUPROF"},
+  {"id": "ui", "label": "UI", "ms": 0.11, "src": "m", "group": "post", "note": "2560x1440 sRGB final"}
+ ],
+ "idle_total_ms": 8.0,
+ "idle_total_note": "GPU span ~28 ms − 19.95 ms encoder time (GPUPROF, 66 frames, m). Split below = the Metal System Trace's shares (9.9 ms idle in that run) scaled to 8 ms (e).",
+ "idle": [
+  {"id": "encode_late", "label": "Encode late", "trace_ms": 3.06, "note": "first command buffer commits ~3 ms into the frame; #2096 (replay idle until end-of-frame event)"},
+  {"id": "seams", "label": "Pass seams", "trace_ms": 4.0, "note": "43–47 µs fixed per render-pass boundary (seambench), ×142 encoders"},
+  {"id": "seams_x", "label": "Seams, unattributed", "trace_ms": 1.46, "note": "same shape as seams"},
+  {"id": "cb", "label": "CB boundaries", "trace_ms": 0.83, "note": "command-buffer boundaries"},
+  {"id": "waits", "label": "Event / queue waits", "trace_ms": 0.5, "note": "2 logical NVN queues, ~25 waits / 19 signals"}
+ ],
+ "levers": [
+  {"id": "1833", "label": "#1833 raw direct", "status": "win", "stage": "shaders", "on": ["main", "mesh", "compute"], "delta": "−3.27 ms frame [−4.51, −2.63]; GPU span −3.58", "src": "m", "date": "11-09"},
+  {"id": "1459", "label": "#1459 MetalFX back", "status": "win", "stage": "gpu", "on": ["mfx"], "delta": "upscale 2.50 → 1.31 ms; frame −1.5 to −2.5", "src": "m", "date": "11-08"},
+  {"id": "vc2", "label": "vc2 view reuse", "status": "win", "stage": "host", "on": ["submit"], "delta": "−1.72 M submit cycles [−1.91, −1.49] (≈0.6–1.0 ms only in dips)", "src": "m", "date": "11-09"},
+  {"id": "cut5b", "label": "cut5b bundle (memory)", "status": "win", "stage": "host", "on": ["frame"], "delta": "hot route4 33.15 → 30.42 (tie leaning better); swap-ins −60 %", "src": "m", "date": "11-10"},
+  {"id": "1952", "label": "#1952 compute hoist", "status": "win", "stage": "metal", "on": ["seams"], "delta": "GPU p50 −0.05 ms [−0.09, −0.035] (small, real)", "src": "m", "date": "11-10"},
+  {"id": "1970", "label": "#1970 barrier relax", "status": "null", "stage": "metal", "on": ["seams"], "delta": "26k barriers saved, span unchanged: seams are per encoder, not per barrier", "src": "m", "date": "11-09"},
+  {"id": "encthr", "label": "Encode thread", "status": "null", "stage": "host", "on": ["submit"], "delta": "submit −6.3 M but +7–15 M on its own thread; encoder sum −9 ms worth a look", "src": "m", "date": "11-10"},
+  {"id": "pacing", "label": "Frame lag / pacing", "status": "null", "stage": "host", "on": ["encode_late"], "delta": "GPU p50 +0.00 at play clock (submit −1.15 M, hidden)", "src": "m", "date": "11-10"},
+  {"id": "merge", "label": "Pass merge (clears)", "status": "null", "stage": "metal", "on": ["seams"], "delta": "−0.9 encoders, GPU p50 −0.20: noise", "src": "m", "date": "11-10"},
+  {"id": "argblk", "label": "Argument-block reuse", "status": "null", "stage": "host", "on": ["submit"], "delta": "only 3–4 % of blocks identical: ~0", "src": "m", "date": "11-10"},
+  {"id": "o2", "label": "-O2 host", "status": "null", "stage": "host", "on": ["submit"], "delta": "−5.3 % instructions, cycles +0.4 % (noise)", "src": "m", "date": "11-10"},
+  {"id": "task", "label": "Task de-emulation", "status": "null", "stage": "shaders", "on": ["mesh"], "delta": "task stage ≈ 0: dropped (≤ 0.3 ms)", "src": "m", "date": "11-09"},
+  {"id": "prepass", "label": "Drop depth prepass", "status": "null", "stage": "gpu", "on": ["scene_other"], "delta": "≈1.1 ms but needed (EQUAL test): dead", "src": "m", "date": "11-09"},
+  {"id": "scoped", "label": "Scoped barriers compute↔render", "status": "open", "stage": "metal", "on": ["seams"], "delta": "est 2–4 ms (only 4 pairs so far: noise)", "src": "e", "lo": 2.0, "hi": 4.0},
+  {"id": "graph", "label": "Frame graph 142 → 109 encoders", "status": "open", "stage": "metal", "on": ["seams"], "delta": "est ~1.5 ms (33 boundaries × 45 µs)", "src": "e", "lo": 1.0, "hi": 1.5},
+  {"id": "hostenc", "label": "Host-inserted encoders (~24)", "status": "open", "stage": "metal", "on": ["seams"], "delta": "est ~1 ms", "src": "e", "lo": 0.5, "hi": 1.0},
+  {"id": "frag", "label": "Main-pass fragment variants", "status": "open", "stage": "shaders", "on": ["main"], "delta": "ceiling 1.3–1.45 ms (knockouts); realistic a few tenths", "src": "e", "lo": 0.3, "hi": 1.3},
+  {"id": "foliage", "label": "Foliage mesh pass", "status": "open", "stage": "gpu", "on": ["mesh"], "delta": "raster+fragment ≈ 4.3 ms; alpha-test vs HSR unknown", "src": "e", "lo": 0.0, "hi": 1.0},
+  {"id": "lookup", "label": "Lookup memo", "status": "open", "stage": "host", "on": ["submit"], "delta": "est −1.2–1.5 M cycles (lookups 12 % of submit) — pays in dips only", "src": "e"},
+  {"id": "2096", "label": "#2096 encode-ahead", "status": "open", "stage": "host", "on": ["encode_late"], "delta": "M4 Pro 18.9 → 17.3 ms; prototype unsound; safe pre-work unmeasured", "src": "e"},
+  {"id": "framegen", "label": "Frame generation", "status": "open", "stage": "gpu", "on": ["frame"], "delta": "MetalFX interp 4.96 ms a generated frame at 1440x810; changes what the player sees, not the frame", "src": "m"}
+ ],
+ "path": {
+  "start": 29.45,
+  "steps": [
+   {"label": "Scoped barriers + frame graph", "lo": 2.0, "hi": 3.0, "note": "Saffron: ~2–3 ms together"},
+   {"label": "Host-inserted encoders", "lo": 0.5, "hi": 1.0},
+   {"label": "Fragment variants", "lo": 0.3, "hi": 1.3}
+  ],
+  "note": "Saffron's second review: GPU side after the CPU fix lands at ~23–25 ms; 16.7 ms needs ~14 ms of GPU work against ~20 today, with no lever identified."
+ },
+ "history": [
+  {"date": "2026-11-06", "build": "first full build", "ms": 50, "lo": 45, "hi": 55, "src": "e", "note": "\"~20 fps in 3D\" (builds.md), conditions unrecorded"},
+  {"date": "2026-11-06", "build": "build-main2", "ms": 37, "lo": 35.7, "hi": 38.5, "src": "e", "note": "26–28 fps Kokiri Forest handheld, memory-bound (5 GB swapped)"},
+  {"date": "2026-11-07", "build": "host K (hang fix, LKG)", "ms": 34.5, "lo": 32.9, "hi": 36.0, "src": "m", "note": "frame p50 32.9–36.0 over 5 runs"},
+  {"date": "2026-11-09", "build": "sE-hH (LKG)", "ms": 32.72, "src": "m", "note": "A/B baseline, MINCLK 2.9, N=5"},
+  {"date": "2026-11-09", "build": "sF.rd-hH (#1833)", "ms": 29.45, "src": "m", "note": "−3.27 ms [−4.51, −2.63], N=7"},
+  {"date": "2026-11-10", "build": "cut5b (LKG)", "ms": 30.42, "src": "m", "note": "hot route4, vs LKG 33.15 in the same runs: conditions differ from 11-09"}
+ ]
+}

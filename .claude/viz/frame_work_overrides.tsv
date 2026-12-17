@@ -1,0 +1,447 @@
+# Hand labels for frame_work_gather.py (Hashbrown, 2026-11-10). id = commit hash prefix (10) or PR #n; part as in RULES (+ support / apps / other); perf 1 = performance work, 0 = not.
+# Every upstream item the regexes tagged perf was read (subject / title, paths) and labelled here. Parts: submit = CPU submit/translation; pacing = frame pacing, presents, hitches and first-use stalls;
+# scene = GPU pass / pixel work incl. shader-chain changes that make shaders cheaper; post = upscale, movie networks, render scale; idle = GPU idle, boundaries, barriers, dispatch overlap;
+# support = game support / correctness; apps = builds, packing, tests, CI, docs, lint; other = not frame work (saves, audio, input, services).
+id	part	perf	note
+ced3612134	support	0	Vulkan DONT_CARE loads: correctness
+a77c0ee8a6	apps	0	tests build
+4c574a6f05	submit	1	counter report refuses 16 bytes, not a page
+3304d6a0d7	measure	0	timestamp reports per segment (dyn-res feedback)
+2f131edc1b	submit	1	pipeline base lookup remembered
+fec8e1f26b	pacing	1	short sleeps as polls
+adaff7356b	submit	1	argument block patched instead of re-encoded
+80fc2ecb8d	apps	0	shader build modules
+bbea4c90f1	memory	1	GPU copy no full re-upload (#1310)
+5e1c1aec52	pacing	1	layer_out: pipeline bases, first-use stalls
+12a44e09b0	submit	1	uniform copy thread without mutex (#2078)
+d4cc0eeecb	support	0	sRGB image raw
+5d61592f77	apps	0	shader table split
+a888e6681b	scene	1	early fragment tests on NVN2
+013c875540	compute	1	HMMA B from SIMD-group matrices
+04811a634b	scene	1	pool marks plain load (pixel cost)
+68869cca79	pacing	1	present texture resolved on submit thread
+0e6c128ec4	apps	0	tests clock
+caa4a8a0b0	memory	1	dirty pages counted only when changed
+a2cfd4075b	pacing	1	ProMotion fullscreen holds 60
+b001c49bf6	support	0	uncompressed resolution families
+9983d659e6	apps	0	iOS link
+2a6f9b3209	apps	0	test
+c66a36ab2c	post	1	NDVE movie network as host kernels (#1894)
+cfbdd93ca5	support	0	samples-passed counter
+06973c5f1d	support	0	TotK visibility counter rule
+3303b5a7c6	apps	0	prebuild stamp
+70b9a68a32	submit	1	pipeline archive index lookup
+d902bc66df	apps	0	tests
+4c3a03af71	pacing	1	archive compaction (first-use stalls)
+7479adf86c	apps	0	Unity decode
+3376af3c28	support	0	raw load correctness
+8c436e330a	other	0	Switch 2 rumble
+e00d55d454	other	0	thread resume
+4139d41a58	apps	0	iOS build target
+e3ad8255b5	other	0	rewriter exclusive ordering
+bf420fdae0	pacing	1	mesh pipelines prewarmed (first-draw stalls)
+35b6b78cb0	support	0	sampler state bytes
+7f50222003	memory	1	render target heaps
+3b6b98033c	apps	0	test
+9b69d27de4	support	0	WaitSync
+37f076a521	scene	1	constant divisions folded in shaders
+8e4a993ba0	support	0	FragCoord.z
+028a26319e	pacing	1	present interval (LM3 60 fps)
+ab20f4af54	pacing	1	present interval (Minecraft 60/120)
+3cbe7a6f96	apps	0	README
+b62b1c54d0	other	0	cloud saves
+04419bc255	scene	1	OoT 128-bit raw loads vectorised (GPU 16.3 -> 12.6 ms M4 Pro)
+651369bc7e	apps	0	IPA shader files
+555122a906	scene	1	handle table reads not marked as pool reads
+eed7c42958	pacing	1	archive flush period (first-use stalls)
+7d8dcdf824	pacing	1	host frame step
+4f47d211cc	support	0	RTK XIV plays
+db206a4604	other	0	WaitSynchronization
+490859ea7d	pacing	1	30 fps target display link
+5e344a8743	mesh	0	mesh outputs correctness
+1ed28ed098	other	0	pads
+3ccb7da07a	mesh	0	mesh attribute layout
+e73258ca10	apps	0	heap check
+253edb285b	apps	0	NUP packer
+581f9c1dbc	apps	0	version display
+060aef96dd	apps	0	tests link
+362f77257b	apps	0	test
+822f724c92	apps	0	shader table
+9671a581a6	support	0	Cuphead rewriter
+0c7e88b92b	submit	1	pool table walks only changed IDs
+e0dc79c9ba	apps	0	shader split
+8764cdfc57	apps	0	tests link
+cac783a10c	support	0	copy strides
+bd9f422d61	post	1	HMMA chains: OoT movie network 14.8 -> 11.4 ms
+6d928fd144	support	0	encode thread mesh draws
+0f510fd533	scene	1	raw lookups from last entry (OoT ~2 ms GPU)
+a9d06b6f58	support	0	linear textures by rows
+2eb71820ae	apps	0	tests
+671c68e139	apps	0	tests
+a2d39a2630	apps	0	RomFS identity
+16e3e24fbb	apps	0	Oodle decode
+3e193e07c5	apps	0	lint
+2202d61037	support	0	present crop
+e9d1ef2c19	apps	0	lint
+58a77cc2ef	apps	0	lint
+8e349b5fd1	apps	0	pak decode
+f8a5618d5f	apps	0	CI
+0e3bf653a6	apps	0	packing
+9507c221c8	support	0	Yoshi plays
+975bb4c144	support	0	MKW sky check
+abd7014b93	other	0	saves
+19a8574db7	apps	0	lint
+d17e0ca536	apps	0	lint
+5ccbeddb01	apps	0	lint
+a41b80545c	apps	0	test
+a27d684b1e	apps	0	lint
+e250bb8b59	submit	1	submit-thread CPU cuts (BotW ~9 %)
+50363b14ef	measure	0	texraw dump
+6fc342179f	submit	1	texture ID views revalidated per changed serial
+dfac27f510	other	0	account service
+0fd9b1c88d	pacing	1	frame-step probe grace
+230fe532fd	support	0	RGBA4 channel order
+ad7af9cb34	apps	0	tests
+abd5ac2cce	apps	0	iOS build copy
+84ec307fdf	mesh	1	mesh geometry draws in one dispatch (DKB 1.50 -> 0.7 ms)
+85468b6cf3	post	1	MetalFX for a game's own upscaler
+8c80f39a06	apps	0	NSP DLC reuse
+3ace3df33b	submit	1	c1 constant block as bank slice (HW AoI 10 fps -> 16.6 ms)
+07ca3efc92	apps	0	lint
+e70fd69d5c	apps	0	shader builder memory
+aa94702d97	memory	1	snapshot textures / readback reuse
+7db7ff093f	apps	0	translator on Intel
+1b9fbea446	scene	1	storage words read whole (SR lit pass 70 -> 16 ms)
+12915a3111	pacing	1	DKB GPU timestamps for its dynamic resolution
+411223c615	other	0	fs handoff
+dad38db62e	apps	0	iOS launcher
+f4bfc015df	pacing	1	present latency
+5fd06dd19e	other	0	fs
+9f74a1d609	measure	0	iOS HUD
+cadd4be6ac	pacing	1	display link latency
+ba10db3d80	apps	0	CI
+f9eb12e139	other	0	save sync
+f11018a1f3	measure	0	regress.py
+b17bd8a8b7	apps	0	lint
+f66f56ca84	measure	0	regress.py window
+a662f29ee7	apps	0	shader split
+123c7ff0dd	other	0	cloud saves
+bfda8c54a9	apps	0	README
+81ccacf289	support	0	encode a draw again
+38b8907ddf	apps	0	Metal cache cleanup
+e8f3a8f286	apps	0	launcher test
+f748a055aa	pacing	1	display link latency fullscreen
+b7654d4940	other	0	audio test
+5467cc7e6b	pacing	0	archive compaction fix
+a333fb74ac	support	0	Yoshi note
+40b643bbe6	other	0	audio buffers
+06b7b3e563	support	0	SyncWait budget
+a0841d6b3c	other	0	saves
+82ab25b40b	support	0	present allocator reuse
+f171088e2e	pacing	1	FE3H pacing cuts
+7753b7b685	pacing	1	Taiko frame limiter
+c76f679834	support	0	SMO captures
+3aa706a3fd	support	0	Pokemon Shield profile
+037ff69562	pacing	1	present_snap / pso_mtl4 keys
+f6bd56f5cc	pacing	1	pipeline prebuild in prepare step
+1eeb109b35	apps	0	docs
+d9aa864d0d	pacing	1	BotW prewarm list
+7a47d1c5eb	pacing	1	prepare step
+9feac2f1e7	pacing	0	display link rescue
+16f4889192	support	0	Octopath II profile
+3a993fa3fe	apps	0	docs
+cae5ec2155	other	0	guest memory queries
+1fbbd1486a	support	0	Bayonetta profile
+188c1d8f99	measure	1	DM_HITCH_DUMP
+9c1e449470	support	0	Bayonetta 2 profile
+6a0687721a	apps	0	NSZ input
+3f4d973ac5	support	0	Mario vs DK profile
+02294dda9e	support	0	Stardew profile
+98bd33a4ef	support	0	BALL x PIT profile
+6d34984488	pacing	1	spin waits (BotW 30-210 ms CPU hitches)
+ce173001ce	apps	0	NSP lookup
+fc6c0a2a11	support	0	command segments sized
+46299bb3c3	apps	0	tests
+7a029f66d9	support	0	Pikmin 4 profile
+0045c1dfb6	support	0	Pokemon Sword profile
+6d42bc9815	support	0	Advance Wars profile
+7861e7c1a9	support	0	stencil views
+bc5ba1b1c2	support	0	LM3 fixes
+6034fcad89	support	0	Bayonetta 3 profile
+f596c75012	support	0	Taiko profile
+6de59702ec	support	0	RTK8 profile
+c392d56af0	support	0	Balatro profile
+4e91a3d053	support	0	readable-tile variants compile
+86d9ba1239	apps	0	one chain version
+f4f0a85d6e	apps	0	patch_nso split
+4c7adf4619	apps	0	c1 tables not committed
+a2e6f4a18c	apps	0	NSP chain files
+11be43d882	apps	0	README
+6ec201c756	support	0	MK8D profile
+fa7ad177cf	support	0	AI Somnium profile
+fe23c10307	other	0	audio watchdog
+8a4b1dc820	submit	1	encode thread, uniform worker (#62)
+1eaaab88ca	support	0	BotW sky
+26a72dd562	apps	0	NSP reruns
+c5fa7d6c58	apps	0	shader split
+8e1e8d7763	other	0	pctl
+54eac07b0e	apps	0	language option
+b53bb8939b	pacing	1	frame step probe
+f1b1f245be	other	0	fs commit
+c9f6683742	support	0	Octopath 0
+c01fad8cdb	apps	0	IPA packer
+d481cb2f25	pacing	1	yield back-off (TotK 30 fps)
+d9e1f275c2	support	0	c1 guard
+df7badd23a	submit	1	power: cheaper replay, no busy waits
+efb72ec46c	support	0	SMO fog
+351fa8a5e5	apps	0	build_ipa icon
+6c0a14dcb8	other	0	saves on full disk
+6788f74019	support	0	dirty-page race
+b1c814f676	support	0	timestamps in ns
+85bed8087b	support	0	Engage memory fit
+53a1273cd1	support	0	movie decoder
+41ac235637	apps	0	Unity shaders
+#2255	apps	0	shader build workers
+#2250	idle	1	compute ordered by game barriers (Kirby 6.6-9.8 -> 0.4-1.2 ms)
+#2249	submit	0	argument block reuse correctness
+#2232	apps	0	app reuse
+#2215	apps	0	subsdk rows
+#2195	measure	1	upload GPU timestamps
+#2192	apps	0	reuse extracted
+#2180	other	0	cloud saves
+#2156	other	0	relaunch
+#2153	pacing	0	present snapshots correctness
+#2137	pacing	1	frame CPU budgets
+#2129	other	0	controller calibration
+#2104	other	0	save mount
+#2095	pacing	0	refresh switch loop
+#2041	apps	0	Ampere test suite
+#2038	idle	1	first pass cut while GPU idle
+#2029	apps	0	tests
+#2025	other	0	prompt packs
+#2009	other	0	save profiles
+#2007	apps	0	build summary
+#2004	apps	0	RomFS image
+#2003	other	0	iOS gear
+#2002	measure	1	OoT test saves
+#1999	measure	1	CPUPROF
+#1978	measure	0	feedback clock
+#1970	idle	1	draw passes overlap with image heaps
+#1966	measure	0	iOS HUD
+#1961	support	0	OoT game data note
+#1933	measure	1	OoT M1 Max profile
+#1903	post	1	render scale
+#1901	idle	1	dispatch overlap (OoT GPU 15.63 -> 14.76)
+#1852	pacing	1	OoT iPhone 30 fps pacing
+#1822	other	0	microphone
+#1756	measure	1	OoT GPU hangs measured
+#1751	measure	1	GPUPROF_GEOM
+#1727	submit	1	CPU vertex conversion on every core
+#1717	support	0	Star Fox picture / warm-up
+#1693	apps	0	shader build queue
+#1686	measure	1	gpuprof --ab-paired
+#1682	apps	0	clang-tidy
+#1675	apps	0	lint
+#1663	measure	1	OoT checkpoint
+#1659	measure	1	Vulkan DONT_CARE diagnostics
+#1649	apps	0	pack_nup verify
+#1623	apps	0	romfs reuse
+#1602	apps	0	lint
+#1586	apps	0	identities
+#1579	support	0	Tunic bring-up
+#1573	measure	1	iPad Pro M4 findings
+#1545	other	0	offline pages
+#1498	memory	1	pool budget vs residency
+#1491	memory	1	upload staging shrinks
+#1463	apps	0	shader split zstd
+#1447	memory	1	OoT texture release
+#1394	memory	1	raw pool table only used pools (OoT 60-65 ms)
+#1393	memory	1	pool_skip_retired
+#1379	post	1	AV1 by movie clock
+#1377	post	1	AV1 parallel decode
+#1344	pacing	1	shorter first-use pipeline stalls
+#1334	post	1	HMMA tensor ops (DKB upscaler)
+#1320	idle	1	wide GPU writes stalling unrelated draws
+#1230	support	0	M1 sample overlap keys
+#1227	submit	1	dirty-range lookup cache
+#1197	apps	0	lint
+#1152	pacing	1	Arkham Knight fps unlock
+#1076	idle	1	dispatch deps (FE Fortune's Weave 4.2 -> 0.9 ms)
+#1039	memory	1	allocator recycling
+#1005	submit	1	native i2f fetch, no CPU conversion
+#945	other	0	saves
+#921	other	0	Mac menus
+#896	apps	0	first builds
+#647	apps	0	iOS install
+#642	other	0	save export
+#622	other	0	focus notify
+#596	support	0	profiles
+#587	measure	1	iOS frame-time chart
+#545	apps	0	NativeAOT translation
+#481	other	0	runtime events
+#366	apps	0	shader build speedups
+#265	measure	1	performance overlay
+#227	support	0	Persona 5 checkpoint
+0f99c353d3	other	0	haptics engine restart
+156d3c2a18	apps	0	CI
+787523f2cc	other	0	input released on focus loss
+7afd90b0b2	apps	0	test
+b87a0cc6aa	support	0	upload batches with encode thread
+ca658c9dde	support	0	buffer past pool end note
+# --- our own commits (hash prefix) and uncommitted trees (tree:<folder>) ---
+8a251759	idle	1	MTK split off A/B
+7f3517b9	measure	1	DM_BURN control
+661e3adc	submit	1	vc2 default on (cut5b)
+6e4a6bf0	measure	1	[ab] cycle lines
+2785c797	support	0	port fix
+20f7b106	support	0	port fix
+b5701468	idle	1	CUT_BUSY ab
+dfecf167	pacing	1	frame lag ab
+68910e10	pacing	1	event-park counter (#2096 encode late)
+827a7de9	idle	1	scoped barriers
+e31a4193	idle	1	boundary cost reference
+d7fcb6d1	idle	1	cut idle
+724576d3	apps	0	LKG tree
+029ea58e	measure	1	replay capture memory
+3a4deb54	measure	0	replay alias fix
+78a4f700	measure	1	capture both queues
+89be9f8c	apps	0	LKG tree
+f9a79d80	measure	1	DETCLOCK
+a2e1b254	measure	1	DETCLOCK
+34b64847	measure	1	DETCLOCK
+015ed437	apps	0	test stubs
+e018045f	measure	1	DETCLOCK
+da7855a2	measure	1	GPUPROF anchor
+fa39641f	measure	1	GPU busy probe
+98e94e44	apps	0	stale test host
+a7557ddd	idle	1	waiting-clear merge A/B
+d58b7c9b	support	0	clear landing fix
+8977d646	idle	1	clears wait (pass merge)
+1d7895f5	idle	1	waiting clears
+2d51de45	support	0	layered clears
+66ea110e	idle	1	waiting-clear merge A/B
+44b524fd	support	0	clear landing fix
+51e42ce5	idle	1	clears wait (pass merge)
+6f5732d1	idle	1	waiting clears
+eb4ad5c8	idle	1	waiting clears
+5c235557	support	0	scoped switch test
+51e6b43b	apps	0	test
+5874c51d	apps	0	test
+78780c1f	measure	1	DETCLOCK (SR)
+e5748001	measure	1	DETCLOCK (SR)
+064655c1	measure	1	DETCLOCK (SR)
+386ff1f7	apps	0	test stubs
+99794b58	measure	1	DETCLOCK (SR)
+df5c4fb9	pacing	1	SR GPU timestamps for dynamic resolution
+b2f0594b	pacing	1	GPU clock keeper / acquire fence
+41832065	measure	1	DETCLOCK (SR)
+ed39229f	apps	0	test stubs
+5815c5f6	measure	1	DETCLOCK (SR)
+eecfcb15	pacing	1	SR acquire fence + clock keeper
+f8ef6c42	measure	1	replay capture memory
+729f25d7	measure	0	replay alias fix
+d86ecbc1	measure	1	capture both queues
+d4c5271b	apps	0	charter
+115b9792	apps	0	charter
+515bbf17	apps	0	charter
+85d290d8	submit	1	argument-block repeat probe
+6cc43fd7	submit	1	bind-state repeat probe
+11350e65	submit	1	lookup memo
+5199dad3	submit	1	submit cycles per phase
+c64bc94c	measure	1	SR Game Mode finding
+7b11b748	memory	1	Star Fox memory
+0807ed62	memory	1	Star Fox memory
+263dc8fd	memory	1	Star Fox memory
+fb67930a	memory	0	note pointer
+b499d855	support	0	SR ink stamps
+dd2409f8	idle	1	SR 1,000 one-draw passes
+a818eec0	memory	1	SR paging
+5c9bd0a5	memory	1	Switch 2 games on 16 GB
+b4cce239	support	0	movie scale port fix
+ecd9d278	apps	0	translator rebuild
+3bebf4a1	support	0	RomFS overlay
+95536bdd	idle	1	dispatch overlap
+36d2cd15	memory	1	DM_TEX_RELEASE
+68972bfb	apps	0	docs
+4a946a3b	measure	1	pass-end dump
+0f57e553	idle	1	pending-write list capacity (no false full syncs)
+08bd2606	measure	1	OoT test saves
+fb7c2d28	memory	1	pool_skip_retired
+eac5178d	memory	1	no full re-upload
+65f6bca6	memory	1	8 GB working set
+a073cf18	apps	0	test build
+5b6d59f0	apps	0	test build
+d77119a1	pacing	1	GPU time pad for dynamic resolution
+fbe2dd52	pacing	1	segment timestamps for dynamic resolution
+e55487d4	idle	1	pending-write list capacity
+7f3a16cd	measure	1	pass-end dump
+d0309151	submit	1	SR submit-thread finding
+cda83011	pacing	1	GPU time pad
+9e5e8763	pacing	1	segment timestamps
+775e7584	submit	1	vc2 PR
+9380a1b5	other	0	focus pause
+485bd3e4	measure	1	switch_trace
+064a8cc3	scene	1	raw lookup built once per shader
+3418b488	apps	0	test
+85c960bb	apps	0	translator rebuild
+e03bdc8f	support	0	OoT support
+37520e4b	support	0	OoT support
+634305a6	other	0	audren
+a15c0415	support	0	NVN fixes
+d3b79f38	support	0	Ampere fixes
+78c87eac	submit	1	pool tables patched
+96e86bca	support	0	OoT renders
+cb016cc6	support	0	OoT title
+861db18d	memory	1	shader-code pools not resident
+de3faebe	memory	1	DM_TEX_RELEASE
+598070f3	apps	0	note
+961075bd	support	0	movie scale
+b745abcb	support	0	GPU-written ranges
+fd9750cc	pacing	1	prewarm list
+144b1942	apps	0	test stubs
+a536658d	apps	0	env list
+d4f1cbae	apps	0	translator rebuild
+da066225	pacing	1	prewarm list
+813db18f	memory	1	DM_TEX_RELEASE
+92f2ff2f	support	0	GPU-written ranges
+46f1dbed	support	0	RomFS overlay
+aeb48e6d	idle	1	dispatch overlap
+88a4703e	support	0	texture view release
+6f6aa57f	submit	1	argument block patched
+tree:nxnative-buildD	apps	0	build tree
+tree:nxnative-buildE	apps	0	build tree
+tree:nxnative-buildMC	mesh	1	mesh variants
+tree:nxnative-hostE	apps	0	host tree
+tree:nxnative-lintfix	apps	0	lint
+tree:nxnative-oot	apps	0	host tree
+tree:nxnative-saffronFG	pacing	1	frame generation
+tree:oot-gpu-gaps-2ac261	idle	1	GPU gaps
+tree:pragmata-shader-chain-2c1651	other	0	PRAGMATA memory
+tree:sr-host-a64	memory	1	8 GB memory test
+tree:sr-lkg-pause-test	other	0	pause test
+# --- queue jobs: queue:<regex on the tag>, first match wins ---
+queue:^(rdab|probe1833|koinrun|ko$|window-crop)	scene	1	#1833 raw direct, knockouts, window crop
+queue:^(o2ab|vc2ab|lkpatch|lkab|cpu|encthr|fcenc|vc2regress|vc2tests)	submit	1	CPU submit work
+queue:^(cdo)	compute	1	one encoder per dispatch
+queue:^(fcbusy|mtkab|fcbar|fcscoped|fclc|incut|inscoped|cutab|cut2ab|barab|mgab|gapt|seambench)	idle	1	boundaries, barriers, merges
+queue:^(fibench|camdump|fg|hitch|lagab|inlag|fclag|sr1847)	pacing	1	frame gen, lag, hitches, acquire fence
+queue:^(v1|tm-movie|srresab)	post	1	movie / resolution
+queue:^(rdab|lkgprof|cap\d|cap$|aah|cap1)	measure	1	profiles, captures
+queue:^(r4cal|r4det|r4hold|det|sr-det|srdet|srcrep|passdump|pd\w*|gb|fa$|lkg-?gate|c6lkg|cut5b?lkg|soak|hud|winhead|burn|ibisect|tptrace|geom|r4aa|m2l|mcl|pm1)	measure	1	measurement, gates, determinism
+queue:^sf\.rd-stale	support	0	stale-pointer check
+queue:build|^(hp-build|pass-app|sf\.rd-hh$|expansion|airfn|psoinfo|fa-build|.*comp$)	apps	0	builds and packing
+# --- Results board rows: result:<start of the change text> ---
+result:GPU-side retests	idle	1	pacing + overlap at full clock
+result:Your own play logs	measure	1
+result:Walking soak	measure	1
+result:Windowed vs headless	measure	1
+result:Hot soak	measure	1
+result:GPU clock residency	measure	1
+result:Main-pass fragment knockouts	scene	1
+result:Frame profile	measure	1
+result:Movie timing	post	1
+result:A/A	measure	1
+result:host F PRs	pacing	1	warm starts
+result:Low-clock positive control	submit	1
+result:Positive control hot attempt	submit	1
+result:#1833 raw direct	scene	1
