@@ -1,0 +1,13 @@
+# Boot smoke route for scripts/regress.py (local, not committed: T-269 closing regress 12-04, from the T-165 route on nxnative-nutmegDKP b1fed3e6f)
+# The user's bench save bench/saves/s1: A at the title, Continue, a hint; it continues into "Fix the water shortage", whose intro flyover runs past 55 s.
+# 12-05 (user: measure in game, not menus): presses counted in game frames from the first frame, not seconds from launch (a cold pipeline prepare put the first
+# frame at ~35 s and timed presses were lost): A every 150 frames from frame 200, 12 times (title, Continue, hint, then skips/jumps), done by ~100 s even at 30 fps.
+# The window is 130-175 s, in the level; shots at its start, middle and end confirm gameplay. quick = secs, so a --quick check takes the same route.
+save	bench/saves/s1
+keys	f200:A~0.2*12/150
+secs	180
+quick	180
+reach	900@60
+window	130	45
+shots	130,155,175
+hang	20
