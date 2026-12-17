@@ -563,8 +563,33 @@ static id<MTLFunction> mtk_nop_fragment(void) {
         fn = [l newFunctionWithName:@"dm_mesh_nop"]; if (!fn) MLOG("[RED] the empty fragment function did not compile: %s", e.localizedDescription.UTF8String); });
     return fn;
 }
+// Diagnostic (DM_NVN_GPUPROF): the task / mesh draws of the profiled frame, by encoder and shaders, with the workgroups the game asks for (a direct draw's count, an indirect
+// draw's count read from its record once the frame has completed). Reported after the frame's [gpuprof] lines as "mtk" lines
+enum { GP_MTK = 4096 };
+typedef struct { int16_t enc; char tk[17], mk[17], fk[17]; const uint32_t *rec; uint32_t count; } gp_mtk_t;
+static gp_mtk_t g_gp_mtk[GP_MTK]; static int g_gp_mtk_n;
+static void gp_mtk_reset(void) { g_gp_mtk_n = 0; }
+static void gp_mtk_note(NvShader *ts, NvShader *ms, NvShader *fs, uint64_t ind, uint32_t count) {
+    if (g_gp_state != 1 || g_gp_cur < 0 || g_gp_mtk_n >= GP_MTK) return;
+    gp_mtk_t *m = &g_gp_mtk[g_gp_mtk_n++]; m->enc = (int16_t)g_gp_cur; m->rec = NULL; m->count = count;
+    snprintf(m->tk, sizeof m->tk, "%.16s", ts ? ts->key : "-"); snprintf(m->mk, sizeof m->mk, "%.16s", ms ? ms->key : "-"); snprintf(m->fk, sizeof m->fk, "%.16s", fs ? fs->key : "-");
+    if (ind) { void *b; uint64_t o, g; if (mtl_gpu_addr(ind, 8, &b, &o, &g)) { uint8_t *c = (uint8_t *)((__bridge id<MTLBuffer>)b).contents; if (c) m->rec = (const uint32_t *)(c + o); } }
+}
+static void gp_mtk_report(uint64_t frame) {   // the frame has completed: the records hold the counts the culling wrote
+    int n = g_gp_mtk_n; uint8_t *done = calloc((size_t)n + 1, 1);
+    for (int i = 0; i < n; i++) { if (done[i]) continue; const gp_mtk_t *a = &g_gp_mtk[i]; int draws = 0, ind = 0; uint64_t groups = 0; uint32_t mx = 0;
+        for (int j = i; j < n; j++) { const gp_mtk_t *b = &g_gp_mtk[j]; if (done[j] || b->enc != a->enc || strcmp(b->tk, a->tk) || strcmp(b->mk, a->mk) || strcmp(b->fk, a->fk)) continue;
+            done[j] = 1; draws++; uint32_t c = b->rec ? b->rec[0] : b->count; ind += b->rec != NULL; groups += c; if (c > mx) mx = c; }
+        MLOG("[gpuprof] F%llu mtk enc %d task %s mesh %s frag %s draws %d (indirect %d) groups %llu max %u", (unsigned long long)frame, a->enc, a->tk, a->mk, a->fk, draws, ind, (unsigned long long)groups, mx); }
+    free(done);
+}
+// Diagnostic cuts for the DM_AB phases (measurement; the picture is wrong in the phases they are on): DM_NVN_MTK_CUT_FS draws task / mesh programs with the empty fragment function,
+// DM_NVN_MTK_CUT_TASK drops the task / mesh draws that have a task shader, DM_NVN_MTK_CUT_ALL drops all of them (as DM_NVN_SKIP_MESH, before the indirect count copy)
+static int g_mtk_cut_fs = -1, g_mtk_cut_task = -1, g_mtk_cut_all = -1;
+static void mtk_cut_init(void) { if (g_mtk_cut_fs < 0) { g_mtk_cut_fs = sw_mode("DM_NVN_MTK_CUT_FS", 0); g_mtk_cut_task = sw_mode("DM_NVN_MTK_CUT_TASK", 0); g_mtk_cut_all = sw_mode("DM_NVN_MTK_CUT_ALL", 0); } }
 static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
-    NvShader *ts = g_mtk.ts, *ms = g_mtk.ms, *fs = raster->sh[1];
+    mtk_cut_init();
+    NvShader *ts = g_mtk.ts, *ms = g_mtk.ms, *fs = g_mtk_cut_fs && sw_on(g_mtk_cut_fs) ? nil : raster->sh[1];
     pso_key k; pso_key_fill(&k, ms, fs, g_pass.cfmt, g_pass.dfmt, g_pass.sfmt, g_pass.samples, 0);
     memset(k.attr, 0, sizeof k.attr); memset(k.attr_hi, 0, sizeof k.attr_hi); memset(k.stream, 0, sizeof k.stream);
     k.fsfn = (__bridge void *)(ts ? ts->fn : ms->fn);   // with ms in the key's vertex place: the task shader is the third of the pipeline's functions
@@ -609,6 +634,7 @@ static void mesh_tasks_draw(const p_draw *dw) {
     __unsafe_unretained NvProg *pr = prog_get(S.prog);
     NvShader *ts = pr ? pr->sh[3] : nil, *ms = pr ? pr->sh[4] : nil;
     if (ts && ts->mesh_kind != 1) ts = nil;
+    mtk_cut_init(); if ((g_mtk_cut_all && sw_on(g_mtk_cut_all)) || (ts && g_mtk_cut_task && sw_on(g_mtk_cut_task))) return;
     if (!ms || ms->mesh_kind != 2 || !ms->fn || (ts ? !ts->fn : !ms->mesh_notask)) {
         RED_ONCE(150, "DrawMeshTasks without its task and mesh shaders (task %s mesh %s): draw skipped", ts ? ts->key : "-", ms ? ms->key : "-"); return; }
     image_prepare(pr, 1u << 3 | 1u << 4);
@@ -620,6 +646,7 @@ static void mesh_tasks_draw(const p_draw *dw) {
         if (!mdx_find(dw->ind, dw->ind, &ind)) { mdx_run(dw, NULL); if (!mdx_find(dw->ind, dw->ind, &ind)) ind = 0; }
         if (!ind || !mtl_gpu_addr(dw->ind, 8, &mb, &mo, &ind_first)) { RED_ONCE(154, "DrawMeshTasksIndirect record at %#llx is in no memory pool: draw skipped", (unsigned long long)dw->ind); return; }
         ind_first += 4; }
+    if (!g_mtk_after && g_enc && (mtk_split() & 2)) rp_end();   // DM_NVN_MTK_SPLIT (test): a boundary before the run
     g_mtk.on = 1; g_mtk.miss = 0; g_mtk.ts = ts; g_mtk.ms = ms; g_mtk.first = (uint32_t)dw->first; g_mtk.count = (uint32_t)dw->count;
     g_mtk.ind = ind; g_mtk.ind_first = ind_first;
     g_geo_program = raster;
@@ -627,7 +654,8 @@ static void mesh_tasks_draw(const p_draw *dw) {
     draw_(&triangle, NULL);
     g_geo_program = nil; g_mtk.on = 0; args_dirty_all();
     if (g_mtk.miss) { g_mtk_wait++; return; }
-    swrite_note(pr); g_wr_epoch++;
+    swrite_note(pr); g_wr_epoch++; g_mtk_after = 1;
+    gp_mtk_note(ts, ms, pr->sh[1], dw->ind ? dw->ind : 0, (uint32_t)dw->count);
     if (!g_mtk_n++) MLOG("task / mesh: first draw, task %s mesh %s fragment %s, %u workgroups from %u%s", ts ? ts->key : "-", ms->key, pr->sh[1] ? pr->sh[1]->key : "-", g_mtk.count, g_mtk.first, ind ? " (indirect)" : "");
 }
 static uint64_t g_geo_mesh_n, g_geo_mesh_wait;   // mesh draws; draws the compute path drew while their mesh pipeline was built

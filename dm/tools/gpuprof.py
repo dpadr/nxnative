@@ -12,7 +12,10 @@ line per phase. This tool reads both:
   gpuprof.py log.txt --ab                  the [ab] phases: medians per configuration and the difference from the base
 
 Times are GPU timestamps taken where each encoder begins and ends (relaxed: encoders may overlap), so the sum over encoders is not the frame's GPU time; the frame line's
-span (first start to last end) is closer to it. See docs/agents/05-debugging.md, "GPU time on the device".
+span (first start to last end) is closer to it. A render pass's start stamp misses its geometry: an encoder that begins with a barrier (every pass the host opens after other
+work) writes its vertex-stage start stamp only after its vertex / mesh phase has run, partly or whole (measured on an M2 with Metal 4, docs/reference/rendering.md, "Render pass
+start timestamps miss the geometry phase"). So the "idle" before a pass is mostly that pass's geometry, and a pass's own time is mostly its fragments. The "end to end" figures
+charge each encoder from the previous encoder's end to its own end: geometry and real idle (between command buffers) both land on the encoder after them. See docs/agents/05-debugging.md, "GPU time on the device".
 """
 import argparse, collections, re, statistics, sys
 
@@ -78,9 +81,18 @@ def frame_stats(es):
     for e in es:
         if e.start > end: gaps += e.start - end
         end = max(end, e.start + e.us)
+    e2e = e2e_times(es)
     rp = [e for e in es if e.kind == 'R']
-    return {'encoders': len(es), 'passes': len(rp), 'sum_us': tot, 'span_us': span, 'gap_us': gaps, 'draws': sum(e.draws for e in rp),
+    return {'encoders': len(es), 'passes': len(rp), 'sum_us': tot, 'e2e_us': sum(e2e.values()), 'span_us': span, 'gap_us': gaps, 'draws': sum(e.draws for e in rp),
             'load_kb': sum(e.load_kb for e in rp), 'store_kb': sum(e.store_kb for e in rp)}
+
+
+def e2e_times(es):
+    """{encoder index: us from the previous encoder's end (GPU order) to its own end}: its untimed geometry, or idle before it, plus its stamped time"""
+    es = sorted(es, key=lambda e: e.start); out, end = {}, es[0].start if es else 0.0
+    for e in es:
+        out[e.idx] = max(0.0, e.start + e.us - end); end = max(end, e.start + e.us)
+    return out
 
 
 def shape_key(e):
@@ -105,16 +117,16 @@ def class_key(e, ref_area):
 
 
 def aggregate(frames, by='shape', only=None):
-    """Mean per frame of each group over the frames: (rows sorted by GPU time, number of frames). A row: group, passes, us, draws, load KB, store KB"""
-    agg = collections.defaultdict(lambda: [0, 0.0, 0, 0, 0]); nf = 0
+    """Mean per frame of each group over the frames: (rows sorted by GPU time, number of frames). A row: group, passes, us, draws, load KB, store KB, end-to-end us"""
+    agg = collections.defaultdict(lambda: [0, 0.0, 0, 0, 0, 0.0]); nf = 0
     for f, es in frames.items():
         if only and f not in only: continue
         nf += 1
-        ref = max((e.w * e.h for e in es if e.kind == 'R' and e.colors), default=0)
+        ref = max((e.w * e.h for e in es if e.kind == 'R' and e.colors), default=0); e2e = e2e_times(es)
         for e in es:
             k = shape_key(e) if by == 'shape' else class_key(e, ref)
-            a = agg[k]; a[0] += 1; a[1] += e.us; a[2] += e.draws; a[3] += e.load_kb; a[4] += e.store_kb
-    rows = [(k, v[0] / nf, v[1] / nf, v[2] / nf, v[3] / nf, v[4] / nf) for k, v in agg.items()] if nf else []
+            a = agg[k]; a[0] += 1; a[1] += e.us; a[2] += e.draws; a[3] += e.load_kb; a[4] += e.store_kb; a[5] += e2e[e.idx]
+    rows = [(k, v[0] / nf, v[1] / nf, v[2] / nf, v[3] / nf, v[4] / nf, v[5] / nf) for k, v in agg.items()] if nf else []
     rows.sort(key=lambda r: -r[2])
     return rows, nf
 
@@ -183,7 +195,7 @@ def main(argv=None):
         es = frames.get(a.timeline)
         if not es: print(f'frame {a.timeline} was not profiled; profiled: {" ".join(map(str, list(frames)[:20]))}', file=sys.stderr); return 1
         es = sorted(es, key=lambda e: e.start); end = es[0].start
-        print(f'frame {a.timeline}: {len(es)} encoders in GPU order (start and duration in us; gap = idle before it)')
+        print(f'frame {a.timeline}: {len(es)} encoders in GPU order (start and duration in us; gap = before its start stamp: its own geometry, or idle)')
         for e in es:
             gap = max(0.0, e.start - end); end = max(end, e.start + e.us)
             if e.kind == 'R':
@@ -197,18 +209,19 @@ def main(argv=None):
     for f, es in frames.items():
         if only and f not in only: continue
         s = frame_stats(es); fl = flines.get(f)
-        print(f'frame {f}: {s["encoders"]} encoders ({s["passes"]} render passes), sum {s["sum_us"] / 1e3:.2f} ms, span {s["span_us"] / 1e3:.2f} ms, idle {s["gap_us"] / 1e3:.2f} ms, '
+        print(f'frame {f}: {s["encoders"]} encoders ({s["passes"]} render passes), sum {s["sum_us"] / 1e3:.2f} ms, span {s["span_us"] / 1e3:.2f} ms, before start stamps {s["gap_us"] / 1e3:.2f} ms, '
               f'draws {s["draws"]}, attachments load {s["load_kb"] / 1024:.0f} MB store {s["store_kb"] / 1024:.0f} MB'
               + (f' | host: render {fl["render_ms"]:.2f} ms, compute / copy {fl["compute_ms"]:.2f} ms' if fl else ''))
     rows, nf = aggregate(frames, a.by, only)
-    tot = sum(r[2] for r in rows) or 1
-    print(f'\nmean per frame over {nf} frames, by {a.by}:')
-    print(f'  {"group":52s} {"passes":>7s} {"ms":>7s} {"share":>6s} {"us/pass":>8s} {"draws":>7s} {"load MB":>8s} {"store MB":>8s}')
+    rows.sort(key=lambda r: -r[6])
+    tot = sum(r[6] for r in rows) or 1
+    print(f'\nmean per frame over {nf} frames, by {a.by} (e2e: end to end, the geometry before start stamps included; ms: stamped):')
+    print(f'  {"group":52s} {"passes":>7s} {"e2e ms":>7s} {"share":>6s} {"ms":>7s} {"us/pass":>8s} {"draws":>7s} {"load MB":>8s} {"store MB":>8s}')
     shown, rest = rows[:a.top], rows[a.top:]
-    if rest: shown = shown + [('other (%d groups)' % len(rest), sum(r[1] for r in rest), sum(r[2] for r in rest), sum(r[3] for r in rest), sum(r[4] for r in rest), sum(r[5] for r in rest))]
-    for k, n, us, dr, ld, st in shown:
-        print(f'  {k:52s} {n:7.1f} {us / 1e3:7.2f} {100 * us / tot:5.1f}% {us / n if n else 0:8.1f} {dr:7.0f} {ld / 1024:8.1f} {st / 1024:8.1f}')
-    print(f'  {"total":52s} {sum(r[1] for r in rows):7.1f} {tot / 1e3:7.2f}')
+    if rest: shown = shown + [('other (%d groups)' % len(rest),) + tuple(sum(r[i] for r in rest) for i in range(1, 7))]
+    for k, n, us, dr, ld, st, ee in shown:
+        print(f'  {k:52s} {n:7.1f} {ee / 1e3:7.2f} {100 * ee / tot:5.1f}% {us / 1e3:7.2f} {ee / n if n else 0:8.1f} {dr:7.0f} {ld / 1024:8.1f} {st / 1024:8.1f}')
+    print(f'  {"total":52s} {sum(r[1] for r in rows):7.1f} {tot / 1e3:7.2f}        {sum(r[2] for r in rows) / 1e3:7.2f}')
     return 0
 
 

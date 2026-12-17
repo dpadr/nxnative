@@ -1228,6 +1228,13 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 - **Fix:** `gp_begin` records the encoder it stamped, and `gp_end` ignores any other encoder, so the open pass keeps its label until its own end.
 - **Found on:** [The Legend of Zelda: Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md) with `DM_NVN_GPUPROF=every:300` on the Mac (issue #531; one run in four, about frame 23,000). `t_gpuprof` ends an upload encoder inside a profiled pass; it runs in CPU CI. Not rerun in the game.
 
+### Render pass start timestamps miss the geometry phase
+
+- **Symptom:** a `DM_NVN_GPUPROF` frame shows the GPU idle for a third of the frame (Ocarina of Time on an M2: encoders sum to ~19 ms of a ~30 ms span, 3-7 ms "gaps" inside one command buffer), while the timing line's `GPU p50` (the sum of the frame's command-buffer GPU times, `mtl_gpu_ms`) equals the frame time.
+- **Cause:** a render encoder that begins with a barrier (`barrierAfterQueueStages:` — every pass the host opens after other work) writes its relaxed `afterStage:MTLRenderStageVertex` start stamp only after its vertex / mesh phase has run, partly or whole. Measured with a probe on an M2 (Metal 4): a pass whose vertex shader runs 34 ms got its start stamp 11-30 ms late; a mesh pass got it after its whole 7.4 ms mesh phase. Precise granularity, the object or mesh stage, or a stamp before the barrier do not change it; without the barrier the vertex time is counted. The end stamp (after the fragment stage) is right. So the "gaps" are mostly the next pass's geometry, and a pass's stamped time is mostly its fragments. Inside one command buffer whose encoders all begin with full barriers the GPU cannot idle; true idle is only between command buffers.
+- **Fix:** `dm/tools/gpuprof.py` charges each encoder end to end (from the previous encoder's end to its own end: `e2e ms`) and calls the rest "before start stamps", not idle. To tell idle from geometry use the command buffers' times (`GPU p50`) or a Metal System Trace.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) on an M2: the 3-7 ms gaps that suggested residency paging or late commits sat inside one command buffer, before the scene pass with the foliage's indirect mesh draws; end to end, the 854x480 scene passes take ~16-17 ms of a ~29 ms frame. A Metal System Trace of Kokiri Forest (the GPU state track) shows the GPU active 75-83% of gameplay; its idle time is ~260 bubbles a frame, nearly all under 1 ms (about 6 ms a frame together), between the ~140 encoders the full barriers serialize, not a few long waits.
+
 ## Conditional rendering and queries
 
 ### Conditional rendering evaluated at replay
