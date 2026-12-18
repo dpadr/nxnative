@@ -278,6 +278,129 @@ fragment main0_out main0(""",
         self.assertNotIn('dm_uma_resolve', b2)
         self.assertNotIn('dm_uma_mode_val', b2)
 
+    def test_grouped_load_consumer_always_inline_upgrade(self):
+        # Plain static helper consuming dmsh_raw_base pointers (reinterpret_cast<) gets upgraded to always_inline
+        with_plain = STOCK_RAW_BASE_PS.replace(
+            'fragment main0_out main0(',
+            """static
+int raw_consumer(thread const int& _10, thread const int& _11, thread const int& _12)
+{
+    uint _v = *(reinterpret_cast<const device uint*>(as_type<ulong>(uint2(uint(_10), uint(_11))) + ulong(uint(_12))));
+    return as_type<int>(_v);
+}
+
+fragment main0_out main0(""",
+        )
+        out = dmsh_rewrite.uma_mode_rewrite(with_plain)
+        self.assertIn('static inline __attribute__((always_inline))\nint raw_consumer(', out)
+        # dmsh_raw_find remains noinline
+        self.assertIn('static __attribute__((noinline))\nint dmsh_raw_find(', out)
+
+
+SPARSE_HELPERS_MSL = """#include <metal_stdlib>
+using namespace metal;
+
+struct _44 { uint _m0[1]; };
+
+static inline __attribute__((always_inline))
+ulong dmsh_sparse_storage_address(thread const uint& _10, const device _44& _11)
+{
+    return ulong(_11._m0[_10]);
+}
+
+static inline __attribute__((always_inline))
+uint dmsh_sparse_storage_load(thread const bool& _20, thread const uint& _21, const device _44& _22, thread const uint& _23)
+{
+    if (_20)
+    {
+        return _23;
+    }
+    return _22._m0[_21];
+}
+
+static inline __attribute__((always_inline))
+void dmsh_sparse_storage_store(thread const bool& _30, thread const uint& _31, device _44& _32, thread const uint& _33)
+{
+    if (!_30)
+    {
+        _32._m0[_31] = _33;
+    }
+}
+
+fragment void main0() {}
+"""
+
+
+class SparseStorageInlineTests(unittest.TestCase):
+    def test_ps_and_cs_emit_always_inline_wrapper_and_outlined_slow(self):
+        for stage in ('ps', 'cs'):
+            out = dmsh_rewrite.sparse_storage_inline(SPARSE_HELPERS_MSL, stage=stage)
+            self.assertIn(f'constant bool dm_sparse_off [[function_constant({abi.SPARSE_OFF_FC})]];', out)
+            self.assertIn('constant bool dm_sparse_live = !is_function_constant_defined(dm_sparse_off) || !dm_sparse_off;', out)
+
+            # Outlined plain static *_slow helpers hold the original body (no always_inline on *_slow)
+            self.assertIn('\nstatic\nulong dmsh_sparse_storage_address_slow(', out)
+            self.assertIn('\nstatic\nuint dmsh_sparse_storage_load_slow(', out)
+            self.assertIn('\nstatic\nvoid dmsh_sparse_storage_store_slow(', out)
+            self.assertNotIn('always_inline))\nulong dmsh_sparse_storage_address_slow(', out)
+            self.assertNotIn('always_inline))\nuint dmsh_sparse_storage_load_slow(', out)
+            self.assertNotIn('always_inline))\nvoid dmsh_sparse_storage_store_slow(', out)
+
+            # Tiny always_inline wrappers guard with !dm_sparse_live and tail-call *_slow
+            self.assertIn(
+                'static inline __attribute__((always_inline))\n'
+                'ulong dmsh_sparse_storage_address(thread const uint& _10, const device _44& _11)\n'
+                '{\n'
+                '    if (!dm_sparse_live) return 0ul;\n'
+                '    return dmsh_sparse_storage_address_slow(_10, _11);\n'
+                '}',
+                out,
+            )
+            self.assertIn(
+                'static inline __attribute__((always_inline))\n'
+                'uint dmsh_sparse_storage_load(thread const bool& _20, thread const uint& _21, const device _44& _22, thread const uint& _23)\n'
+                '{\n'
+                '    if (!dm_sparse_live) return _23;\n'
+                '    return dmsh_sparse_storage_load_slow(_20, _21, _22, _23);\n'
+                '}',
+                out,
+            )
+            self.assertIn(
+                'static inline __attribute__((always_inline))\n'
+                'void dmsh_sparse_storage_store(thread const bool& _30, thread const uint& _31, device _44& _32, thread const uint& _33)\n'
+                '{\n'
+                '    if (!dm_sparse_live) return;\n'
+                '    dmsh_sparse_storage_store_slow(_30, _31, _32, _33);\n'
+                '}',
+                out,
+            )
+
+            # Idempotent on repeated application
+            self.assertEqual(dmsh_rewrite.sparse_storage_inline(out, stage=stage), out)
+
+    def test_vs_unchanged_plain_static_no_wrapper(self):
+        out = dmsh_rewrite.sparse_storage_inline(SPARSE_HELPERS_MSL, stage='vs')
+        self.assertNotIn('_slow', out)
+        self.assertNotIn('always_inline', out)
+        self.assertIn('\nstatic\nulong dmsh_sparse_storage_address(', out)
+        self.assertIn('\nstatic\nuint dmsh_sparse_storage_load(', out)
+        self.assertIn('\nstatic\nvoid dmsh_sparse_storage_store(', out)
+        self.assertIn('    if (!dm_sparse_live) return 0ul;\n', out)
+        self.assertIn('    if (!dm_sparse_live) return _23;\n', out)
+        self.assertIn('    if (!dm_sparse_live) return;\n', out)
+        self.assertEqual(dmsh_rewrite.sparse_storage_inline(out, stage='vs'), out)
+
+    def test_ms_unchanged_always_inline_no_wrapper(self):
+        out = dmsh_rewrite.sparse_storage_inline(SPARSE_HELPERS_MSL, stage='ms')
+        self.assertNotIn('_slow', out)
+        self.assertIn('\nstatic inline __attribute__((always_inline))\nulong dmsh_sparse_storage_address(', out)
+        self.assertIn('\nstatic inline __attribute__((always_inline))\nuint dmsh_sparse_storage_load(', out)
+        self.assertIn('\nstatic inline __attribute__((always_inline))\nvoid dmsh_sparse_storage_store(', out)
+        self.assertIn('    if (!dm_sparse_live) return 0ul;\n', out)
+        self.assertIn('    if (!dm_sparse_live) return _23;\n', out)
+        self.assertIn('    if (!dm_sparse_live) return;\n', out)
+        self.assertEqual(dmsh_rewrite.sparse_storage_inline(out, stage='ms'), out)
+
 
 if __name__ == '__main__':
     unittest.main()

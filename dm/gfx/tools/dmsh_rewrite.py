@@ -1337,6 +1337,8 @@ def raw_cache_by_value(msl):
 # the helper on normal shaders while keeping giant shaders outlined. Keep always_inline on mesh shaders to avoid Apple's M1/M2 MachineOperand::setReg crash (same as raw_noinline).
 # Gate the sparse page-table fallback behind dm_sparse_off (abi.SPARSE_OFF_FC): when the host specializes dm_sparse_off = true (every bounded storage binding fits in its direct
 # Metal buffer), each helper folds to a trivial return and LLVM eliminates every call and page-table branch (Witcher 3 Switch 2 9d12b8f75054a4a2: 244 calls, ~2.75x faster on M6).
+# On PS/CS, keep the page-table body outlined as plain static dmsh_sparse_storage_<kind>_slow (zero #3661 compile-hang risk even at 2,396 calls) behind a tiny always_inline
+# FC-219 wrapper so every call site folds away under dm_sparse_off = true even in large shaders. VS keeps plain static to avoid VS stack/code-size regressions; MS stays always_inline.
 SPARSE_LIVE_FC = (f'constant bool dm_sparse_off [[function_constant({abi.SPARSE_OFF_FC})]];\n'
                   'constant bool dm_sparse_live = !is_function_constant_defined(dm_sparse_off) || !dm_sparse_off;\n')
 SPARSE_STORAGE_HELPER = re.compile(
@@ -1345,26 +1347,54 @@ SPARSE_STORAGE_HELPER = re.compile(
 )
 def sparse_storage_inline(msl, stage='cs'):
     if 'dmsh_sparse_storage_' not in msl: return msl
-    attr = ' inline __attribute__((always_inline))' if stage == 'ms' else ''
-    def sub(m):
-        head, kind, params = m.group(1), m.group(2), m.group(3)
-        end = m.end()
-        if msl[end:end + 28].lstrip().startswith('if (!dm_sparse_live)'):
-            return '\nstatic' + attr + '\n' + head
-        if kind == 'load':
-            parts = [p.strip() for p in params.split(',')]
-            ret = parts[-1].split()[-1] if len(parts) >= 4 else '0u'
-            guard = f'    if (!dm_sparse_live) return {ret};\n'
-        elif kind == 'store':
-            guard = '    if (!dm_sparse_live) return;\n'
-        else:
-            guard = '    if (!dm_sparse_live) return 0ul;\n'
-        return '\nstatic' + attr + '\n' + head + guard
-    out = SPARSE_STORAGE_HELPER.sub(sub, msl)
-    if 'dm_sparse_off' not in out:
-        k = out.index('\n', out.index('using namespace metal;')) + 1
-        out = out[:k] + SPARSE_LIVE_FC + out[k:]
-    return out
+    if stage in ('ps', 'cs'):
+        out, pos, changed = [], 0, False
+        for m in SPARSE_STORAGE_HELPER.finditer(msl):
+            if m.start() < pos: continue
+            head, kind, params = m.group(1), m.group(2), m.group(3)
+            end = m.end()
+            if msl[end:end + 28].lstrip().startswith('if (!dm_sparse_live)'):
+                continue
+            close = block_end(msl, end - 2)
+            parts = [p for p in split_params(params) if p]
+            pnames = [re.findall(r'\w+', p)[-1] for p in parts]
+            args = ', '.join(pnames)
+            ret_type = head.split()[0]
+            slow_name = f'dmsh_sparse_storage_{kind}_slow'
+            slow_head = f'{ret_type} {slow_name}({params})\n{{\n'
+            if kind == 'load':
+                ret = pnames[-1] if len(pnames) >= 4 else '0u'
+                wbody = f'    if (!dm_sparse_live) return {ret};\n    return {slow_name}({args});\n'
+            elif kind == 'store':
+                wbody = f'    if (!dm_sparse_live) return;\n    {slow_name}({args});\n'
+            else:
+                wbody = f'    if (!dm_sparse_live) return 0ul;\n    return {slow_name}({args});\n'
+            wrapper = f'\n\nstatic inline __attribute__((always_inline))\n{head}{wbody}}}'
+            out.append(msl[pos:m.start()] + '\nstatic\n' + slow_head + msl[end:close + 1] + wrapper)
+            pos = close + 1
+            changed = True
+        out_str = ''.join(out) + msl[pos:] if changed else msl
+    else:
+        attr = ' inline __attribute__((always_inline))' if stage == 'ms' else ''
+        def sub(m):
+            head, kind, params = m.group(1), m.group(2), m.group(3)
+            end = m.end()
+            if msl[end:end + 28].lstrip().startswith('if (!dm_sparse_live)'):
+                return '\nstatic' + attr + '\n' + head
+            if kind == 'load':
+                parts = [p.strip() for p in params.split(',')]
+                ret = parts[-1].split()[-1] if len(parts) >= 4 else '0u'
+                guard = f'    if (!dm_sparse_live) return {ret};\n'
+            elif kind == 'store':
+                guard = '    if (!dm_sparse_live) return;\n'
+            else:
+                guard = '    if (!dm_sparse_live) return 0ul;\n'
+            return '\nstatic' + attr + '\n' + head + guard
+        out_str = SPARSE_STORAGE_HELPER.sub(sub, msl)
+    if 'dm_sparse_off' not in out_str:
+        k = out_str.index('\n', out_str.index('using namespace metal;')) + 1
+        out_str = out_str[:k] + SPARSE_LIVE_FC + out_str[k:]
+    return out_str
 
 # Workaround for Apple's M1/M2 (G13/G14) mesh compiler backend (Metal 32023.922, issues #2825, #2909, #3790):
 # passing a small-immediate constant (0, 1, 2, 0.0f, or the subnormal float bitcast of integer 2, 2.8025969e-45,
@@ -2498,9 +2528,12 @@ def uma_mode_rewrite(msl):
         fns.append((m, name, params_str, body, has_find, is_write))
 
     dev_rd = 'device' if has_raw_write else 'const device'
+    has_raw_base = 'dmsh_raw_base(' in msl
     out, pos, changed = [], 0, 0
     for m, name, params_str, body, has_find, is_write in fns:
         if m.start() < pos: continue
+        fast = ''
+        want_inline = False
         if has_find:
             if is_write:
                 # Leave raw stores and raw atomics on stock dmsh_raw_find (gmem_log, exact widths, CAS/64-bit/float atomics).
@@ -2587,26 +2620,39 @@ def uma_mode_rewrite(msl):
                 continue
         else:
             m2 = _UMA_TWO_SPAN_LOAD.search(body)
-            if not m2: continue
-            off_v, elem_b, cap0_v = m2.group(1), int(m2.group(2)), m2.group(4)
-            base0_lo, base0_hi, typ = m2.group(7), m2.group(9), m2.group(11)
-            pnames = [re.findall(r'\w+', p)[-1] for p in _uma_split_params(params_str)]
-            out_arr = pnames[-1]
-            ptr_expr = f'as_type<ulong>(uint2(uint({base0_lo}), uint({base0_hi}))) + ulong(uint({off_v}))'
-            zero_ret = (f'        {out_arr}[0] = 0u; {out_arr}[1] = 0u; {out_arr}[2] = 0u;\n        return 0;\n' if typ == 'uint4' else
-                        f'        {out_arr}[0] = 0u;\n        return 0;\n' if typ == 'uint2' else '        return 0;\n')
-            fast = (
-                '    if (dm_uma_mode_val != 0u)\n'
-                '    {\n'
-                f'        if (uint({cap0_v}) >= {elem_b}u && uint({off_v}) <= uint({cap0_v}) - {elem_b}u)\n'
-                '        {\n'
-                f'            {typ} _dm_v = *(reinterpret_cast<{dev_rd} {typ}*>({ptr_expr}));\n'
-                + _uma_unpack(typ, out_arr, '            ') +
-                '        }\n'
-                + zero_ret +
-                '    }\n'
-            )
-        out.append(msl[pos:m.end()] + fast)
+            if m2:
+                off_v, elem_b, cap0_v = m2.group(1), int(m2.group(2)), m2.group(4)
+                base0_lo, base0_hi, typ = m2.group(7), m2.group(9), m2.group(11)
+                pnames = [re.findall(r'\w+', p)[-1] for p in _uma_split_params(params_str)]
+                out_arr = pnames[-1]
+                ptr_expr = f'as_type<ulong>(uint2(uint({base0_lo}), uint({base0_hi}))) + ulong(uint({off_v}))'
+                zero_ret = (f'        {out_arr}[0] = 0u; {out_arr}[1] = 0u; {out_arr}[2] = 0u;\n        return 0;\n' if typ == 'uint4' else
+                            f'        {out_arr}[0] = 0u;\n        return 0;\n' if typ == 'uint2' else '        return 0;\n')
+                fast = (
+                    '    if (dm_uma_mode_val != 0u)\n'
+                    '    {\n'
+                    f'        if (uint({cap0_v}) >= {elem_b}u && uint({off_v}) <= uint({cap0_v}) - {elem_b}u)\n'
+                    '        {\n'
+                    f'            {typ} _dm_v = *(reinterpret_cast<{dev_rd} {typ}*>({ptr_expr}));\n'
+                    + _uma_unpack(typ, out_arr, '            ') +
+                    '        }\n'
+                    + zero_ret +
+                    '    }\n'
+                )
+                want_inline = True
+            elif has_raw_base and 'reinterpret_cast<' in body and not name.startswith(('dmsh_sparse_', 'dm_')):
+                want_inline = True
+            else:
+                continue
+        prefix = m.group(1) or ''
+        need_inline_upgrade = want_inline and 'always_inline' not in prefix and 'noinline' not in prefix
+        if not fast and not need_inline_upgrade:
+            continue
+        if need_inline_upgrade:
+            sig = msl[m.start(2):m.end()]
+            out.append(msl[pos:m.start()] + 'static inline __attribute__((always_inline))\n' + sig + fast)
+        else:
+            out.append(msl[pos:m.end()] + fast)
         pos = m.end()
         changed += 1
 
