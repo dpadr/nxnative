@@ -222,6 +222,18 @@
 // Software polygon-offset-before-clamp depth-convention function constant (bool, <key>_bd entries in dmsh_side.py): false (default) applies the GL [-1,1]->[0,1] depth remap (VS_DEPTH);
 // true keeps NVN ZERO_TO_ONE depth unchanged (nvn_mtl.m FN_OFF_BIAS_Z0). Sharing one entry point across both conventions halves <key>_bd bitcode size.
 #define DMSH_BIAS_Z0_FC 222
+// GPU UMA raw-VA fast-path function constant (uint, shaders with dmsh_raw_find, dmsh_rewrite.py uma_mode_rewrite):
+// 0 (or undefined) = stock gmem_map binary search fallback; 1 = 1-entry va + delta over a single already-resident hot pool;
+// 2 = 2-level 4 KiB page table (L1 1 MiB directory -> L2 4 KiB leaf {delta, hi}) over existing per-pool MTLBuffers.
+// A 64-byte UMA descriptor header sits at byte offset DMSH_UMA_HDR_OFF right after the 2 KiB L0 radix root in gmem_map (no extra binding slot):
+// ulong[0] = m1_delta, ulong[1] = m1_lo, ulong[2] = m1_hi, ulong[3] = zero_bank (DMSH_UMA_ZERO_BYTES),
+// ulong[4] = l1_base (1 MiB-aligned), ulong[5] = l1_ptr, ulong[6] = l1_span (l1_ncells << 20), ulong[7] = l2_ptr.
+#define DMSH_UMA_MODE_FC 236
+#define DMSH_UMA_HDR_OFF 526336
+#define DMSH_UMA_HDR_BYTES 64
+#define DMSH_UMA_ZERO_BYTES 16384
+#define DMSH_UMA_L1_SHIFT 20
+#define DMSH_UMA_L2_SHIFT 12
 // Texture-pool read-tracking function constant (bool, shaders with dm_pool_mark, dmsh_reflect.py POOL_MARK): true compiles out the bitmap load and atomic OR when the host does not need
 // GPU-side read marks (no budget-deferred, stand-in, or evicted pool entries and outside periodic usage probes). Removing the device atomic restores Apple Silicon TBDR hidden surface removal
 // on opaque pool fragments and hardware early-Z rejection on discarding pool fragments, and removes the per-sample bitmap load across all stages (nvn_mtl.m pool_mark_off, FN_OFF_POOL_MARK)

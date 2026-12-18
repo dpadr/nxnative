@@ -118,6 +118,7 @@ run: $(B)/t_mii $(B)/t_net_eventfd $(B)/t_language $(B)/t_motion $(B)/t_heap_siz
 	$(B)/t_symbols
 	$(B)/t_gates
 	$(B)/t_server_environment
+	$(B)/t_uma_mode
 	$(B)/t_arm32_xlate $(B)/arm32_xlate
 run: $(B)/t_arm32_xlate $(B)/arm32_xlate
 $(B)/arm32_xlate: ../../tools/arm32_xlate.c ../arm32.h | $(B)
@@ -737,3 +738,5 @@ coverage:
 	@$(call cov_export,$(B)/cov)
 # loader.c includes the frame step's header (FSTEP_UNIT_OFF, nvn_fstep_target_put)
 $(B)/t_symbols $(B)/t_nro: ../../gfx/nvn/nvn_fstep.h
+$(B)/t_uma_mode: t_uma_mode.c ../../gfx/nvn/nvn_uma_mode.h ../../gfx/nvn/dmsh_abi.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -o $@ t_uma_mode.c

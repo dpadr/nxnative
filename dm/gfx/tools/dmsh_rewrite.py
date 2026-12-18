@@ -2291,3 +2291,326 @@ def blend_zero(msl):
                            abi.BLEND_ZERO_FC, abi.BLEND_ROUND_FC, abi.BLEND_FC_DYNAMIC, abi.BLEND_FC_DYNAMIC,
                            ''.join(f'    dm_o.{nm} = dm_rop(dm_bz(dm_o.{nm}, m >> {bits * c}u), r >> {rb * c}u);\n' for nm, c in cols))
     return msl[:e['start']] + helper + '\n' + msl[e['start']:e['head'] - 1] + (', ' if e['params'] else '') + BLEND_ZERO_PARAM + ')' + body + msl[e['end']:], k
+
+
+# Production Phase 1 GPU UMA (T-349): 3-mode function-constant specialization (DMSH_UMA_MODE_FC = 236) over the existing gmem_map buffer's 64-byte tail header
+# (offset DMSH_UMA_HDR_OFF = 526336, immediately after radix L0):
+#   0 (or undefined) = stock dmsh_raw_find / gmem_map binary search fallback (100% unchanged)
+#   1 = 1-entry va + delta over a single already-resident hot pool; call-free, returns zero_bank on miss
+#   2 = 2-level 4 KiB page table (L1 1 MiB directory at hdr[5] -> L2 4 KiB leaf {delta, hi} at hdr[7]; L2 block 0 is all zeros); call-free, returns zero_bank on miss
+# Raw stores and raw atomics are left untouched on stock dmsh_raw_find so gmem_log dirty-tracking, exact store widths, and CAS/64-bit/float atomics remain 100% sound.
+# 2-span grouped loads (LoadRawOff) collapse to an overflow-safe bounds-guarded direct load under fast UMA (omitting `const` if the shader has raw writes/atomics).
+UMA_MODE_DECL = (
+    f'constant uint dm_uma_mode [[function_constant({abi.UMA_MODE_FC})]];\n'
+    'constant uint dm_uma_mode_val = is_function_constant_defined(dm_uma_mode) ? dm_uma_mode : 0u;\n'
+    'static inline __attribute__((always_inline))\n'
+    'ulong2 dm_uma_lookup(ulong guest, const device ulong* hdr)\n'
+    '{\n'
+    '    if (dm_uma_mode_val == 1u)\n'
+    '    {\n'
+    '        ulong lo = hdr[1], hi = hdr[2];\n'
+    '        return (hi > lo && guest >= lo && guest < hi) ? ulong2(hdr[0], hi) : ulong2(0ul, 0ul);\n'
+    '    }\n'
+    '    ulong rel = guest - hdr[4];\n'
+    '    if (rel < hdr[6])\n'
+    '    {\n'
+    '        uint l2_blk = reinterpret_cast<const device uint*>(hdr[5])[uint(rel >> 20)];\n'
+    '        ulong2 leaf = reinterpret_cast<const device ulong2*>(hdr[7])[(ulong(l2_blk) << 8) | ((rel >> 12) & 255ul)];\n'
+    '        if (guest < leaf.y)\n'
+    '            return leaf;\n'
+    '    }\n'
+    '    return ulong2(0ul, 0ul);\n'
+    '}\n'
+    'static inline __attribute__((always_inline))\n'
+    'ulong dm_uma_resolve(ulong guest, ulong span, const device ulong* hdr)\n'
+    '{\n'
+    '    if (dm_uma_mode_val == 1u)\n'
+    '    {\n'
+    '        ulong lo = hdr[1], hi = hdr[2];\n'
+    '        bool ok = (hi > lo) && (guest >= lo) && (hi >= span) && (guest <= hi - span);\n'
+    '        return ok ? (guest + hdr[0]) : hdr[3];\n'
+    '    }\n'
+    '    ulong rel = guest - hdr[4];\n'
+    '    if (rel < hdr[6])\n'
+    '    {\n'
+    '        uint l2_blk = reinterpret_cast<const device uint*>(hdr[5])[uint(rel >> 20)];\n'
+    '        ulong2 leaf = reinterpret_cast<const device ulong2*>(hdr[7])[(ulong(l2_blk) << 8) | ((rel >> 12) & 255ul)];\n'
+    '        if (guest < leaf.y && span <= leaf.y - guest)\n'
+    '            return guest + leaf.x;\n'
+    '    }\n'
+    '    return hdr[3];\n'
+    '}\n'
+)
+
+_UMA_FN_DEF = re.compile(
+    r'(?m)^(static[^\n]*\n)?(int|uint|float|void) (\w+)\(([^)\n]*)\)\n\{\n'
+)
+_UMA_TWO_SPAN_LOAD = re.compile(
+    r'int\s+\w+\s*=\s*(\w+)\s*\+\s*(4|8|16);\s*'
+    r'bool\s+(\w+)\s*=\s*uint\(\w+\)\s*<=\s*uint\((\w+)\);\s*'
+    r'bool\s+\w+\s*=\s*uint\(\1\)\s*>=\s*uint\((\w+)\);\s*'
+    r'bool\s+\w+\s*=\s*uint\(\w+\)\s*<=\s*uint\((\w+)\);\s*'
+    r'bool\s+\w+\s*=\s*\w+\s*&&\s*\w+;\s*'
+    r'bool\s+\w+\s*=\s*\3\s*\|\|\s*\w+;\s*'
+    r'if\s*\(\w+\)\s*\{\s*'
+    r'int\s+\w+\s*=\s*\3\s*\?\s*(\w+)\s*:\s*(\w+);\s*'
+    r'int\s+\w+\s*=\s*\3\s*\?\s*(\w+)\s*:\s*(\w+);\s*'
+    r'(uint4|uint2|uint)\s+\w+\s*=\s*\*\(reinterpret_cast<(?:const )?device \11\*>\(as_type<ulong>\(uint2\(uint\(\w+\),\s*uint\(\w+\)\)\)\s*\+\s*ulong\(uint\(\1\)\)\)\);',
+    re.S,
+)
+_UMA_RAW_STORE = re.compile(r'\*\(reinterpret_cast<[^>]+>\([^)]*\)\)\s*=(?!=)')
+_UMA_RAW_DEREF = re.compile(r'\*\(\s*reinterpret_cast<(?:const )?device (uint4|uint2|uint)\*>\(')
+_UMA_ANY_DEREF = re.compile(r'\*\(\s*reinterpret_cast<')
+_UMA_CACHE_WB = re.compile(r'^p_\d+\s*=\s*_\d+$')
+
+
+def _uma_classify_raw_load(body, lo):
+    """Classify a non-write dmsh_raw_find helper into (typ, width_bytes, subword) or None to skip safely.
+    subword is None for plain 32/64/128-bit loads, or one of 'u16', 'u8', 's16', 's8' for sub-word uint loads."""
+    if body.count('dmsh_raw_find(') != 1:
+        return None
+    if len(_UMA_ANY_DEREF.findall(body)) != 1:
+        return None
+    dm = _UMA_RAW_DEREF.search(body)
+    if not dm:
+        return None
+    typ = dm.group(1)
+    width_bytes = {'uint4': 16, 'uint2': 8, 'uint': 4}[typ]
+    stmt_end = body.find(';', dm.end())
+    if stmt_end < 0:
+        return None
+
+    # Direct `return int(*(reinterpret_cast<...>(...)));` form (e.g. minimal unit-test helpers)
+    line_start = body.rfind('\n', 0, dm.start()) + 1
+    load_line = body[line_start:stmt_end + 1].strip()
+    if typ == 'uint' and re.fullmatch(
+        r'return\s+(?:int|as_type<int>)\(\*\(\s*reinterpret_cast<(?:const )?device uint\*>\(.+\)\)\);',
+        load_line,
+    ):
+        if '& (-4)' in body[:line_start]:
+            return None
+        return (typ, width_bytes, None)
+
+    # Standard `uint[24]? _val = *(reinterpret_cast<...>(...));` followed by post-load statements up to return
+    if not re.match(rf'^{typ}\s+\w+\s*=\s*\*\(\s*reinterpret_cast<', load_line):
+        return None
+    tail = body[stmt_end + 1:]
+    ret_m = re.search(r'\breturn\s+([^;]+);', tail)
+    if not ret_m:
+        return None
+    post_raw = tail[:ret_m.end()]
+    stmts = [s.strip() for s in post_raw.split(';') if s.strip()]
+    stmts = [s for s in stmts if not _UMA_CACHE_WB.fullmatch(s)]
+    if not stmts or not stmts[-1].startswith('return '):
+        return None
+    pre_stmts, ret_stmt = stmts[:-1], stmts[-1]
+
+    has_align4 = bool(re.search(rf'\b{re.escape(lo)}\s*&\s*\(-4\)', body[:line_start]))
+    if has_align4:
+        if typ != 'uint':
+            return None
+        # Sub-word extraction: optional float bitcast, `& 3`, `<< 3`, `>>`, then u16/u8/s16/s8 mask/sign-ext
+        idx = 0
+        if idx < len(pre_stmts) and re.fullmatch(r'float\s+\w+\s*=\s*as_type<float>\(\w+\)', pre_stmts[idx]):
+            idx += 1
+        if idx + 3 > len(pre_stmts):
+            return None
+        if not re.fullmatch(rf'int\s+\w+\s*=\s*{re.escape(lo)}\s*&\s*3', pre_stmts[idx]):
+            return None
+        if not re.fullmatch(r'int\s+\w+\s*=\s*\w+\s*<<\s*3', pre_stmts[idx + 1]):
+            return None
+        if not re.fullmatch(r'(?:uint|int)\s+\w+\s*=\s*[^;]*>>\s*(?:uint\()?\w+\)?\)*', pre_stmts[idx + 2]):
+            return None
+        rem = pre_stmts[idx + 3:]
+        sub = None
+        if len(rem) == 1:
+            if re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:65535|0xffff)u?', rem[0]):
+                sub = 'u16'
+            elif re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:255|0xff)u?', rem[0]):
+                sub = 'u8'
+            elif re.fullmatch(r'int\s+\w+\s*=\s*\((?:int\()?\w+\)?\s*<<\s*16\)\s*>>\s*16', rem[0]):
+                sub = 's16'
+            elif re.fullmatch(r'int\s+\w+\s*=\s*\((?:int\()?\w+\)?\s*<<\s*24\)\s*>>\s*24', rem[0]):
+                sub = 's8'
+        elif len(rem) == 2:
+            if (re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*<<\s*16', rem[0]) and
+                    re.fullmatch(r'int\s+\w+\s*=\s*(?:int\()?\w+\)?\s*>>\s*16', rem[1])):
+                sub = 's16'
+            elif (re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*<<\s*24', rem[0]) and
+                    re.fullmatch(r'int\s+\w+\s*=\s*(?:int\()?\w+\)?\s*>>\s*24', rem[1])):
+                sub = 's8'
+        if not sub or not re.fullmatch(r'return\s+(?:(?:int|as_type<int>)\(\w+\)|\w+)', ret_stmt):
+            return None
+        return (typ, width_bytes, sub)
+
+    # Plain 32/64/128-bit load: reject any unrecognized pre-load alignment or post-load ops
+    if '& (-4)' in body[:line_start]:
+        return None
+    if typ == 'uint4':
+        ok = (all(re.fullmatch(r'(?:\w+\[[012]\]\s*=\s*\w+\.[yzw]|float\s+\w+\s*=\s*as_type<float>\(\w+\.x\))', s) for s in pre_stmts)
+              and re.fullmatch(r'return\s+(?:as_type<int>|int)\(\w+(?:\.x)?\)', ret_stmt))
+    elif typ == 'uint2':
+        ok = (all(re.fullmatch(r'(?:\w+\[0\]\s*=\s*\w+\.y|float\s+\w+\s*=\s*as_type<float>\(\w+\.x\))', s) for s in pre_stmts)
+              and re.fullmatch(r'return\s+(?:as_type<int>|int)\(\w+(?:\.x)?\)', ret_stmt))
+    else:
+        ok = (all(re.fullmatch(r'float\s+\w+\s*=\s*as_type<float>\(\w+\)', s) for s in pre_stmts)
+              and re.fullmatch(r'return\s+(?:as_type<int>|int)\(\w+\)', ret_stmt))
+    return (typ, width_bytes, None) if ok else None
+
+
+def _uma_split_params(params_str):
+    parts, cur, depth = [], [], 0
+    for ch in params_str:
+        if ch in '(<[': depth += 1
+        elif ch in ')>]': depth -= 1
+        elif ch == ',' and depth == 0:
+            parts.append(''.join(cur).strip()); cur = []; continue
+        cur.append(ch)
+    if cur: parts.append(''.join(cur).strip())
+    return [p for p in parts if p]
+
+
+def _uma_unpack(typ, out_arr, ind):
+    if typ == 'uint4':
+        return f'{ind}{out_arr}[0] = _dm_v.y; {out_arr}[1] = _dm_v.z; {out_arr}[2] = _dm_v.w;\n{ind}return as_type<int>(_dm_v.x);\n'
+    if typ == 'uint2':
+        return f'{ind}{out_arr}[0] = _dm_v.y;\n{ind}return as_type<int>(_dm_v.x);\n'
+    return f'{ind}return as_type<int>(_dm_v);\n'
+
+
+def uma_mode_rewrite(msl):
+    """Add call-free DMSH_UMA_MODE_FC (0=stock, 1=single hot pool, 2=1 MiB/4 KiB 2-level page table) fast paths to raw-VA read helpers and 2-span grouped loads."""
+    if 'dmsh_raw_find(' not in msl or 'dm_uma_mode' in msl or 'using namespace metal;' not in msl:
+        return msl
+    hdr_ulongs = abi.UMA_HDR_OFF // 8
+
+    # Single scan of candidate functions to detect raw writes/atomics and collect bodies
+    fns, has_raw_write = [], False
+    for m in _UMA_FN_DEF.finditer(msl):
+        ret_type, name, params_str = m.group(2), m.group(3), m.group(4)
+        if name == 'dmsh_raw_find': continue
+        end = msl.find('\n}\n', m.end())
+        if end < 0: continue
+        body = msl[m.end():end]
+        has_find = 'dmsh_raw_find(' in body
+        is_write = has_find and (ret_type == 'void' or 'atomic_' in body or bool(_UMA_RAW_STORE.search(body)))
+        if is_write: has_raw_write = True
+        fns.append((m, name, params_str, body, has_find, is_write))
+
+    dev_rd = 'device' if has_raw_write else 'const device'
+    out, pos, changed = [], 0, 0
+    for m, name, params_str, body, has_find, is_write in fns:
+        if m.start() < pos: continue
+        if has_find:
+            if is_write:
+                # Leave raw stores and raw atomics on stock dmsh_raw_find (gmem_log, exact widths, CAS/64-bit/float atomics).
+                continue
+            params = _uma_split_params(params_str)
+            pnames = [re.findall(r'\w+', p)[-1] for p in params]
+            uint_ref_indices = [i for i, p in enumerate(params) if p.startswith('thread uint&')]
+            if name == 'dmsh_raw_base' and len(pnames) >= 4 and len(uint_ref_indices) >= 6:
+                lo, hi, width_var, table = pnames[0], pnames[1], pnames[2], pnames[3]
+                a, b, c, d, e, f = [pnames[i] for i in uint_ref_indices[-6:]]
+                fast = (
+                    '    if (dm_uma_mode_val != 0u)\n'
+                    '    {\n'
+                    f'        const device ulong* _dm_hdr = reinterpret_cast<const device ulong*>(&{table}) + {hdr_ulongs};\n'
+                    f'        ulong _dm_g = as_type<ulong>(uint2(uint({lo}), uint({hi})));\n'
+                    '        ulong2 _dm_s0 = dm_uma_lookup(_dm_g, _dm_hdr);\n'
+                    '        if (_dm_g < _dm_s0.y)\n'
+                    '        {\n'
+                    '            ulong _dm_p0 = _dm_g + _dm_s0.x;\n'
+                    f'            {a} = uint(_dm_p0); {b} = uint(_dm_p0 >> 32);\n'
+                    '            ulong _dm_rem0 = _dm_s0.y - _dm_g;\n'
+                    f'            if (_dm_rem0 >= ulong(uint({width_var})))\n'
+                    '            {\n'
+                    f'                {c} = 0u; {d} = 0u; {e} = uint({width_var}); {f} = 0u;\n'
+                    f'                return int({width_var});\n'
+                    '            }\n'
+                    '            ulong _dm_g2 = _dm_g + _dm_rem0;\n'
+                    '            ulong2 _dm_s1 = dm_uma_lookup(_dm_g2, _dm_hdr);\n'
+                    '            if (_dm_g2 < _dm_s1.y)\n'
+                    '            {\n'
+                    '                ulong _dm_p1 = _dm_g + _dm_s1.x;\n'
+                    f'                {c} = uint(_dm_p1); {d} = uint(_dm_p1 >> 32); {e} = uint(_dm_rem0);\n'
+                    '                ulong _dm_rem1 = _dm_s1.y - _dm_g;\n'
+                    f'                {f} = (_dm_rem1 > 0xfffffffful) ? 0xffffffffu : uint(_dm_rem1);\n'
+                    '            }\n'
+                    '            else\n'
+                    '            {\n'
+                    f'                {c} = 0u; {d} = 0u; {e} = uint({width_var}); {f} = 0u;\n'
+                    '            }\n'
+                    '            return int(_dm_rem0);\n'
+                    '        }\n'
+                    '        ulong _dm_z = _dm_hdr[3];\n'
+                    f'        {a} = uint(_dm_z); {b} = uint(_dm_z >> 32);\n'
+                    f'        {c} = 0u; {d} = 0u; {e} = uint({width_var}); {f} = 0u;\n'
+                    '        return 0;\n'
+                    '    }\n'
+                )
+            elif len(pnames) >= 3:
+                lo, hi, table = pnames[0], pnames[1], pnames[2]
+                cls = _uma_classify_raw_load(body, lo)
+                if not cls: continue
+                typ, width_bytes, subword = cls
+                if subword:
+                    sub_ret = {
+                        'u16': '        return int((_dm_v >> _dm_sh) & 0xffffu);\n',
+                        'u8':  '        return int((_dm_v >> _dm_sh) & 0xffu);\n',
+                        's16': '        return int(short(_dm_v >> _dm_sh));\n',
+                        's8':  '        return int(char(_dm_v >> _dm_sh));\n',
+                    }[subword]
+                    fast = (
+                        '    if (dm_uma_mode_val != 0u)\n'
+                        '    {\n'
+                        f'        const device ulong* _dm_hdr = reinterpret_cast<const device ulong*>(&{table}) + {hdr_ulongs};\n'
+                        f'        ulong _dm_g = as_type<ulong>(uint2(uint({lo}), uint({hi})));\n'
+                        '        ulong _dm_ga = _dm_g & ~3ul;\n'
+                        '        uint _dm_sh = uint(_dm_g & 3ul) << 3u;\n'
+                        '        ulong _dm_p = dm_uma_resolve(_dm_ga, 4ul, _dm_hdr);\n'
+                        f'        uint _dm_v = *(reinterpret_cast<{dev_rd} uint*>(_dm_p));\n'
+                        + sub_ret +
+                        '    }\n'
+                    )
+                else:
+                    fast = (
+                        '    if (dm_uma_mode_val != 0u)\n'
+                        '    {\n'
+                        f'        const device ulong* _dm_hdr = reinterpret_cast<const device ulong*>(&{table}) + {hdr_ulongs};\n'
+                        f'        ulong _dm_g = as_type<ulong>(uint2(uint({lo}), uint({hi})));\n'
+                        f'        ulong _dm_p = dm_uma_resolve(_dm_g, {width_bytes}ul, _dm_hdr);\n'
+                        f'        {typ} _dm_v = *(reinterpret_cast<{dev_rd} {typ}*>(_dm_p));\n'
+                        + _uma_unpack(typ, pnames[-1], '        ') +
+                        '    }\n'
+                    )
+            else:
+                continue
+        else:
+            m2 = _UMA_TWO_SPAN_LOAD.search(body)
+            if not m2: continue
+            off_v, elem_b, cap0_v = m2.group(1), int(m2.group(2)), m2.group(4)
+            base0_lo, base0_hi, typ = m2.group(7), m2.group(9), m2.group(11)
+            pnames = [re.findall(r'\w+', p)[-1] for p in _uma_split_params(params_str)]
+            out_arr = pnames[-1]
+            ptr_expr = f'as_type<ulong>(uint2(uint({base0_lo}), uint({base0_hi}))) + ulong(uint({off_v}))'
+            zero_ret = (f'        {out_arr}[0] = 0u; {out_arr}[1] = 0u; {out_arr}[2] = 0u;\n        return 0;\n' if typ == 'uint4' else
+                        f'        {out_arr}[0] = 0u;\n        return 0;\n' if typ == 'uint2' else '        return 0;\n')
+            fast = (
+                '    if (dm_uma_mode_val != 0u)\n'
+                '    {\n'
+                f'        if (uint({cap0_v}) >= {elem_b}u && uint({off_v}) <= uint({cap0_v}) - {elem_b}u)\n'
+                '        {\n'
+                f'            {typ} _dm_v = *(reinterpret_cast<{dev_rd} {typ}*>({ptr_expr}));\n'
+                + _uma_unpack(typ, out_arr, '            ') +
+                '        }\n'
+                + zero_ret +
+                '    }\n'
+            )
+        out.append(msl[pos:m.end()] + fast)
+        pos = m.end()
+        changed += 1
+
+    if not changed: return msl
+    res = ''.join(out) + msl[pos:]
+    k = res.index('\n', res.index('using namespace metal;')) + 1
+    return res[:k] + UMA_MODE_DECL + res[k:]

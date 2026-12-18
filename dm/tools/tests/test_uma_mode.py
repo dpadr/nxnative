@@ -1,0 +1,283 @@
+"""Unit tests for Production Phase 1 GPU UMA (T-349) translator rewrites:
+- Call-free DMSH_UMA_MODE_FC (0=stock, 1=single hot pool, 2=4 MiB direct cell table) returning zero_bank on miss
+- 948 B dmsh_raw_base spans without <= 64 B cap + 16 KiB zero_bank
+- 2-span grouped load collapse with overflow-safe bounds (with/without const depending on raw writes/atomics)
+- Raw writes/atomics left untouched on stock dmsh_raw_find"""
+from pathlib import Path
+import sys
+import unittest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
+import dmsh_abi as abi   # noqa: E402
+import dmsh_rewrite   # noqa: E402
+
+
+STOCK_RAW_BASE_PS = """#include <metal_stdlib>
+using namespace metal;
+
+struct _44 { uint _m0[1]; };
+struct main0_out {
+    float4 _m0 [[color(0)]];
+};
+
+static __attribute__((noinline))
+int dmsh_raw_find(uint lo, uint hi, const device _44& tbl)
+{
+    return 0;
+}
+
+static inline __attribute__((always_inline))
+int dmsh_raw_base(thread const int& _10, thread const int& _11, thread const int& _12, const device _44& fp_s1, thread uint& _55, thread uint& _57, thread uint& _59, thread uint& _61, thread uint& _63, thread uint& _65, thread uint& _67, thread uint& _69, thread uint& _71, thread uint& _73, thread uint& _75, thread uint& _77, thread uint& _79, thread uint& _81, thread uint& _83, thread uint& _85)
+{
+    int idx = dmsh_raw_find(uint(_10), uint(_11), fp_s1);
+    return idx;
+}
+
+static inline __attribute__((always_inline))
+int _146(thread const int& _13058, thread const int& _13059, thread const int& _13060, thread const int& _13061, thread const int& _13062, thread const int& _13063, thread const int& _13064, thread const int& _13065, thread spvUnsafeArray<uint, 3>& _90)
+{
+    int _13068 = _13065 + 16;
+    bool _13070 = uint(_13068) <= uint(_13060);
+    bool _13072 = uint(_13065) >= uint(_13063);
+    bool _13074 = uint(_13068) <= uint(_13064);
+    bool _13076 = _13072 && _13074;
+    bool _13078 = _13070 || _13076;
+    if (_13078)
+    {
+        int _13080 = _13070 ? _13058 : _13061;
+        int _13082 = _13070 ? _13059 : _13062;
+        uint4 _13132 = *(reinterpret_cast<const device uint4*>(as_type<ulong>(uint2(uint(_13080), uint(_13082))) + ulong(uint(_13065))));
+        _90[0] = _13132.y;
+        _90[1] = _13132.z;
+        _90[2] = _13132.w;
+        float _13084 = as_type<float>(_13132.x);
+        return as_type<int>(_13084);
+    }
+    _90[0] = 0u;
+    _90[1] = 0u;
+    _90[2] = 0u;
+    return 0;
+}
+
+static inline __attribute__((always_inline))
+int _147(thread const int& _13147, thread const int& _13148, thread const int& _13149, thread const int& _13150, thread const int& _13151, thread const int& _13152, thread const int& _13153, thread const int& _13154)
+{
+    int _13157 = _13154 + 4;
+    bool _13159 = uint(_13157) <= uint(_13149);
+    bool _13161 = uint(_13154) >= uint(_13152);
+    bool _13163 = uint(_13157) <= uint(_13153);
+    bool _13165 = _13161 && _13163;
+    bool _13167 = _13159 || _13165;
+    if (_13167)
+    {
+        int _13169 = _13159 ? _13147 : _13150;
+        int _13171 = _13159 ? _13148 : _13151;
+        uint _13219 = *(reinterpret_cast<const device uint*>(as_type<ulong>(uint2(uint(_13169), uint(_13171))) + ulong(uint(_13154))));
+        float _13173 = as_type<float>(_13219);
+        return as_type<int>(_13173);
+    }
+    return 0;
+}
+
+fragment main0_out main0(const device _44& fp_s1 [[buffer(0)]])
+{
+    main0_out out = {};
+    uint c0=0,c1=0,c2=0,c3=0,c4=0,c5=0,c6=0,c7=0,c8=0,c9=0,o0=0,o1=0,o2=0,o3=0,o4=0,o5=0;
+    int cap = dmsh_raw_base(0, 0, 948, fp_s1, c0,c1,c2,c3,c4,c5,c6,c7,c8,c9,o0,o1,o2,o3,o4,o5);
+    out._m0 = float4(float(cap));
+    return out;
+}
+"""
+
+
+class UmaModeRewriteTests(unittest.TestCase):
+    def test_fc_decl_and_call_free_modes(self):
+        out = dmsh_rewrite.uma_mode_rewrite(STOCK_RAW_BASE_PS)
+        self.assertIn(f'constant uint dm_uma_mode [[function_constant({abi.UMA_MODE_FC})]];', out)
+        self.assertIn('dm_uma_mode_val = is_function_constant_defined(dm_uma_mode) ? dm_uma_mode : 0u;', out)
+        # Mode 1 + Mode 2 (2-level 4 KiB page table) underflow-safe bounds checks returning hdr[3] (zero_bank) on miss
+        self.assertIn('(hi > lo) && (guest >= lo) && (hi >= span) && (guest <= hi - span)', out)
+        self.assertIn('ulong rel = guest - hdr[4];', out)
+        self.assertIn('if (rel < hdr[6])', out)
+        self.assertIn('uint l2_blk = reinterpret_cast<const device uint*>(hdr[5])[uint(rel >> 20)];', out)
+        self.assertIn('ulong2 leaf = reinterpret_cast<const device ulong2*>(hdr[7])[(ulong(l2_blk) << 8) | ((rel >> 12) & 255ul)];', out)
+        self.assertIn('ulong dm_uma_resolve(ulong guest, ulong span, const device ulong* hdr)', out)
+        self.assertNotIn('thread bool& in_bounds', out)
+        self.assertIn('if (guest < leaf.y && span <= leaf.y - guest)', out)
+        self.assertIn('return guest + leaf.x;', out)
+        self.assertIn('return hdr[3];', out)
+        # Call-free dmsh_raw_base fast path resolves span 0 and cross-segment span 1 via dm_uma_lookup (no 3rd 4096-step miss-probe)
+        self.assertIn('ulong2 dm_uma_lookup(ulong guest, const device ulong* hdr)', out)
+        self.assertIn('int idx = dmsh_raw_find(uint(_10), uint(_11), fp_s1);', out)
+        rb_start = out.index('int dmsh_raw_base(')
+        rb_body = out[rb_start:out.index('\n}\n', rb_start)]
+        self.assertIn('ulong2 _dm_s0 = dm_uma_lookup(_dm_g, _dm_hdr);', rb_body)
+        self.assertIn('if (_dm_rem0 >= ulong(uint(_12)))', rb_body)
+        self.assertIn('ulong _dm_g2 = _dm_g + _dm_rem0;', rb_body)
+        self.assertIn('ulong2 _dm_s1 = dm_uma_lookup(_dm_g2, _dm_hdr);', rb_body)
+        self.assertIn('ulong _dm_p1 = _dm_g + _dm_s1.x;', rb_body)
+        self.assertIn('return int(_dm_rem0);', rb_body)
+        self.assertIn('ulong _dm_z = _dm_hdr[3];', rb_body)
+        self.assertNotIn('4096ul', rb_body)
+        self.assertNotIn('if (_dm_ok)', rb_body)
+
+    def test_2span_collapse_mode1_and_mode2_overflow_safe_bounds(self):
+        out = dmsh_rewrite.uma_mode_rewrite(STOCK_RAW_BASE_PS)
+        # 2-span grouped load collapse is enabled for both Mode 1 and Mode 2 (`!= 0u`)
+        f146_start = out.index('int _146(')
+        f146_body = out[f146_start:out.index('\n}\n', f146_start)]
+        self.assertIn('if (dm_uma_mode_val != 0u)', f146_body)
+        self.assertNotIn('if (dm_uma_mode_val == 1u)', f146_body)
+        f147_start = out.index('int _147(')
+        f147_body = out[f147_start:out.index('\n}\n', f147_start)]
+        self.assertIn('if (dm_uma_mode_val != 0u)', f147_body)
+        self.assertNotIn('if (dm_uma_mode_val == 1u)', f147_body)
+        # 2-span grouped load always emits overflow-safe bounds check (no 32-bit wrap, no redundant term)
+        self.assertIn('if (uint(_13060) >= 16u && uint(_13065) <= uint(_13060) - 16u)', out)
+        self.assertIn('if (uint(_13149) >= 4u && uint(_13154) <= uint(_13149) - 4u)', out)
+        self.assertIn('uint4 _dm_v = *(reinterpret_cast<const device uint4*>(as_type<ulong>(uint2(uint(_13058), uint(_13059))) + ulong(uint(_13065))));', out)
+        self.assertIn('uint _dm_v = *(reinterpret_cast<const device uint*>(as_type<ulong>(uint2(uint(_13147), uint(_13148))) + ulong(uint(_13154))));', out)
+
+    def test_raw_read_call_free_zero_bank(self):
+        with_read = STOCK_RAW_BASE_PS.replace(
+            'fragment main0_out main0(',
+            """static inline __attribute__((always_inline))
+int load_raw4(thread const int& _20, thread const int& _21, const device _44& fp_s1)
+{
+    int idx = dmsh_raw_find(uint(_20), uint(_21), fp_s1);
+    return int(*(reinterpret_cast<const device uint*>(ulong(idx))));
+}
+
+fragment main0_out main0(""",
+        )
+        out = dmsh_rewrite.uma_mode_rewrite(with_read)
+        # Call-free fast path loads directly from _dm_p (zero_bank on miss) and returns without falling through to dmsh_raw_find
+        start = out.index('int load_raw4(')
+        fn_body = out[start:out.index('\n}\n', start)]
+        self.assertNotIn('if (_dm_ok)', fn_body)
+        self.assertIn('uint _dm_v = *(reinterpret_cast<const device uint*>(_dm_p));', fn_body)
+        self.assertIn('return as_type<int>(_dm_v);', fn_body)
+        self.assertIn('int idx = dmsh_raw_find(uint(_20), uint(_21), fp_s1);', fn_body)
+
+    def test_raw_writes_and_atomics_untouched_and_drop_const(self):
+        with_writes = STOCK_RAW_BASE_PS.replace(
+            'fragment main0_out main0(',
+            """static inline __attribute__((always_inline))
+void store_raw(thread const int& _20, thread const int& _21, thread const int& _22, device _44& fp_s1, device _44& fp_s2, thread uint& _c0)
+{
+    int idx = dmsh_raw_find(uint(_20), uint(_21), fp_s1);
+    *(reinterpret_cast<device uint*>(ulong(idx))) = uint(_22);
+    fp_s2._m0[0] = 1u;
+}
+
+static inline __attribute__((always_inline))
+int atomic_raw(thread const int& _30, thread const int& _31, thread const int& _32, device _44& fp_s1, device _44& fp_s2)
+{
+    int idx = dmsh_raw_find(uint(_30), uint(_31), fp_s1);
+    fp_s2._m0[0] = 1u;
+    return int(atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint*>(ulong(idx)), uint(_32), memory_order_relaxed));
+}
+
+fragment main0_out main0(""",
+        )
+        out = dmsh_rewrite.uma_mode_rewrite(with_writes)
+        # Grouped load omits `const` when shader has raw writes/atomics
+        self.assertIn('reinterpret_cast<device uint4*>(', out)
+        self.assertNotIn('reinterpret_cast<const device uint4*>(as_type<ulong>(uint2(uint(_13058)', out)
+        # Raw store and raw atomic helpers stay 100% on stock dmsh_raw_find
+        s_start = out.index('void store_raw(')
+        s_body = out[s_start:out.index('\n}\n', s_start)]
+        self.assertNotIn('dm_uma_mode_val', s_body)
+        self.assertNotIn('dm_uma_resolve', s_body)
+        self.assertIn('fp_s2._m0[0] = 1u;', s_body)
+        a_start = out.index('int atomic_raw(')
+        a_body = out[a_start:out.index('\n}\n', a_start)]
+        self.assertNotIn('dm_uma_mode_val', a_body)
+        self.assertNotIn('dm_uma_resolve', a_body)
+        self.assertIn('atomic_fetch_add_explicit(', a_body)
+
+    def _make_subword_ps(self, post_ops, ret_expr='_26062'):
+        return STOCK_RAW_BASE_PS.replace(
+            'fragment main0_out main0(',
+            f"""static inline __attribute__((always_inline))
+int _142(thread const int& _25960, thread const int& _25961, device _44& cp_s6, thread uint& p_75)
+{{
+    uint _75 = p_75;
+    int _26008 = dmsh_raw_find(_25960, _25961, cp_s6);
+    if (_26008 != 0)
+    {{
+        int _26042 = _25960 & (-4);
+        uint _26236 = *(reinterpret_cast<device uint*>(as_type<ulong>(uint2(uint(_26042), uint(_25961)))));
+        float _26054 = as_type<float>(_26236);
+        int _26056 = _25960 & 3;
+        int _26058 = _26056 << 3;
+        uint _26060 = uint(int(uint(as_type<int>(_26054)) >> uint(_26058)));
+{post_ops}
+        p_75 = _75;
+        return {ret_expr};
+    }}
+    p_75 = _75;
+    return 0;
+}}
+
+fragment main0_out main0(""",
+        )
+
+    def test_subword_u16_pragmata_shape(self):
+        # Exact PRAGMATA 12a52b683eec95c1_b.metal:_142 U16 raw-load helper shape
+        msl = self._make_subword_ps('        int _26062 = int(_26060) & 65535;')
+        out = dmsh_rewrite.uma_mode_rewrite(msl)
+        start = out.index('int _142(')
+        fn_body = out[start:out.index('\n}\n', start)]
+        self.assertIn('ulong _dm_ga = _dm_g & ~3ul;', fn_body)
+        self.assertIn('uint _dm_sh = uint(_dm_g & 3ul) << 3u;', fn_body)
+        self.assertIn('ulong _dm_p = dm_uma_resolve(_dm_ga, 4ul, _dm_hdr);', fn_body)
+        self.assertIn('return int((_dm_v >> _dm_sh) & 0xffffu);', fn_body)
+
+    def test_subword_u8_s16_s8_shapes(self):
+        cases = [
+            ('        int _26062 = int(_26060) & 255;', 'return int((_dm_v >> _dm_sh) & 0xffu);'),
+            ('        int _26061 = int(_26060) << 16;\n        int _26062 = _26061 >> 16;', 'return int(short(_dm_v >> _dm_sh));'),
+            ('        int _26061 = int(_26060) << 24;\n        int _26062 = _26061 >> 24;', 'return int(char(_dm_v >> _dm_sh));'),
+        ]
+        for post_ops, expected_ret in cases:
+            out = dmsh_rewrite.uma_mode_rewrite(self._make_subword_ps(post_ops))
+            start = out.index('int _142(')
+            fn_body = out[start:out.index('\n}\n', start)]
+            self.assertIn('ulong _dm_ga = _dm_g & ~3ul;', fn_body)
+            self.assertIn('uint _dm_sh = uint(_dm_g & 3ul) << 3u;', fn_body)
+            self.assertIn(expected_ret, fn_body)
+
+    def test_unknown_post_load_bitop_skipped_safely(self):
+        # Unknown post-load bit-op must leave helper untouched on stock dmsh_raw_find
+        msl = self._make_subword_ps('        int _26062 = (int(_26060) & 4095) ^ 1;')
+        out = dmsh_rewrite.uma_mode_rewrite(msl)
+        start = out.index('int _142(')
+        fn_body = out[start:out.index('\n}\n', start)]
+        self.assertNotIn('dm_uma_resolve', fn_body)
+        self.assertNotIn('dm_uma_mode_val', fn_body)
+
+        # Also a plain uint load with an unrecognized post-load shift/mask must be skipped
+        plain_weird = STOCK_RAW_BASE_PS.replace(
+            'fragment main0_out main0(',
+            """static inline __attribute__((always_inline))
+int load_weird(thread const int& _20, thread const int& _21, const device _44& fp_s1)
+{
+    int idx = dmsh_raw_find(uint(_20), uint(_21), fp_s1);
+    uint _v = *(reinterpret_cast<const device uint*>(ulong(idx)));
+    int _r = int(_v) & 255;
+    return _r;
+}
+
+fragment main0_out main0(""",
+        )
+        out2 = dmsh_rewrite.uma_mode_rewrite(plain_weird)
+        s2 = out2.index('int load_weird(')
+        b2 = out2[s2:out2.index('\n}\n', s2)]
+        self.assertNotIn('dm_uma_resolve', b2)
+        self.assertNotIn('dm_uma_mode_val', b2)
+
+
+if __name__ == '__main__':
+    unittest.main()
