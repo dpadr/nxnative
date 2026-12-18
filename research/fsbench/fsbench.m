@@ -77,12 +77,56 @@ static void archive_add(MTLRenderPipelineDescriptor *rpd, MTLComputePipelineDesc
     if (!ok || ![g_arc serializeToURL:[NSURL fileURLWithPath:@(path)] error:&e]) { fprintf(stderr, "archive: %s\n", e.description.UTF8String); exit(1); }
 }
 
-// FSBENCH_FC="216=1,208=0": bool function constants by index for every function this run specializes (unset: none, as before). 216 = dm_border_off: the host's common
-// draw sets it (nvn_mtl.m pre_fn / fn_off), so FSBENCH_FC=216=1 benches the specialization the game runs instead of the border-correcting one (T-191)
-static MTLFunctionConstantValues *fcv(void) {
-    MTLFunctionConstantValues *v = [MTLFunctionConstantValues new]; const char *e = getenv("FSBENCH_FC"); if (!e) return v;
-    for (NSString *kv in [@(e) componentsSeparatedByString:@","]) { NSArray *p = [kv componentsSeparatedByString:@"="]; if (p.count != 2) continue;
-        bool b = [p[1] intValue] != 0; [v setConstantValue:&b type:MTLDataTypeBool atIndex:(NSUInteger)[p[0] integerValue]]; }
+// T-390: steady-state host FC parity + visible host-pin banner (dm/gfx/nvn/nvn_mtl.m + dmsh_chain.h at origin/main 4e4de321f).
+// By default fsbench applies FSBENCH_HOST_FC to every declared function constant (matching steady-state in-game specialization);
+// FSBENCH_FC overrides individual keys (e.g. FSBENCH_FC=217=3), and FSBENCH_FC=raw or FSBENCH_HOST_FC=0 opts out of the host defaults.
+#define FSBENCH_HOST_COMMIT "4e4de321f"
+#define FSBENCH_HOST_CHAIN  "de9fa25c6c23"
+#define FSBENCH_HOST_FC     "216=1,217=0,218=1,219=1,221=0,223=1"
+
+static NSDictionary<NSNumber *, NSNumber *> *fc_effective(void) {
+    NSMutableDictionary<NSNumber *, NSNumber *> *m = [NSMutableDictionary dictionary];
+    const char *e = getenv("FSBENCH_FC"), *hf = getenv("FSBENCH_HOST_FC");
+    BOOL raw = e && !strcmp(e, "raw");
+    BOOL use_host = !raw && (!hf || strcmp(hf, "0") != 0);
+    if (use_host) {
+        for (NSString *kv in [@(FSBENCH_HOST_FC) componentsSeparatedByString:@","]) {
+            NSArray *p = [kv componentsSeparatedByString:@"="]; if (p.count != 2) continue;
+            m[@((NSUInteger)strtoul([p[0] UTF8String], NULL, 0))] = @((uint32_t)strtoul([p[1] UTF8String], NULL, 0));
+        }
+    }
+    if (e && *e && !raw) {
+        for (NSString *kv in [@(e) componentsSeparatedByString:@","]) {
+            NSArray *p = [kv componentsSeparatedByString:@"="]; if (p.count != 2) continue;
+            m[@((NSUInteger)strtoul([p[0] UTF8String], NULL, 0))] = @((uint32_t)strtoul([p[1] UTF8String], NULL, 0));
+        }
+    }
+    return m;
+}
+static NSString *fc_active_str(void) {
+    NSDictionary<NSNumber *, NSNumber *> *m = fc_effective();
+    if (!m.count) return @"raw";
+    NSArray<NSNumber *> *ks = [[m allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:ks.count];
+    for (NSNumber *k in ks) [out addObject:[NSString stringWithFormat:@"%lu=%u", k.unsignedLongValue, m[k].unsignedIntValue]];
+    return [out componentsJoinedByString:@","];
+}
+static MTLFunctionConstantValues *fcv_for(id<MTLLibrary> L, NSString *name) {
+    MTLFunctionConstantValues *v = [MTLFunctionConstantValues new];
+    NSDictionary<NSNumber *, NSNumber *> *eff = fc_effective();
+    if (!eff.count || !L || !name) return v;
+    id<MTLFunction> base = [L newFunctionWithName:name];
+    NSDictionary<NSString *, MTLFunctionConstant *> *fc = base ? base.functionConstantsDictionary : nil;
+    if (!fc.count) return v;
+    NSMutableDictionary<NSNumber *, MTLFunctionConstant *> *byIdx = [NSMutableDictionary dictionaryWithCapacity:fc.count];
+    for (MTLFunctionConstant *c in fc.allValues) byIdx[@(c.index)] = c;
+    for (NSNumber *k in eff) {
+        MTLFunctionConstant *c = byIdx[k]; if (!c) continue;
+        uint32_t u = eff[k].unsignedIntValue;
+        if (c.type == MTLDataTypeBool) { bool b = (u != 0); [v setConstantValue:&b type:MTLDataTypeBool atIndex:c.index]; }
+        else if (c.type == MTLDataTypeInt) { int32_t iv = (int32_t)u; [v setConstantValue:&iv type:MTLDataTypeInt atIndex:c.index]; }
+        else { [v setConstantValue:&u type:c.type atIndex:c.index]; }
+    }
     return v;
 }
 
@@ -106,7 +150,7 @@ static id<MTL4Compiler> g_comp4;
 static MTL4FunctionDescriptor *fd4(id<MTLLibrary> L, NSString *name, BOOL fc) {
     MTL4LibraryFunctionDescriptor *d = [MTL4LibraryFunctionDescriptor new]; d.library = L; d.name = name;
     if (!fc) return d;
-    MTL4SpecializedFunctionDescriptor *s = [MTL4SpecializedFunctionDescriptor new]; s.functionDescriptor = d; s.constantValues = fcv(); return s;
+    MTL4SpecializedFunctionDescriptor *s = [MTL4SpecializedFunctionDescriptor new]; s.functionDescriptor = d; s.constantValues = fcv_for(L, name); return s;
 }
 static void col4(MTL4RenderPipelineColorAttachmentDescriptor *a, MTLPixelFormat f) {
     a.pixelFormat = f; a.writeMask = MTLColorWriteMaskAll; a.blendingState = MTL4BlendStateDisabled;
@@ -337,7 +381,8 @@ static int mode_stats(int argc, char **argv) { @autoreleasepool {   // stats <li
     double t_load = now_ms();
     id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
     double t_comp = now_ms();
-    id<MTLFunction> F = [L newFunctionWithName:argc > 3 ? @(argv[3]) : @"main0" constantValues:fcv() error:nil];   // specialized with none set: a library with function constants (dm_border_off) refuses a plain function
+    NSString *fn = argc > 3 ? @(argv[3]) : @"main0";
+    id<MTLFunction> F = [L newFunctionWithName:fn constantValues:fcv_for(L, fn) error:nil];
     // T-340: a fragment that writes depth ([[depth(any|greater|less)]]) or stencil ([[stencil]]) needs a depth / stencil attachment, or AGX refuses the pipeline
     // ("depthAttachmentPixelFormat is not valid and shader writes to depth": 126 OoT pixel shaders). The host's format is the bound target's (nvn_mtl.m: the pso key's
     // dfmt / sfmt, per draw), which the shader alone does not name, so Depth32Float (Stencil8 for a stencil-only write, Depth32Float_Stencil8 for both); the stats line
@@ -345,12 +390,23 @@ static int mode_stats(int argc, char **argv) { @autoreleasepool {   // stats <li
     BOOL wd = [msl rangeOfString:@"[[depth("].location != NSNotFound, ws = [msl rangeOfString:@"[[stencil]]"].location != NSNotFound;
     g_depthfmt = wd ? (ws ? MTLPixelFormatDepth32Float_Stencil8 : MTLPixelFormatDepth32Float) : MTLPixelFormatInvalid;
     g_stencilfmt = ws ? (wd ? MTLPixelFormatDepth32Float_Stencil8 : MTLPixelFormatStencil8) : MTLPixelFormatInvalid;
+    // T-390: populate colorAttachments[0..max_c] when the fragment declares [[color(k)]] outputs (k = 0..7) so Metal does not DCE MRT outputs (color(1..7)).
+    NSInteger max_c = 0;
+    NSRegularExpression *cre = [NSRegularExpression regularExpressionWithPattern:@"\\[\\[\\s*color\\s*\\(\\s*([0-7])\\s*\\)" options:0 error:nil];
+    for (NSTextCheckingResult *m in [cre matchesInString:msl options:0 range:NSMakeRange(0, msl.length)]) {
+        NSInteger k = [[msl substringWithRange:[m rangeAtIndex:1]] integerValue];
+        if (k > max_c) max_c = k;
+    }
+    MTLPixelFormat cfmt = argc > 4 ? (MTLPixelFormat)atoi(argv[4]) : MTLPixelFormatBGRA8Unorm;
+    NSMutableArray *fmts = [NSMutableArray arrayWithCapacity:(NSUInteger)(max_c + 1)];
+    for (NSInteger i = 0; i <= max_c; i++) [fmts addObject:@(cfmt)];
     NSDictionary *st = nil; id<MTLFunction> V = vertex_fn(msl, @{});
-    id p = V ? pipeline(V, F, @[@(argc > 4 ? atoi(argv[4]) : MTLPixelFormatRG11B10Float)], &st) : nil;
+    id p = V ? pipeline(V, F, fmts, &st) : nil;
     MTLPixelFormat dfmt = g_depthfmt, sfmt = g_stencilfmt; g_depthfmt = g_stencilfmt = MTLPixelFormatInvalid;
     if (!p) return 1;   // only in a batch: pipeline() and vertex_fn() exit otherwise
     double t_end = now_ms();
     printf("%s\t%s", argv[2], stat_line(st).UTF8String);
+    if (max_c > 0) printf("rts=%ld ", (long)(max_c + 1));
     if (dfmt) printf("depthfmt=%lu ", (unsigned long)dfmt);
     if (sfmt) printf("stencilfmt=%lu ", (unsigned long)sfmt);
     printf("\n");
@@ -362,7 +418,7 @@ static int mode_stats(int argc, char **argv) { @autoreleasepool {   // stats <li
 static int mode_cstats(int argc, char **argv) { @autoreleasepool {   // cstats <lib> [fn]: a compute kernel's statistics, its threadgroup memory and the threads Metal allows a threadgroup at that register use
     NSError *e = nil; id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
     NSString *fn = argc > 3 ? @(argv[3]) : @"main0";
-    id<MTLFunction> F = [L newFunctionWithName:fn constantValues:fcv() error:&e]; if (!F) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
+    id<MTLFunction> F = [L newFunctionWithName:fn constantValues:fcv_for(L, fn) error:&e]; if (!F) { fprintf(stderr, "%s: %s\n", argv[2], e.description.UTF8String); return 1; }
     // FSBENCH_MAXTG=<n> (T-337): tell Metal the kernel's real threadgroup size (NVN local x*y*z) through
     // MTLComputePipelineDescriptor.maxTotalThreadsPerThreadgroup, so register planning sees it; unset: the plain function pipeline, as before
     const char *mtg = getenv("FSBENCH_MAXTG"); unsigned long maxtg = mtg && *mtg ? strtoul(mtg, NULL, 10) : 0;
@@ -385,7 +441,8 @@ static int mode_vstats(int argc, char **argv) { @autoreleasepool {   // vstats <
     // A render pipeline's performanceStatistics holds one dictionary per stage; stats reads only the fragment's. The vertex function's stage inputs get a vertex descriptor
     // built from its own reflection (one buffer, 16 bytes an attribute), so a translated vertex shader that reads attributes still forms a pipeline.
     NSError *e = nil; id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&e]; if (!L) { fprintf(stderr, "%s\n", e.description.UTF8String); return 1; }
-    id<MTLFunction> F = [L newFunctionWithName:argc > 3 ? @(argv[3]) : @"main0" constantValues:fcv() error:&e];
+    NSString *vfn = argc > 3 ? @(argv[3]) : @"main0";
+    id<MTLFunction> F = [L newFunctionWithName:vfn constantValues:fcv_for(L, vfn) error:&e];
     if (!F || F.functionType != MTLFunctionTypeVertex) { fprintf(stderr, "%s: not a vertex function (%s)\n", argv[2], e ? e.description.UTF8String : "wrong type"); return 1; }
     id<MTLLibrary> FL = [D newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\nstruct o_t { float4 c [[color(0)]]; };\nfragment o_t fvnull() { return o_t{float4(0.25, 0.5, 0.75, 1)}; }\n" options:nil error:&e];
     if (!FL) { fprintf(stderr, "null fragment: %s\n", e.description.UTF8String); return 1; }
@@ -487,6 +544,8 @@ static int mode_batch(const char *list) {
 
 int main(int argc, char **argv) { @autoreleasepool {
     g_main_ms = now_ms(); D = MTLCreateSystemDefaultDevice(); g_res = [NSMutableArray array]; g_dev_ms = now_ms() - g_main_ms;
+    fprintf(stderr, "fsbench: host-pin %s (chain=%s, host-fc=%s, active-fc=%s)\n",
+            FSBENCH_HOST_COMMIT, FSBENCH_HOST_CHAIN, FSBENCH_HOST_FC, fc_active_str().UTF8String);
     if (argc >= 3 && !strcmp(argv[1], "stats-batch")) return mode_batch(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "stats")) return mode_stats(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "cstats")) return mode_cstats(argc, argv);
@@ -500,7 +559,7 @@ int main(int argc, char **argv) { @autoreleasepool {
                 f[1] = [FL newFunctionWithName:@"fmnull"]; continue;
             }
             id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2 + i])] error:&e]; if (!L) { fprintf(stderr, "%s: %s\n", argv[2 + i], e.description.UTF8String); return 1; }
-            NSError *fe = nil; f[i] = [L newFunctionWithName:@"main0" constantValues:fcv() error:&fe]; if (!f[i]) { fprintf(stderr, "%s: no main0 (%s)\n", argv[2 + i], [L.functionNames componentsJoinedByString:@" "].UTF8String); return 1; }
+            NSError *fe = nil; f[i] = [L newFunctionWithName:@"main0" constantValues:fcv_for(L, @"main0") error:&fe]; if (!f[i]) { fprintf(stderr, "%s: no main0 (%s)\n", argv[2 + i], [L.functionNames componentsJoinedByString:@" "].UTF8String); return 1; }
         }
         MTLMeshRenderPipelineDescriptor *md = [MTLMeshRenderPipelineDescriptor new];
         md.meshFunction = f[0]; md.fragmentFunction = f[1]; md.objectFunction = f[2];
@@ -534,7 +593,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             NSString *arg = @(argv[4 + i]); NSUInteger mt = 0; NSRange at = [arg rangeOfString:@"@t" options:NSBackwardsSearch];
             if (at.location != NSNotFound) { mt = (NSUInteger)[[arg substringFromIndex:at.location + 2] integerValue]; arg = [arg substringToIndex:at.location]; }
             id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:arg] error:&e]; if (!L) { fprintf(stderr, "%s: %s\n", argv[4 + i], e.description.UTF8String); return 1; }
-            id<MTLFunction> F = [L newFunctionWithName:fn constantValues:fcv() error:&e]; if (!F) { fprintf(stderr, "%s: no %s\n", argv[4 + i], fn.UTF8String); return 1; }
+            id<MTLFunction> F = [L newFunctionWithName:fn constantValues:fcv_for(L, fn) error:&e]; if (!F) { fprintf(stderr, "%s: no %s\n", argv[4 + i], fn.UTF8String); return 1; }
             MTLAutoreleasedComputePipelineReflection refl = nil; id<MTLComputePipelineState> p;
             if (mt) { MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new]; cd.computeFunction = F; cd.maxTotalThreadsPerThreadgroup = mt;
                 p = [D newComputePipelineStateWithDescriptor:cd options:OPT_STATS reflection:&refl error:&e]; }
@@ -632,7 +691,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             if (mode.length && ![mode isEqualToString:@"whole4"] && ![mode isEqualToString:@"spec"]) { fprintf(stderr, "%s: mode %s (whole4 | spec)\n", argv[4 + i], mode.UTF8String); return 1; }
             id<MTLLibrary> L = [D newLibraryWithURL:[NSURL fileURLWithPath:arg] error:&e];
             if (!L) { fprintf(stderr, "%s: %s\n", argv[4 + i], e.description.UTF8String); return 1; }
-            ff = [L newFunctionWithName:fn constantValues:fcv() error:nil]; if (!ff) { fprintf(stderr, "%s: no %s\n", argv[4 + i], fn.UTF8String); return 1; }
+            ff = [L newFunctionWithName:fn constantValues:fcv_for(L, fn) error:nil]; if (!ff) { fprintf(stderr, "%s: no %s\n", argv[4 + i], fn.UTF8String); return 1; }
             NSString *nm = [[arg lastPathComponent] stringByDeletingPathExtension]; [names addObject:mode.length ? [NSString stringWithFormat:@"%@@%@", nm, mode] : nm];
             NSString *pl = [[arg stringByDeletingPathExtension] stringByAppendingString:@".direct.txt"];   // this library's own direct plan, if any (FSBENCH_DIRECT below)
             [plans addObject:[[NSFileManager defaultManager] fileExistsAtPath:pl] ? pl : [NSNull null]];
