@@ -22,13 +22,13 @@ class MergedTools(unittest.TestCase):
             import fsbench_fc
         finally:
             sys.path.pop(0)
-        self.assertEqual(fsbench_fc.IN_GAME_FC, '216=1,218=1,219=1')
+        self.assertEqual(fsbench_fc.IN_GAME_FC, '216=1,217=0,218=1,219=1,221=0,223=1')
         self.assertEqual(fsbench_fc.FALLBACK_FC, '216=1')
 
     @unittest.skipUnless(shutil.which('sh'), 'no sh')
     def test_fc_shell(self):
         r = subprocess.run(['sh', '-c', f'. "{HERE}/fsbench_fc.sh"; echo "$IN_GAME_FC|$FALLBACK_FC"'], capture_output=True, text=True)
-        self.assertEqual(r.stdout, '216=1,218=1,219=1|216=1\n')
+        self.assertEqual(r.stdout, '216=1,217=0,218=1,219=1,221=0,223=1|216=1\n')
 
     def test_pairbench_requires_env(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith('PAIR_')}

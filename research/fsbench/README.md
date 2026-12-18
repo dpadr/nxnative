@@ -25,11 +25,13 @@ fsbench stats-batch <list>                                                 # man
 
 `stats-batch`: each line of `<list>` is `mode <TAB> lib [<TAB> fn|-] [<TAB> extra]...`; an extra `NAME=value` (`FSBENCH_FC=...`, `FSBENCH_MAXTG=...`) sets that variable for the line only, any other extra is one more argument. Each line prints `@@begin <TAB> i <TAB> lib`, the mode's own output, then `@@end <TAB> i <TAB> rc=<n> <TAB> ms=<t>`. An error ends the line, not the batch; a line still compiling after `FSBENCH_ITEM_TIMEOUT` seconds (default 120) prints `rc=124 timeout` and ends the process (Metal's compile cannot be cancelled), so the caller restarts at the next line.
 
-A fragment that writes depth or stencil gets a depth / stencil attachment in `stats` (Depth32Float, Stencil8, or both: the host's real format is the bound target's, which the shader does not name); its line then carries `depthfmt=` / `stencilfmt=`.
+A fragment that writes depth or stencil gets a depth / stencil attachment in `stats` (Depth32Float, Stencil8, or both: the host's real format is the bound target's, which the shader does not name); its line then carries `depthfmt=` / `stencilfmt=`. Multi-RT fragments declaring `[[color(k)]]` outputs (`k = 0..7`) automatically populate `colorAttachments[0..max_k]` (using the colour format arg, default `BGRA8Unorm`) so Metal does not DCE `color(1..7)`; its line carries `rts=<N>` when `N > 1`.
 
 `run` takes a per-library direct-binding plan: `<lib>.direct.txt` beside `<lib>.metallib` (same format as `FSBENCH_DIRECT`; empty = no direct slots) replaces `FSBENCH_DIRECT` for that library only, so arms whose plans differ are timed in one process.
 
-`stats`, `run`, `mstats` and `cstats` specialize a library's function constants with none set (their defaults): a cut's libraries declare some (`dm_border_off`), and Metal refuses a plain function from such a library.
+On every launch, `fsbench` prints a single host-pin banner to `stderr` (leaving `stdout` TSV output untouched):
+`fsbench: host-pin <commit> (chain=<chain>, host-fc=<defaults>, active-fc=<effective>)`.
+`stats`, `run`, `mstats`, `vstats`, and `cstats` automatically apply the pinned steady-state host function-constant defaults (`216=1,217=0,218=1,219=1,221=0,223=1`) to every constant declared by the shader (matching each constant's declared Metal type: `bool`, `uint`, `int`). `FSBENCH_FC` overrides individual keys (e.g. `FSBENCH_FC=217=3`); set `FSBENCH_FC=raw` or `FSBENCH_HOST_FC=0` to opt out of the host defaults.
 
 `crun` compares each written buffer or image in place, and where words differ, also as a multiset of 32-bit words. Some kernels differ from themselves between dispatches (atomic appends in a scheduling order, racing writes), so judge a variant against the first library run against a copy of itself: Ocarina of Time's foliage kernels 510c344f and e855420a differ from themselves in 8–17 words of millions, as many by value as in place.
 
