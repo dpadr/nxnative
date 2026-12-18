@@ -26031,6 +26031,7 @@ static char g_uma_heap_fail[96];
 extern int dm_guest_heap_uma_claim(uint64_t *base, size_t *size) __attribute__((weak_import));
 extern void dm_guest_heap_uma_release(void) __attribute__((weak_import));
 static _Atomic uint32_t g_uma_active_mode;
+static _Atomic int g_uma_m1_is_heap;   // 1 when active Mode 1 wraps multi-pool g_heap (gmem_log shaders must not use Mode 1)
 static int g_uma_cfg_cached = -1;
 static int g_uma_ab_mode;   // 0 normal; >= 2 sw_mode for DM_NVN_UMA_MODE=ab (off=Mode 0, on=Mode 2) or ab1 (off=Mode 0, on=Mode 1)
 static int uma_cfg_get(void) {
@@ -26213,11 +26214,7 @@ static id<MTLBuffer> gmem_map_ex(int commit_res) {
         if (lo >= hi) continue;
         if (!p->res) { pool_materialize(p); res_add(p->buf); p->res = 1; g_pool_res_n++; }
         uint64_t delta = p->gpu - p->base;
-        if (uma_cfg != NVN_UMA_CFG_OFF) {
-            if ((p->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && p->reach != REACH_SPAN) uma_sparse = 1;
-            if (uma_n == uma_cap) { uma_cap = uma_cap ? uma_cap * 2 : 64; uma_ranges = (nvn_uma_range_t *)realloc(uma_ranges, (size_t)uma_cap * sizeof *uma_ranges); }
-            if (uma_ranges) uma_ranges[uma_n++] = (nvn_uma_range_t){lo, hi, delta};
-        }
+        if (uma_cfg != NVN_UMA_CFG_OFF && (p->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && p->reach != REACH_SPAN) uma_sparse = 1;
         // Split ranges that cross a 4 GiB boundary (or span a full 4 GiB) into 4 GiB-aligned / 2 GiB sub-ranges so every entry carries a non-zero 32-bit span
         while (lo < hi) {
             if (n == DMSH_GMEM_MAP_ENTRIES) { over++; break; }
@@ -26225,7 +26222,12 @@ static id<MTLBuffer> gmem_map_ex(int commit_res) {
             uint64_t next4g = ((lo >> 32) + 1) << 32;
             if (next4g > lo && next4g < sub_hi) sub_hi = next4g;
             if (sub_hi - lo > UINT32_MAX) sub_hi = lo + (1ull << 31);
-            uint8_t *entry = t + (size_t)n++ * DMSH_GMEM_MAP_ENTRY;
+            int entry_idx = n++;
+            if (uma_cfg != NVN_UMA_CFG_OFF) {
+                if (uma_n == uma_cap) { uma_cap = uma_cap ? uma_cap * 2 : 64; uma_ranges = (nvn_uma_range_t *)realloc(uma_ranges, (size_t)uma_cap * sizeof *uma_ranges); }
+                if (uma_ranges) uma_ranges[uma_n++] = (nvn_uma_range_t){lo, sub_hi, delta, (uint32_t)entry_idx};
+            }
+            uint8_t *entry = t + (size_t)entry_idx * DMSH_GMEM_MAP_ENTRY;
             uint64_t e[3] = {lo, sub_hi, delta};
             memcpy(entry, e, sizeof e);
             uint32_t span = (uint32_t)(sub_hi - lo);
@@ -26242,6 +26244,7 @@ static id<MTLBuffer> gmem_map_ex(int commit_res) {
     nvn_uma_m2_plan_t m2_plan;
     uint64_t zgpu = uma_cfg != NVN_UMA_CFG_OFF ? uma_zero_gpu() : 0;
     uint32_t active_uma = 0u;
+    int m1_is_heap = 0;
     if (uma_cfg == NVN_UMA_CFG_M1 && !over && uma_n > 0 && zgpu) {
         if (uma_n == 1 && !g_uma_heap_buf) {
             active_uma = nvn_uma_select_mode(uma_cfg, uma_ranges, uma_n, over, zgpu, &m2_plan, &uma_hdr);
@@ -26250,6 +26253,7 @@ static id<MTLBuffer> gmem_map_ex(int commit_res) {
             nvn_uma_set_mode1_hdr(&uma_hdr, g_uma_heap_base, g_uma_heap_end,
                                   g_uma_heap_delta + g_uma_heap_base, zgpu);
             active_uma = 1u;
+            m1_is_heap = 1;
         } else {
             memset(&uma_hdr, 0, sizeof uma_hdr);
             memset(&m2_plan, 0, sizeof m2_plan);
@@ -26273,6 +26277,7 @@ static id<MTLBuffer> gmem_map_ex(int commit_res) {
             active_uma = 0u;
         }
     }
+    atomic_store_explicit(&g_uma_m1_is_heap, m1_is_heap, memory_order_release);
     atomic_store_explicit(&g_uma_active_mode, active_uma, memory_order_release);
     {
         static int uma_logged;
@@ -26363,12 +26368,23 @@ static int shader_has_gmem(NvShader *sh) {
     for (int i = 0; i < sh->rf.nb; i++) if (sh->rf.b[i].kind == NVN_RB_GMEM) return 1;
     return 0;
 }
+static int shader_has_gmem_log(NvShader *sh) {
+    if (!sh) return 0;
+    for (int i = 0; i < sh->rf.nb; i++) if (sh->rf.b[i].kind == NVN_RB_GMEML) return 1;
+    return 0;
+}
 static uint32_t uma_mode_for_pair(NvShader *a, NvShader *b) {
     if (uma_cfg_get() == NVN_UMA_CFG_OFF) return 0u;
     if (!shader_has_gmem(a) && !shader_has_gmem(b)) return 0u;
     if (g_uma_ab_mode >= 2 && !sw_on(g_uma_ab_mode)) return 0u;
     gmem_map();
-    return atomic_load_explicit(&g_uma_active_mode, memory_order_acquire);
+    uint32_t mode = atomic_load_explicit(&g_uma_active_mode, memory_order_acquire);
+    // Whole-heap Mode 1 merges multiple NVN pools into one span with no per-pool gmem_map index k;
+    // fall back to Mode 0 (stock gmem_map) for shaders with gmem_log so dirty-bit tracking stays exact.
+    if (mode == 1u && atomic_load_explicit(&g_uma_m1_is_heap, memory_order_acquire) &&
+        (shader_has_gmem_log(a) || shader_has_gmem_log(b)))
+        return 0u;
+    return mode;
 }
 // A raw pointer read from a fixed storage-buffer word can reach a pool whose address no NVN getter handed out. Discover it before the draw, including when its argument block is
 // reused; gmem_commit_patch then gives every block the complete table. Record the logical pool/run, not each interior pointer or the Metal buffer's page-rounded padding.

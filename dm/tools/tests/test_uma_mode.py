@@ -103,8 +103,10 @@ class UmaModeRewriteTests(unittest.TestCase):
         self.assertIn('uint l2_blk = reinterpret_cast<const device uint*>(hdr[5])[uint(rel >> 20)];', out)
         self.assertIn('ulong2 leaf = reinterpret_cast<const device ulong2*>(hdr[7])[(ulong(l2_blk) << 8) | ((rel >> 12) & 255ul)];', out)
         self.assertIn('ulong dm_uma_resolve(ulong guest, ulong span, const device ulong* hdr)', out)
+        self.assertNotIn('dm_uma_resolve_rw', out)
         self.assertNotIn('thread bool& in_bounds', out)
-        self.assertIn('if (guest < leaf.y && span <= leaf.y - guest)', out)
+        self.assertIn('ulong hi = leaf.y & 0x0000fffffffffffful;', out)
+        self.assertIn('if (guest < hi && span <= hi - guest)', out)
         self.assertIn('return guest + leaf.x;', out)
         self.assertIn('return hdr[3];', out)
         # Call-free dmsh_raw_base fast path resolves span 0 and cross-segment span 1 via dm_uma_lookup (no 3rd 4096-step miss-probe)
@@ -295,6 +297,166 @@ fragment main0_out main0(""",
         self.assertIn('static inline __attribute__((always_inline))\nint raw_consumer(', out)
         # dmsh_raw_find remains noinline
         self.assertIn('static __attribute__((noinline))\nint dmsh_raw_find(', out)
+
+    def test_raw_stores_4b_8b_16b_with_glog_and_oob_guard(self):
+        msl = STOCK_RAW_BASE_PS.replace(
+            'const device _44& fp_s1', 'device _44& fp_s1',
+        ).replace(
+            'fragment main0_out main0(',
+            """static inline __attribute__((always_inline))
+void store_raw4(thread const int& _10, thread const int& _11, thread const int& _12, device _44& cp_s3, device _44& cp_s8, thread uint& p_51)
+{
+    uint _51 = p_51;
+    int _idx = dmsh_raw_find(_10, _11, cp_s3);
+    if (_idx != 0)
+    {
+        uint _w = uint(_idx) >> 5u;
+        uint _b = 1u << (uint(_idx) & 31u);
+        if ((cp_s8._m0[_w] & _b) == 0u)
+        {
+            uint _old = atomic_fetch_or_explicit((device atomic_uint*)&cp_s8._m0[_w], _b, memory_order_relaxed);
+        }
+        *(reinterpret_cast<device uint*>(as_type<ulong>(uint2(uint(_10), uint(_11))))) = uint(_12);
+        p_51 = _51;
+        return;
+    }
+    p_51 = _51;
+}
+
+static inline __attribute__((always_inline))
+void store_raw8(thread const int& _10, thread const int& _11, thread const int& _12, thread const int& _13, device _44& cp_s3, device _44& cp_s8)
+{
+    int _idx = dmsh_raw_find(_10, _11, cp_s3);
+    if (_idx != 0)
+    {
+        uint _old = atomic_fetch_or_explicit((device atomic_uint*)&cp_s8._m0[0], 1u, memory_order_relaxed);
+        *(reinterpret_cast<device uint2*>(as_type<ulong>(uint2(uint(_10), uint(_11))))) = uint2(uint(_12), uint(_13));
+    }
+}
+
+static inline __attribute__((always_inline))
+void store_raw16_noglog(thread const int& _10, thread const int& _11, thread const int& _12, thread const int& _13, thread const int& _14, thread const int& _15, device _44& cp_s3)
+{
+    int _idx = dmsh_raw_find(_10, _11, cp_s3);
+    if (_idx != 0)
+    {
+        *(reinterpret_cast<device uint4*>(as_type<ulong>(uint2(uint(_10), uint(_11))))) = uint4(uint(_12), uint(_13), uint(_14), uint(_15));
+    }
+}
+
+fragment main0_out main0(""",
+        )
+        out = dmsh_rewrite.uma_mode_rewrite(msl)
+        # RW helper decl emitted with 0ul OOB return (never zero_bank hdr[3]) and packed k
+        self.assertIn('ulong dm_uma_resolve_rw(ulong guest, ulong span, const device ulong* hdr, thread uint& out_k)', out)
+        rw_decl = out[out.index('ulong dm_uma_resolve_rw('):out.index('\n}\n', out.index('ulong dm_uma_resolve_rw('))]
+        self.assertIn('out_k = uint(hdr[7]);', rw_decl)
+        self.assertIn('out_k = uint(leaf.y >> 48);', rw_decl)
+        self.assertIn('return 0ul;', rw_decl)
+        self.assertNotIn('hdr[3]', rw_decl)
+
+        # 4B store with gmem_log
+        s4 = out[out.index('void store_raw4('):out.index('\n}\n', out.index('void store_raw4('))]
+        self.assertIn('ulong _dm_gpu = dm_uma_resolve_rw(_dm_g, 4ul, _dm_hdr, _dm_k);', s4)
+        self.assertIn('if (_dm_gpu != 0ul)', s4)
+        self.assertIn('*(reinterpret_cast<device uint*>(_dm_gpu)) = uint(_12);', s4)
+        self.assertIn('uint _dm_w = _dm_k >> 5u;', s4)
+        self.assertIn('atomic_fetch_or_explicit((device atomic_uint*)&cp_s8._m0[_dm_w], _dm_b, memory_order_relaxed);', s4)
+        self.assertIn('    else\n    {\n', s4)
+        self.assertIn('int _idx = dmsh_raw_find(_10, _11, cp_s3);', s4)
+
+        # 8B store with gmem_log
+        s8 = out[out.index('void store_raw8('):out.index('\n}\n', out.index('void store_raw8('))]
+        self.assertIn('ulong _dm_gpu = dm_uma_resolve_rw(_dm_g, 8ul, _dm_hdr, _dm_k);', s8)
+        self.assertIn('*(reinterpret_cast<device uint2*>(_dm_gpu)) = uint2(uint(_12), uint(_13));', s8)
+        self.assertIn('&cp_s8._m0[_dm_w]', s8)
+
+        # 16B store without gmem_log
+        s16 = out[out.index('void store_raw16_noglog('):out.index('\n}\n', out.index('void store_raw16_noglog('))]
+        self.assertIn('ulong _dm_gpu = dm_uma_resolve_rw(_dm_g, 16ul, _dm_hdr, _dm_k);', s16)
+        self.assertIn('*(reinterpret_cast<device uint4*>(_dm_gpu)) = uint4(uint(_12), uint(_13), uint(_14), uint(_15));', s16)
+        self.assertNotIn('_dm_w', s16)
+
+        # dmsh_raw_base on non-const device _44& fp_s1 works cleanly
+        rb = out[out.index('int dmsh_raw_base('):out.index('\n}\n', out.index('int dmsh_raw_base('))]
+        self.assertIn('const device ulong* _dm_hdr = reinterpret_cast<const device ulong*>(&fp_s1)', rb)
+        self.assertIn('reinterpret_cast<device uint4*>(', out)
+
+    def test_raw_atomics_and_safe_skips(self):
+        msl = STOCK_RAW_BASE_PS.replace(
+            'fragment main0_out main0(',
+            """static inline __attribute__((always_inline))
+int atomic_add_raw(thread const int& _10, thread const int& _11, thread const int& _12, device _44& cp_s3, device _44& cp_s8, thread uint& p_51)
+{
+    uint _51 = p_51;
+    int _idx = dmsh_raw_find(_10, _11, cp_s3);
+    if (_idx != 0)
+    {
+        uint _w = uint(_idx) >> 5u;
+        uint _b = 1u << (uint(_idx) & 31u);
+        if ((cp_s8._m0[_w] & _b) == 0u)
+        {
+            uint _old = atomic_fetch_or_explicit((device atomic_uint*)&cp_s8._m0[_w], _b, memory_order_relaxed);
+        }
+        uint _res = atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint*>(as_type<ulong>(uint2(uint(_10), uint(_11)))), uint(_12), memory_order_relaxed);
+        p_51 = _51;
+        return int(_res);
+    }
+    p_51 = _51;
+    return 0;
+}
+
+static inline __attribute__((always_inline))
+int atomic_max_raw(thread const int& _10, thread const int& _11, thread const int& _12, device _44& cp_s3)
+{
+    int _idx = dmsh_raw_find(_10, _11, cp_s3);
+    if (_idx != 0)
+    {
+        return int(atomic_fetch_max_explicit((device atomic_uint*)(as_type<ulong>(uint2(uint(_10), uint(_11)))), uint(_12), memory_order_relaxed));
+    }
+    return 0;
+}
+
+static inline __attribute__((always_inline))
+int atomic_cas_skip(thread const int& _10, thread const int& _11, thread const int& _12, thread const int& _13, device _44& cp_s3)
+{
+    int _idx = dmsh_raw_find(_10, _11, cp_s3);
+    uint _exp = uint(_12);
+    atomic_compare_exchange_weak_explicit(reinterpret_cast<device atomic_uint*>(as_type<ulong>(uint2(uint(_10), uint(_11)))), &_exp, uint(_13), memory_order_relaxed, memory_order_relaxed);
+    return int(_exp);
+}
+
+static inline __attribute__((always_inline))
+void store_subword_skip(thread const int& _10, thread const int& _11, thread const int& _12, device _44& cp_s3)
+{
+    int _idx = dmsh_raw_find(_10, _11, cp_s3);
+    int _a = _10 & (-4);
+    *(reinterpret_cast<device uint*>(as_type<ulong>(uint2(uint(_a), uint(_11))))) = uint(_12);
+}
+
+fragment main0_out main0(""",
+        )
+        out = dmsh_rewrite.uma_mode_rewrite(msl)
+        # atomic_add_raw rewritten with glog + OOB return 0 + Mode 0 else
+        a1 = out[out.index('int atomic_add_raw('):out.index('\n}\n', out.index('int atomic_add_raw('))]
+        self.assertIn('ulong _dm_gpu = dm_uma_resolve_rw(_dm_g, 4ul, _dm_hdr, _dm_k);', a1)
+        self.assertIn('&cp_s8._m0[_dm_w]', a1)
+        self.assertIn('return int(atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint*>(_dm_gpu), uint(_12), memory_order_relaxed));', a1)
+        self.assertIn('return 0;', a1)
+        self.assertIn('    else\n    {\n', a1)
+
+        # atomic_max_raw rewritten without glog
+        a2 = out[out.index('int atomic_max_raw('):out.index('\n}\n', out.index('int atomic_max_raw('))]
+        self.assertIn('return int(atomic_fetch_max_explicit(reinterpret_cast<device atomic_uint*>(_dm_gpu), uint(_12), memory_order_relaxed));', a2)
+        self.assertNotIn('_dm_w', a2)
+
+        # CAS atomic and sub-word store strictly skipped onto stock dmsh_raw_find
+        cas = out[out.index('int atomic_cas_skip('):out.index('\n}\n', out.index('int atomic_cas_skip('))]
+        self.assertNotIn('dm_uma_mode_val', cas)
+        self.assertNotIn('dm_uma_resolve_rw', cas)
+        sw = out[out.index('void store_subword_skip('):out.index('\n}\n', out.index('void store_subword_skip('))]
+        self.assertNotIn('dm_uma_mode_val', sw)
+        self.assertNotIn('dm_uma_resolve_rw', sw)
 
 
 SPARSE_HELPERS_MSL = """#include <metal_stdlib>

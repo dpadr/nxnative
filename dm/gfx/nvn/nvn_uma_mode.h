@@ -19,16 +19,22 @@ enum {
 #define NVN_UMA_L2_ENTRIES      (1u << (DMSH_UMA_L1_SHIFT - DMSH_UMA_L2_SHIFT))   // 256 leaves per L2 block (4 KiB)
 #define NVN_UMA_MAX_L1_CELLS    1048576u  // 4 MiB max L1 covering the entire 40-bit 1 TiB Switch GPU VA space
 #define NVN_UMA_MAX_L2_BLOCKS   16384u    // 64 MiB max L2 covering up to 16 GiB of active 1 MiB blocks
+#define NVN_UMA_HI_BITS         48u       // Switch GPU VAs are 40-bit (< 1 << 48); top 16 bits of leaf.y carry gmem_map index k
+#define NVN_UMA_HI_MASK         ((1ull << NVN_UMA_HI_BITS) - 1ull)
+#define NVN_UMA_LEAF_HI(y)      ((y) & NVN_UMA_HI_MASK)
+#define NVN_UMA_LEAF_IDX(y)     ((uint32_t)((y) >> NVN_UMA_HI_BITS))
+#define NVN_UMA_PACK_LEAF_Y(hi, k) (((hi) & NVN_UMA_HI_MASK) | ((uint64_t)((k) & 0xFFFFu) << NVN_UMA_HI_BITS))
 
 typedef struct {
     uint64_t lo;                    // guest VA start (4 KiB-aligned for Mode 2)
-    uint64_t hi;                    // guest VA end, exclusive (4 KiB-aligned for Mode 2)
+    uint64_t hi;                    // guest VA end, exclusive (4 KiB-aligned for Mode 2; < 1 << 48)
     uint64_t delta;                 // pool_gpu - pool_va
+    uint32_t map_idx;               // exact gmem_map entry index k (1..DMSH_GMEM_MAP_ENTRIES-1) for gmem_log
 } nvn_uma_range_t;
 
 typedef struct {
     uint64_t delta;                 // pool_gpu - pool_va
-    uint64_t hi;                    // pool guest VA end (exclusive); 0 = unmapped
+    uint64_t hi;                    // bits [47:0]: pool guest VA end (exclusive, 0 = unmapped); bits [63:48]: gmem_map index k
 } nvn_uma_leaf_t;
 
 typedef struct {
@@ -79,6 +85,14 @@ static inline int nvn_uma_build_mode2_plan(const nvn_uma_range_t *ranges, int n,
     for (int i = 0; i < n; i++) {
         if (ranges[i].hi <= ranges[i].lo) {
             out->fail_reason = "empty"; out->fail_lo = ranges[i].lo; out->fail_hi = ranges[i].hi;
+            return 0;
+        }
+        if (ranges[i].hi >= (1ull << NVN_UMA_HI_BITS)) {
+            out->fail_reason = "hi_48bit"; out->fail_lo = ranges[i].lo; out->fail_hi = ranges[i].hi;
+            return 0;
+        }
+        if (ranges[i].map_idx >= DMSH_GMEM_MAP_ENTRIES) {
+            out->fail_reason = "map_idx"; out->fail_lo = ranges[i].lo; out->fail_hi = ranges[i].hi;
             return 0;
         }
         if ((ranges[i].lo & pg_mask) != 0 || (ranges[i].hi & pg_mask) != 0) {
@@ -148,9 +162,12 @@ static inline int nvn_uma_fill_mode2_tables(const nvn_uma_range_t *ranges, int n
 
     for (int i = 0; i < n; i++) {
         uint64_t lo = ranges[i].lo, hi = ranges[i].hi, delta = ranges[i].delta;
+        uint32_t k = ranges[i].map_idx;
         if (hi <= lo || (lo & pg_mask) != 0 || (hi & pg_mask) != 0) return 0;
+        if (hi >= (1ull << NVN_UMA_HI_BITS) || k >= DMSH_GMEM_MAP_ENTRIES) return 0;
         if (lo < plan->l1_base) return 0;
         if (i > 0 && lo < ranges[i - 1].hi) return 0;
+        uint64_t packed_y = NVN_UMA_PACK_LEAF_Y(hi, k);
         for (uint64_t pg = lo; pg < hi; pg += NVN_UMA_PAGE_BYTES) {
             uint64_t rel = pg - plan->l1_base;
             uint64_t l1_idx = rel >> DMSH_UMA_L1_SHIFT;
@@ -165,7 +182,7 @@ static inline int nvn_uma_fill_mode2_tables(const nvn_uma_range_t *ranges, int n
             nvn_uma_leaf_t *leaf = &l2[((size_t)blk << (DMSH_UMA_L1_SHIFT - DMSH_UMA_L2_SHIFT)) | l2_idx];
             if (leaf->hi != 0) return 0;
             leaf->delta = delta;
-            leaf->hi = hi;
+            leaf->hi = packed_y;
         }
     }
     return 1;
@@ -277,6 +294,7 @@ static inline uint32_t nvn_uma_select_mode(int cfg, const nvn_uma_range_t *range
         hdr->m1_delta = ranges[0].delta;
         hdr->m1_lo = ranges[0].lo;
         hdr->m1_hi = ranges[0].hi;
+        hdr->l2_ptr = ranges[0].map_idx;
         return 1u;
     }
     if (cfg == NVN_UMA_CFG_M1) {
@@ -288,6 +306,7 @@ static inline uint32_t nvn_uma_select_mode(int cfg, const nvn_uma_range_t *range
         hdr->m1_delta = ranges[best].delta;
         hdr->m1_lo = ranges[best].lo;
         hdr->m1_hi = ranges[best].hi;
+        hdr->l2_ptr = ranges[best].map_idx;
         return 1u;
     }
     return 0u;

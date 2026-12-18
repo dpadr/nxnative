@@ -23,11 +23,39 @@ static uint64_t nvn_uma_resolve_ref(uint32_t mode, const nvn_uma_hdr_t *hdr,
         uint32_t l1_idx = (rel < hdr->l1_span) ? (uint32_t)(rel >> 20) : 0u;
         uint32_t l2_blk = (rel < hdr->l1_span) ? l1[l1_idx] : 0u;
         nvn_uma_leaf_t leaf = l2[((uint64_t)l2_blk << 8) | ((rel >> 12) & 255ull)];
-        ok = (guest < leaf.hi) && (span <= leaf.hi - guest);
+        uint64_t leaf_hi = NVN_UMA_LEAF_HI(leaf.hi);
+        ok = (guest < leaf_hi) && (span <= leaf_hi - guest);
         res = ok ? (guest + leaf.delta) : hdr->zero_bank;
     }
     if (out_in_bounds) *out_in_bounds = ok;
     return res;
+}
+
+// Reference C implementation of MSL dm_uma_resolve_rw (returns 0 on miss, never zero_bank; outputs gmem_map index k).
+static uint64_t nvn_uma_resolve_rw_ref(uint32_t mode, const nvn_uma_hdr_t *hdr,
+                                       const uint32_t *l1, const nvn_uma_leaf_t *l2,
+                                       uint64_t guest, uint64_t span, uint32_t *out_k) {
+    if (out_k) *out_k = 0u;
+    if (mode == 1u) {
+        uint64_t lo = hdr->m1_lo, hi = hdr->m1_hi;
+        if ((hi > lo) && (guest >= lo) && (hi >= span) && (guest <= hi - span)) {
+            if (out_k) *out_k = (uint32_t)hdr->l2_ptr;
+            return guest + hdr->m1_delta;
+        }
+        return 0ull;
+    } else if (mode == 2u && l1 && l2) {
+        uint64_t rel = guest - hdr->l1_base;
+        if (rel < hdr->l1_span) {
+            uint32_t l2_blk = l1[(uint32_t)(rel >> 20)];
+            nvn_uma_leaf_t leaf = l2[((uint64_t)l2_blk << 8) | ((rel >> 12) & 255ull)];
+            uint64_t leaf_hi = NVN_UMA_LEAF_HI(leaf.hi);
+            if (guest < leaf_hi && span <= leaf_hi - guest) {
+                if (out_k) *out_k = NVN_UMA_LEAF_IDX(leaf.hi);
+                return guest + leaf.delta;
+            }
+        }
+    }
+    return 0ull;
 }
 
 static void test_env_parse(void) {
@@ -350,6 +378,69 @@ static void test_mode1_bounded_heap_span(void) {
     assert(span.covered == 0 && span.outside == 1);
 }
 
+static void test_mode2_packed_k_and_rw(void) {
+    const uint64_t zero_bank = 0x900000000ull;
+    nvn_uma_hdr_t hdr;
+    nvn_uma_m2_plan_t plan;
+
+    // 1. Packed gmem_map index k in top 16 bits of Mode 2 leaf.y + 48-bit hi mask
+    const nvn_uma_range_t pools[3] = {
+        { .lo = 0x200001000ull, .hi = 0x200010000ull, .delta = 0x100000000ull, .map_idx = 1u },
+        { .lo = 0x200020000ull, .hi = 0x200030000ull, .delta = 0x200000000ull, .map_idx = 42u },
+        { .lo = 0x200400000ull, .hi = 0x200410000ull, .delta = 0x300000000ull, .map_idx = DMSH_GMEM_MAP_ENTRIES - 1u },
+    };
+    assert(nvn_uma_select_mode(NVN_UMA_CFG_M2, pools, 3, 0, zero_bank, &plan, &hdr) == 2u);
+    void *buf = malloc(plan.total_bytes);
+    assert(buf != NULL);
+    assert(nvn_uma_fill_mode2_tables(pools, 3, &plan, buf) == 1);
+    const uint32_t *l1 = (const uint32_t *)buf;
+    const nvn_uma_leaf_t *l2 = (const nvn_uma_leaf_t *)((const uint8_t *)buf + plan.l2_off);
+    hdr.l1_base = plan.l1_base;
+    hdr.l1_span = (uint64_t)plan.l1_ncells << DMSH_UMA_L1_SHIFT;
+
+    for (int i = 0; i < 3; i++) {
+        uint32_t k = 0u;
+        int ok = 0;
+        uint64_t rw_p = nvn_uma_resolve_rw_ref(2u, &hdr, l1, l2, pools[i].lo + 16, 16, &k);
+        assert(rw_p == pools[i].lo + 16 + pools[i].delta && k == pools[i].map_idx);
+        // Read path still masks leaf.y to 48-bit hi properly
+        uint64_t rd_p = nvn_uma_resolve_ref(2u, &hdr, l1, l2, pools[i].hi - 16, 16, &ok);
+        assert(ok == 1 && rd_p == pools[i].hi - 16 + pools[i].delta);
+        // OOB straddling end returns 0 (never zero_bank!) and k=0
+        rw_p = nvn_uma_resolve_rw_ref(2u, &hdr, l1, l2, pools[i].hi - 12, 16, &k);
+        assert(rw_p == 0ull && k == 0u);
+    }
+    // Unmapped 4 KiB hole between pool 0 and pool 1 -> returns 0 (never zero_bank!)
+    uint32_t k_hole = 99u;
+    assert(nvn_uma_resolve_rw_ref(2u, &hdr, l1, l2, 0x200018000ull, 4, &k_hole) == 0ull && k_hole == 0u);
+    free(buf);
+
+    // 2. Single-pool Mode 1 stores exact map_idx in hdr.l2_ptr (hdr[7])
+    const nvn_uma_range_t single = {
+        .lo = 0x100000000ull, .hi = 0x101000000ull, .delta = 0x400000000ull, .map_idx = 7u,
+    };
+    assert(nvn_uma_select_mode(NVN_UMA_CFG_M1, &single, 1, 0, zero_bank, &plan, &hdr) == 1u);
+    assert(hdr.l2_ptr == 7u);
+    uint32_t k_m1 = 0u;
+    assert(nvn_uma_resolve_rw_ref(1u, &hdr, NULL, NULL, single.lo + 64, 4, &k_m1) == single.lo + 64 + single.delta && k_m1 == 7u);
+    assert(nvn_uma_resolve_rw_ref(1u, &hdr, NULL, NULL, single.hi - 2, 4, &k_m1) == 0ull && k_m1 == 0u);
+
+    // 3. hi >= (1ULL << 48) guard fails Mode 2 cleanly
+    const nvn_uma_range_t hi48[1] = {
+        { .lo = (1ull << 48) - 4096ull, .hi = (1ull << 48), .delta = 0x100000000ull, .map_idx = 1u },
+    };
+    assert(nvn_uma_build_mode2_plan(hi48, 1, &plan) == 0);
+    assert(plan.fail_reason != NULL && strcmp(plan.fail_reason, "hi_48bit") == 0);
+    assert(nvn_uma_select_mode(NVN_UMA_CFG_M2, hi48, 1, 0, zero_bank, &plan, &hdr) == 0u);
+
+    // 4. map_idx >= DMSH_GMEM_MAP_ENTRIES guard fails Mode 2 cleanly
+    const nvn_uma_range_t bad_k[1] = {
+        { .lo = 0x200000000ull, .hi = 0x200010000ull, .delta = 0x100000000ull, .map_idx = DMSH_GMEM_MAP_ENTRIES },
+    };
+    assert(nvn_uma_build_mode2_plan(bad_k, 1, &plan) == 0);
+    assert(plan.fail_reason != NULL && strcmp(plan.fail_reason, "map_idx") == 0);
+}
+
 int main(void) {
     assert(DMSH_UMA_ZERO_BYTES == 16384);
     assert(DMSH_UMA_HDR_OFF == DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY);
@@ -359,6 +450,7 @@ int main(void) {
     test_mode1_single_pool();
     test_mode1_bounded_heap_span();
     test_mode2_two_level_4k();
+    test_mode2_packed_k_and_rw();
     printf("t_uma_mode: all passed\n");
     return 0;
 }
