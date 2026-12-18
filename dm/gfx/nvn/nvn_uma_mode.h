@@ -171,6 +171,92 @@ static inline int nvn_uma_fill_mode2_tables(const nvn_uma_range_t *ranges, int n
     return 1;
 }
 
+typedef struct {
+    uint64_t wrap_lo;               // page-aligned start of bounded g_heap wrap
+    uint64_t wrap_hi;               // page-aligned end (exclusive) of bounded g_heap wrap
+    uint64_t wrap_size;             // wrap_hi - wrap_lo
+    int      covered;               // count of ranges inside [heap_base, heap_base + heap_size)
+    int      outside;               // count of ranges outside [heap_base, heap_base + heap_size)
+    const char *fail_reason;        // non-NULL diagnostic reason on failure
+} nvn_uma_heap_span_t;
+
+// Compute the tight page-aligned GPU-mapped span [wrap_lo, wrap_hi) across all g_heap ranges,
+// unioned with an optional prior wrap [prev_lo, prev_hi) for monotonic dynamic expansion,
+// clamped within [heap_base, heap_base + heap_size), and checked against max_buf_len.
+// Returns 1 on success, or 0 with out->fail_reason set.
+static inline int nvn_uma_compute_heap_span(const nvn_uma_range_t *ranges, int n,
+                                            uint64_t heap_base, uint64_t heap_size,
+                                            uint64_t prev_lo, uint64_t prev_hi,
+                                            uint64_t page_bytes, uint64_t max_buf_len,
+                                            nvn_uma_heap_span_t *out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!ranges || n <= 0) { out->fail_reason = "no_ranges"; return 0; }
+    if (!heap_base || !heap_size || heap_size > UINT64_MAX - heap_base) {
+        out->fail_reason = "heap_bounds";
+        return 0;
+    }
+    if (page_bytes < NVN_UMA_PAGE_BYTES || (page_bytes & (page_bytes - 1ull)) != 0) {
+        out->fail_reason = "bad_page";
+        return 0;
+    }
+    const uint64_t pg_mask = page_bytes - 1ull;
+    if (((heap_base | heap_size) & pg_mask) != 0) {
+        out->fail_reason = "heap_unaligned";
+        return 0;
+    }
+    const uint64_t heap_end = heap_base + heap_size;
+    uint64_t min_lo = UINT64_MAX, max_hi = 0;
+    int covered = 0, outside = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t lo = ranges[i].lo, hi = ranges[i].hi;
+        if (hi <= lo) continue;
+        if (lo >= heap_base && hi <= heap_end) {
+            covered++;
+            if (lo < min_lo) min_lo = lo;
+            if (hi > max_hi) max_hi = hi;
+        } else {
+            outside++;
+        }
+    }
+    out->covered = covered;
+    out->outside = outside;
+    if (covered == 0) {
+        out->fail_reason = "no_heap_pools";
+        return 0;
+    }
+    if (prev_hi > prev_lo && prev_lo >= heap_base && prev_hi <= heap_end) {
+        if (prev_lo < min_lo) min_lo = prev_lo;
+        if (prev_hi > max_hi) max_hi = prev_hi;
+    }
+    uint64_t wrap_lo = min_lo & ~pg_mask;
+    uint64_t wrap_hi = (max_hi <= UINT64_MAX - pg_mask) ? ((max_hi + pg_mask) & ~pg_mask) : heap_end;
+    if (wrap_lo < heap_base) wrap_lo = heap_base;
+    if (wrap_hi > heap_end) wrap_hi = heap_end;
+    if (wrap_hi <= wrap_lo) {
+        out->fail_reason = "empty_span";
+        return 0;
+    }
+    uint64_t wrap_size = wrap_hi - wrap_lo;
+    out->wrap_lo = wrap_lo;
+    out->wrap_hi = wrap_hi;
+    out->wrap_size = wrap_size;
+    if (wrap_size > max_buf_len) {
+        out->fail_reason = "exceeds_max_buf";
+        return 0;
+    }
+    return 1;
+}
+
+static inline void nvn_uma_set_mode1_hdr(nvn_uma_hdr_t *hdr, uint64_t wrap_lo, uint64_t wrap_hi,
+                                         uint64_t buf_gpu_addr, uint64_t zero_bank) {
+    memset(hdr, 0, sizeof *hdr);
+    hdr->m1_delta = buf_gpu_addr - wrap_lo;
+    hdr->m1_lo = wrap_lo;
+    hdr->m1_hi = wrap_hi;
+    hdr->zero_bank = zero_bank;
+}
+
 // Choose active UMA mode (0, 1, or 2) from config and resident pool ranges.
 // auto prefers Mode 2 (2-level 4 KiB page table), else Mode 1 only when n == 1, else Mode 0.
 // Explicit Mode 1 allows dominant-pool selection across multiple pools for testing.

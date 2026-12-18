@@ -26025,6 +26025,7 @@ static void gmem_radix_fill_l3(uint32_t *rad, uint32_t l3_word, uint64_t lo, uin
 static id<MTLBuffer> g_uma_zero_buf; static id<MTLBuffer> g_uma_cell_buf;
 static id<MTLBuffer> g_uma_heap_buf;
 static uint64_t g_uma_heap_base, g_uma_heap_end, g_uma_heap_delta;
+static uint32_t g_uma_heap_expansions;
 static int g_uma_heap_tried;   // 0 untried, 1 wrapped, -1 refused
 static char g_uma_heap_fail[96];
 extern int dm_guest_heap_uma_claim(uint64_t *base, size_t *size) __attribute__((weak_import));
@@ -26049,39 +26050,80 @@ static int uma_cfg_get(void) {
     }
     return g_uma_cfg_cached;
 }
-// Strictly opt-in g_heap Mode 1 wrap (only called for DM_NVN_UMA_MODE=1 or ab1 with >1 pool).
-static int uma_heap_wrap(void) {
-    if (g_uma_heap_tried) return g_uma_heap_tried > 0;
-    g_uma_heap_tried = -1;
-    if (!g_dev || !g_dev.hasUnifiedMemory) {
-        snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "no_unified_memory");
+// Strictly opt-in bounded g_heap Mode 1 wrap (only called for DM_NVN_UMA_MODE=1 or ab1 with >1 pool).
+// Wraps only the tight page-aligned GPU-mapped span [wrap_lo, wrap_hi) inside g_heap and expands dynamically
+// if later pools appear outside the current wrap, safely retiring the old MTLBuffer via defer_obj_release.
+static int uma_heap_wrap(const nvn_uma_range_t *ranges, int n_ranges) {
+    if (g_uma_heap_tried < 0) return 0;
+    if (!g_uma_heap_buf) {
+        if (!g_dev || !g_dev.hasUnifiedMemory) {
+            g_uma_heap_tried = -1;
+            snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "no_unified_memory");
+            return 0;
+        }
+        uint64_t memsize = 0; size_t msz = sizeof memsize;
+        if (sysctlbyname("hw.memsize", &memsize, &msz, NULL, 0) || memsize < (16ull << 30)) {
+            g_uma_heap_tried = -1;
+            snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "ram_%lluMiB_lt_16GiB", (unsigned long long)(memsize >> 20));
+            return 0;
+        }
+        if (!dm_guest_heap_uma_claim) {
+            g_uma_heap_tried = -1;
+            snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "no_heap_provider");
+            return 0;
+        }
+    }
+    uint64_t heap_base = 0; size_t heap_size = 0;
+    if (!dm_guest_heap_uma_claim(&heap_base, &heap_size) || !heap_base || !heap_size) {
+        if (g_uma_heap_buf) {
+            defer_obj_release(g_uma_heap_buf);
+            g_uma_heap_buf = nil;
+            g_uma_heap_base = g_uma_heap_end = g_uma_heap_delta = 0;
+            g_uma_heap_tried = -1;
+            snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "heap_lost");
+            MLOG("raw global memory: [uma] mode1 expand failed (%s), falling back to Mode 0", g_uma_heap_fail);
+        } else {
+            g_uma_heap_tried = 0;   // heap not opened yet; retry on next gmem_map rebuild
+            snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "heap_not_open");
+        }
         return 0;
     }
-    uint64_t memsize = 0; size_t msz = sizeof memsize;
-    if (sysctlbyname("hw.memsize", &memsize, &msz, NULL, 0) || memsize < (16ull << 30)) {
-        snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "ram_%lluMiB_lt_16GiB", (unsigned long long)(memsize >> 20));
+    uint64_t align = (uint64_t)getpagesize();
+    if (align < NVN_UMA_PAGE_BYTES) align = NVN_UMA_PAGE_BYTES;
+    nvn_uma_heap_span_t span;
+    if (!nvn_uma_compute_heap_span(ranges, n_ranges, heap_base, (uint64_t)heap_size,
+                                   g_uma_heap_buf ? g_uma_heap_base : 0,
+                                   g_uma_heap_buf ? g_uma_heap_end : 0,
+                                   align, g_dev.maxBufferLength, &span)) {
+        if (!g_uma_heap_buf && span.fail_reason && !strcmp(span.fail_reason, "no_heap_pools")) {
+            if (dm_guest_heap_uma_release) dm_guest_heap_uma_release();
+            g_uma_heap_tried = 0;
+            snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "no_heap_pools");
+            return 0;
+        }
+        if (span.fail_reason && !strcmp(span.fail_reason, "exceeds_max_buf")) {
+            snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "wrap_%lluMiB_gt_max_%lluMiB",
+                     (unsigned long long)(span.wrap_size >> 20), (unsigned long long)(g_dev.maxBufferLength >> 20));
+        } else {
+            snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "%s", span.fail_reason ? span.fail_reason : "span_err");
+        }
+        if (g_uma_heap_buf) {
+            defer_obj_release(g_uma_heap_buf);
+            g_uma_heap_buf = nil;
+            g_uma_heap_base = g_uma_heap_end = g_uma_heap_delta = 0;
+            MLOG("raw global memory: [uma] mode1 expand failed (%s), falling back to Mode 0", g_uma_heap_fail);
+        } else {
+            if (dm_guest_heap_uma_release) dm_guest_heap_uma_release();
+        }
+        g_uma_heap_tried = -1;
         return 0;
     }
-    if (!dm_guest_heap_uma_claim) {
-        snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "no_heap_provider");
-        return 0;
+    if (g_uma_heap_buf && span.wrap_lo == g_uma_heap_base && span.wrap_hi == g_uma_heap_end) {
+        return 1;
     }
-    uint64_t base = 0; size_t n = 0;
-    if (!dm_guest_heap_uma_claim(&base, &n) || !base || !n) {
-        g_uma_heap_tried = 0;   // heap not opened yet; retry on next gmem_map rebuild
-        snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "heap_not_open");
-        return 0;
-    }
-    size_t pg = (size_t)getpagesize();
-    if (((base | n) & (pg - 1)) != 0 || n > g_dev.maxBufferLength || n > UINT64_MAX - base) {
-        if (dm_guest_heap_uma_release) dm_guest_heap_uma_release();
-        snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "heap_bounds_n=%zu_max=%llu", n, (unsigned long long)g_dev.maxBufferLength);
-        return 0;
-    }
-    uint64_t end = base + n;
-    nvn_dirty_open((void *)(uintptr_t)base, n);
+    nvn_dirty_open((void *)(uintptr_t)span.wrap_lo, (size_t)span.wrap_size);
     int rw_ok = 1;
-    for (vm_address_t r = (vm_address_t)base; r < (vm_address_t)end; ) {
+    for (vm_address_t r = (vm_address_t)span.wrap_lo; r < (vm_address_t)span.wrap_hi; ) {
         vm_address_t start = r; vm_size_t len = 0;
         vm_region_basic_info_data_64_t vi; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
         mach_port_t obj = MACH_PORT_NULL;
@@ -26096,22 +26138,42 @@ static int uma_heap_wrap(void) {
         }
         r = start + len;
     }
-    id<MTLBuffer> hb = rw_ok ? [g_dev newBufferWithBytesNoCopy:(void *)(uintptr_t)base length:n
-                                                       options:MTLResourceStorageModeShared deallocator:nil] : nil;
+    id<MTLBuffer> hb = rw_ok ? [g_dev newBufferWithBytesNoCopy:(void *)(uintptr_t)span.wrap_lo
+                                                        length:(NSUInteger)span.wrap_size
+                                                       options:MTLResourceStorageModeShared
+                                                   deallocator:nil] : nil;
     nvn_dirty_close();
-    if (!rw_ok || !hb || hb.length != n || (uintptr_t)hb.contents != base || !hb.gpuAddress) {
-        if (dm_guest_heap_uma_release) dm_guest_heap_uma_release();
-        if (rw_ok) snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "nocopy_rejected");
+    if (!rw_ok || !hb || hb.length != span.wrap_size || (uintptr_t)hb.contents != span.wrap_lo || !hb.gpuAddress) {
+        if (rw_ok) snprintf(g_uma_heap_fail, sizeof g_uma_heap_fail, "nocopy_rejected_wrap_%lluMiB", (unsigned long long)(span.wrap_size >> 20));
+        if (g_uma_heap_buf) {
+            defer_obj_release(g_uma_heap_buf);
+            g_uma_heap_buf = nil;
+            g_uma_heap_base = g_uma_heap_end = g_uma_heap_delta = 0;
+            MLOG("raw global memory: [uma] mode1 expand failed (%s), falling back to Mode 0", g_uma_heap_fail);
+        } else {
+            if (dm_guest_heap_uma_release) dm_guest_heap_uma_release();
+        }
+        g_uma_heap_tried = -1;
         return 0;
     }
+    int expanded = (g_uma_heap_buf != nil);
+    res_add(hb);
+    if (g_uma_heap_buf) defer_obj_release(g_uma_heap_buf);
     g_uma_heap_buf = hb;
-    g_uma_heap_base = base;
-    g_uma_heap_end = end;
-    g_uma_heap_delta = hb.gpuAddress - base;
+    g_uma_heap_base = span.wrap_lo;
+    g_uma_heap_end = span.wrap_hi;
+    g_uma_heap_delta = hb.gpuAddress - span.wrap_lo;
     g_uma_heap_tried = 1;
-    res_add(g_uma_heap_buf);
-    MLOG("raw global memory: uma active=1 (g_heap wrap=%llu MiB, lo=0x%llx, hi=0x%llx)",
-         (unsigned long long)(n >> 20), (unsigned long long)base, (unsigned long long)end);
+    if (expanded) {
+        g_uma_heap_expansions++;
+        MLOG("raw global memory: [uma] active=1 expand#%u wrap_mb=%llu (g_heap_mb=%llu) lo=0x%llx hi=0x%llx pools=%d outside=%d",
+             g_uma_heap_expansions, (unsigned long long)(span.wrap_size >> 20), (unsigned long long)(heap_size >> 20),
+             (unsigned long long)span.wrap_lo, (unsigned long long)span.wrap_hi, span.covered, span.outside);
+    } else {
+        MLOG("raw global memory: [uma] active=1 wrap_mb=%llu (g_heap_mb=%llu) lo=0x%llx hi=0x%llx pools=%d outside=%d",
+             (unsigned long long)(span.wrap_size >> 20), (unsigned long long)(heap_size >> 20),
+             (unsigned long long)span.wrap_lo, (unsigned long long)span.wrap_hi, span.covered, span.outside);
+    }
     return 1;
 }
 static uint64_t uma_zero_gpu(void) {
@@ -26183,13 +26245,10 @@ static id<MTLBuffer> gmem_map_ex(int commit_res) {
     if (uma_cfg == NVN_UMA_CFG_M1 && !over && uma_n > 0 && zgpu) {
         if (uma_n == 1 && !g_uma_heap_buf) {
             active_uma = nvn_uma_select_mode(uma_cfg, uma_ranges, uma_n, over, zgpu, &m2_plan, &uma_hdr);
-        } else if (uma_heap_wrap()) {
-            memset(&uma_hdr, 0, sizeof uma_hdr);
+        } else if (uma_heap_wrap(uma_ranges, uma_n)) {
             memset(&m2_plan, 0, sizeof m2_plan);
-            uma_hdr.m1_delta = g_uma_heap_delta;
-            uma_hdr.m1_lo = g_uma_heap_base;
-            uma_hdr.m1_hi = g_uma_heap_end;
-            uma_hdr.zero_bank = zgpu;
+            nvn_uma_set_mode1_hdr(&uma_hdr, g_uma_heap_base, g_uma_heap_end,
+                                  g_uma_heap_delta + g_uma_heap_base, zgpu);
             active_uma = 1u;
         } else {
             memset(&uma_hdr, 0, sizeof uma_hdr);

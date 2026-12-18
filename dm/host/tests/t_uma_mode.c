@@ -248,6 +248,108 @@ static void test_mode2_two_level_4k(void) {
     assert(nvn_uma_select_mode(NVN_UMA_CFG_AUTO, overspan, 2, 0, zero_bank, &plan, &hdr) == 0u);
 }
 
+static void test_mode1_bounded_heap_span(void) {
+    const uint64_t zero_bank = 0x900000000ull;
+    const uint64_t k4 = 4096ull;
+    const uint64_t k16 = 16384ull;
+    const uint64_t m1 = 1ull << 20;
+    const uint64_t g1 = 1ull << 30;
+    // Simulate DK Bananza 9.15 GiB g_heap on a 16 GB M2 Air (maxBufferLength = 8.88 GiB)
+    const uint64_t heap_base = 0x1000000000ull;
+    const uint64_t heap_size = (9ull << 30) + 153ull * m1;   // ~9.15 GiB (16 KiB aligned)
+    const uint64_t max_buf   = (8ull << 30) + 901ull * m1;   // ~8.88 GiB
+    nvn_uma_heap_span_t span;
+    nvn_uma_hdr_t hdr;
+    int ok = 0;
+
+    // 1. Bounded span: CPU-only allocations at both ends of g_heap; GPU pools occupy interior [base+1GiB+1234, base+4GiB+5000)
+    //    Plus one non-heap pool outside g_heap (counted in span.outside, excluded from wrap bounds).
+    const nvn_uma_range_t pools1[3] = {
+        { .lo = heap_base + 1 * g1 + 0x1234ull, .hi = heap_base + 2 * g1,            .delta = 0x100000000ull },
+        { .lo = heap_base + 3 * g1,             .hi = heap_base + 4 * g1 + 0x1388ull, .delta = 0x200000000ull },
+        { .lo = 0x7000000000ull,                .hi = 0x7000100000ull,                .delta = 0x300000000ull }, // outside g_heap
+    };
+    assert(nvn_uma_compute_heap_span(pools1, 3, heap_base, heap_size, 0, 0, k4, max_buf, &span) == 1);
+    assert(span.covered == 2 && span.outside == 1 && span.fail_reason == NULL);
+    assert(span.wrap_lo == heap_base + 1 * g1 + 0x1000ull);   // align_down(0x1234, 4096)
+    assert(span.wrap_hi == heap_base + 4 * g1 + 0x2000ull);   // align_up(0x1388, 4096)
+    assert(span.wrap_size == span.wrap_hi - span.wrap_lo);
+    assert(span.wrap_size < max_buf);
+    assert((span.wrap_lo & (k4 - 1)) == 0 && (span.wrap_hi & (k4 - 1)) == 0);
+
+    // Same pools with Apple Silicon 16 KiB host page alignment
+    assert(nvn_uma_compute_heap_span(pools1, 3, heap_base, heap_size, 0, 0, k16, max_buf, &span) == 1);
+    assert(span.wrap_lo == heap_base + 1 * g1);               // align_down(0x1234, 16384)
+    assert(span.wrap_hi == heap_base + 4 * g1 + 0x4000ull);   // align_up(0x1388, 16384)
+    assert((span.wrap_lo & (k16 - 1)) == 0 && (span.wrap_hi & (k16 - 1)) == 0);
+
+    // Verify Mode 1 hdr delta math for wrap_lo > g_heap_base (including gpu_addr < wrap_lo uint64 wraparound)
+    const uint64_t gpu_base = 0x0500000000ull;   // intentionally < wrap_lo
+    nvn_uma_set_mode1_hdr(&hdr, span.wrap_lo, span.wrap_hi, gpu_base, zero_bank);
+    assert(hdr.m1_lo == span.wrap_lo && hdr.m1_hi == span.wrap_hi && hdr.zero_bank == zero_bank);
+    assert(nvn_uma_resolve_ref(1u, &hdr, NULL, NULL, span.wrap_lo, 948, &ok) == gpu_base && ok == 1);
+    assert(nvn_uma_resolve_ref(1u, &hdr, NULL, NULL, pools1[0].lo, 16, &ok) == gpu_base + (pools1[0].lo - span.wrap_lo) && ok == 1);
+    assert(nvn_uma_resolve_ref(1u, &hdr, NULL, NULL, span.wrap_hi - 948, 948, &ok) == gpu_base + (span.wrap_size - 948) && ok == 1);
+    // CPU-only prefix inside g_heap (below wrap_lo) -> OOB -> zero_bank
+    assert(nvn_uma_resolve_ref(1u, &hdr, NULL, NULL, heap_base + 64, 16, &ok) == zero_bank && ok == 0);
+    assert(nvn_uma_resolve_ref(1u, &hdr, NULL, NULL, span.wrap_lo - 4, 4, &ok) == zero_bank && ok == 0);
+    // CPU-only suffix inside g_heap (above wrap_hi) -> OOB -> zero_bank
+    assert(nvn_uma_resolve_ref(1u, &hdr, NULL, NULL, span.wrap_hi, 4, &ok) == zero_bank && ok == 0);
+    assert(nvn_uma_resolve_ref(1u, &hdr, NULL, NULL, span.wrap_hi - 947, 948, &ok) == zero_bank && ok == 0);
+
+    // 2. Dynamic expansion: low-side expansion, high-side expansion, and monotonic union
+    uint64_t prev_lo = span.wrap_lo, prev_hi = span.wrap_hi;
+    // Pool already inside [prev_lo, prev_hi) -> no expansion needed
+    const nvn_uma_range_t inner[1] = {
+        { .lo = heap_base + 2 * g1, .hi = heap_base + 3 * g1, .delta = 0 },
+    };
+    assert(nvn_uma_compute_heap_span(inner, 1, heap_base, heap_size, prev_lo, prev_hi, k16, max_buf, &span) == 1);
+    assert(span.wrap_lo == prev_lo && span.wrap_hi == prev_hi);
+
+    // Low-side expansion: new pool at heap_base + 256 MiB
+    const nvn_uma_range_t low_exp[1] = {
+        { .lo = heap_base + 256 * m1 + 0x100ull, .hi = heap_base + 512 * m1, .delta = 0 },
+    };
+    assert(nvn_uma_compute_heap_span(low_exp, 1, heap_base, heap_size, prev_lo, prev_hi, k16, max_buf, &span) == 1);
+    assert(span.wrap_lo == heap_base + 256 * m1);
+    assert(span.wrap_hi == prev_hi);
+    prev_lo = span.wrap_lo; prev_hi = span.wrap_hi;
+
+    // High-side expansion: new pool at heap_base + 7 GiB
+    const nvn_uma_range_t hi_exp[1] = {
+        { .lo = heap_base + 6 * g1, .hi = heap_base + 7 * g1 + 0x100ull, .delta = 0 },
+    };
+    assert(nvn_uma_compute_heap_span(hi_exp, 1, heap_base, heap_size, prev_lo, prev_hi, k16, max_buf, &span) == 1);
+    assert(span.wrap_lo == prev_lo);
+    assert(span.wrap_hi == heap_base + 7 * g1 + k16);
+    prev_lo = span.wrap_lo; prev_hi = span.wrap_hi;
+
+    // 3. Exceeding maxBufferLength -> clean fallback (both expansion and initial)
+    const nvn_uma_range_t over_exp[1] = {
+        { .lo = heap_base + 9 * g1, .hi = heap_base + heap_size, .delta = 0 },
+    };
+    // Union of [base+256MiB, base+9.15GiB) = ~8.90 GiB > 8.88 GiB max_buf -> fails cleanly
+    assert(nvn_uma_compute_heap_span(over_exp, 1, heap_base, heap_size, prev_lo, prev_hi, k16, max_buf, &span) == 0);
+    assert(span.fail_reason != NULL && strcmp(span.fail_reason, "exceeds_max_buf") == 0);
+    assert(span.wrap_size > max_buf);
+
+    // Initial span exceeding maxBufferLength -> fails cleanly
+    const nvn_uma_range_t wide_init[2] = {
+        { .lo = heap_base,          .hi = heap_base + 64 * m1,  .delta = 0 },
+        { .lo = heap_base + 9 * g1, .hi = heap_base + heap_size, .delta = 0 },
+    };
+    assert(nvn_uma_compute_heap_span(wide_init, 2, heap_base, heap_size, 0, 0, k16, max_buf, &span) == 0);
+    assert(span.fail_reason != NULL && strcmp(span.fail_reason, "exceeds_max_buf") == 0);
+
+    // No pools inside g_heap -> fails with no_heap_pools
+    const nvn_uma_range_t ext_only[1] = {
+        { .lo = 0x7000000000ull, .hi = 0x7000100000ull, .delta = 0 },
+    };
+    assert(nvn_uma_compute_heap_span(ext_only, 1, heap_base, heap_size, 0, 0, k16, max_buf, &span) == 0);
+    assert(span.fail_reason != NULL && strcmp(span.fail_reason, "no_heap_pools") == 0);
+    assert(span.covered == 0 && span.outside == 1);
+}
+
 int main(void) {
     assert(DMSH_UMA_ZERO_BYTES == 16384);
     assert(DMSH_UMA_HDR_OFF == DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY);
@@ -255,6 +357,7 @@ int main(void) {
     assert(NVN_UMA_MAX_L2_BLOCKS == 16384u);
     test_env_parse();
     test_mode1_single_pool();
+    test_mode1_bounded_heap_span();
     test_mode2_two_level_4k();
     printf("t_uma_mode: all passed\n");
     return 0;
