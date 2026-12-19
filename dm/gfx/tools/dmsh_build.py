@@ -982,6 +982,9 @@ def finish(key, w, j, c1):
     src = dmsh_agx.scalarize_dyn_cb(src)   # flatten dynamic constant-buffer vector subscripts (R6, dmsh_agx.py)
     src = dmsh_agx.strip_nan_uv(src)   # remove redundant isnan UV select guards (R4, dmsh_agx.py)
     src = dmsh_agx.strip_safe_ftz(src, f1_keep=j.get('f1_keep'))   # strip software FTZ guards only when f1_keep == 0 (R5, dmsh_agx.py)
+    if j['stage'] == 'ps' and os.environ.get('DMSH_HALF') == '1':   # opt-in narrow loop-surviving bounded half (R12, dmsh_half.py; default OFF until Phase 4 A/B)
+        import dmsh_half
+        src, _half_stats = dmsh_half.narrow_loop_surviving_half(src, max_fanout=6)
     res = json.load(open(os.path.join(w, key + '.res.json')))
     # The MSL s<n> number indexes the buffers in binding order, as in dmsh_reflect.reflect. The raw pool table is host data.
     read_only = {i for i, b in enumerate(sorted(res['sbufs'], key=lambda b: b['binding']))
