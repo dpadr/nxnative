@@ -7,6 +7,7 @@ register-pressure cliffs:
   - R4: strip_nan_uv() — remove redundant isnan UV coordinate select guards
   - R5: strip_safe_ftz() — strip software FTZ guards when f1_keep == 0
   - R6: scalarize_dyn_cb() — flatten dynamic constant-buffer vector subscripts
+  - M1: inline_spv_fp() — replace [[clang::optnone]] on spvFAdd/FSub/FMul with always_inline + fp contract(off)
   - CS-1: outline_dm_lg_trip() — outline cold dm_lg_cap abort path (>=2 loop sites)
   - CS-2: exclude_cas_retry_lg() — strip dm_lg_go from CAS spurious-retry loops
 """
@@ -335,3 +336,36 @@ def scalarize_dyn_cb(src: str) -> str:
         )
 
     return _RE_DYN_CB_SCALAR.sub(_repl, src)
+
+
+# M1: Replace [[clang::optnone]] on spvFAdd/spvFSub/spvFMul with
+# #pragma clang fp contract(off) + static inline __attribute__((always_inline))
+_RE_M1_SPV_FP = re.compile(
+    r"(?m)^(?P<tmpl>template<[^\n]+>\s*\n)?"
+    r"\[\[clang::optnone\]\]\s+"
+    r"(?P<ret>[^\n]+?)\s+"
+    r"(?P<name>spvF(?:Add|Sub|Mul))"
+    r"(?P<sig>\([^\n]*\)\s*\n\{[^{}]*\})"
+)
+
+
+def inline_spv_fp(src: str) -> str:
+    """M1: Inline [[clang::optnone]] spvFAdd/spvFSub/spvFMul with fp contract(off)."""
+    if "optnone" not in src or (
+        "spvFAdd" not in src and "spvFSub" not in src and "spvFMul" not in src
+    ):
+        return src
+
+    def _repl(m: re.Match[str]) -> str:
+        tmpl = m.group("tmpl") or ""
+        ret = m.group("ret").strip()
+        name = m.group("name")
+        sig = m.group("sig")
+        return (
+            "#pragma clang fp contract(off)\n"
+            f"{tmpl}"
+            f"static inline __attribute__((always_inline)) {ret} {name}{sig}\n"
+            "#pragma clang fp contract(on)"
+        )
+
+    return _RE_M1_SPV_FP.sub(_repl, src)

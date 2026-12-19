@@ -539,5 +539,48 @@ class TestIB5ReduxSync(unittest.TestCase):
         self.assertEqual(out2, src_pred)
 
 
+class TestInlineSpvFp(unittest.TestCase):
+    def test_rewrites_templated_and_plain_defs(self) -> None:
+        src = (
+            "template<typename T>\n"
+            "[[clang::optnone]] T spvFAdd(T l, T r)\n"
+            "{\n"
+            "    return l + r;\n"
+            "}\n"
+            "[[clang::optnone]] float spvFSub(float l, float r)\n"
+            "{\n"
+            "    return l - r;\n"
+            "}\n"
+            "template<typename T>\n"
+            "[[clang::optnone]] T spvFMul(T l, T r)\n"
+            "{\n"
+            "    return l * r;\n"
+            "}\n"
+        )
+        out = dmsh_agx.inline_spv_fp(src)
+        self.assertNotIn("[[clang::optnone]]", out)
+        self.assertEqual(out.count("#pragma clang fp contract(off)"), 3)
+        self.assertEqual(out.count("#pragma clang fp contract(on)"), 3)
+        self.assertIn("template<typename T>\nstatic inline __attribute__((always_inline)) T spvFAdd(T l, T r)", out)
+        self.assertIn("static inline __attribute__((always_inline)) float spvFSub(float l, float r)", out)
+        self.assertIn("template<typename T>\nstatic inline __attribute__((always_inline)) T spvFMul(T l, T r)", out)
+        # Idempotent
+        self.assertEqual(dmsh_agx.inline_spv_fp(out), out)
+
+    def test_leaves_other_optnone_and_non_optnone_untouched(self) -> None:
+        src = (
+            "template<typename T>\n"
+            "[[clang::optnone]] T spvFDiv(T l, T r)\n"
+            "{\n"
+            "    return l / r;\n"
+            "}\n"
+            "static inline float spvFAdd(float l, float r)\n"
+            "{\n"
+            "    return l + r;\n"
+            "}\n"
+        )
+        self.assertEqual(dmsh_agx.inline_spv_fp(src), src)
+
+
 if __name__ == "__main__":
     unittest.main()

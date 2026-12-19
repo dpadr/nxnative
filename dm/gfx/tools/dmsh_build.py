@@ -978,6 +978,7 @@ def finish(key, w, j, c1):
     try: src = dmsh_reflect.pool_arrays(src)   # handles traced to no slot read the pools the replay keeps (see pool_arrays)
     except ValueError as e: return 'pool rewrite failed', str(e)[:160], None
     src = dmsh_wide.wide_loads(src)   # storage words the translator split, read whole again (see dmsh_wide.py)
+    src = dmsh_agx.inline_spv_fp(src)   # replace [[clang::optnone]] on spvFAdd/FSub/FMul with always_inline + fp contract(off) (M1, dmsh_agx.py)
     src = dmsh_agx.scalarize_dyn_cb(src)   # flatten dynamic constant-buffer vector subscripts (R6, dmsh_agx.py)
     src = dmsh_agx.strip_nan_uv(src)   # remove redundant isnan UV select guards (R4, dmsh_agx.py)
     src = dmsh_agx.strip_safe_ftz(src, f1_keep=j.get('f1_keep'))   # strip software FTZ guards only when f1_keep == 0 (R5, dmsh_agx.py)
