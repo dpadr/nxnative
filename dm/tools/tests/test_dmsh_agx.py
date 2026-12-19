@@ -252,5 +252,36 @@ class TestMaxThreadsAttr(unittest.TestCase):
         self.assertEqual(dmsh_rewrite.max_threads(src, None), src)
 
 
+class TestCsLoopGuardPasses(unittest.TestCase):
+    CAP_DEF = (
+        "static inline __attribute__((always_inline)) bool dm_lg_cap(thread uint& n, device dm_loop_state& s, uint site)\n"
+        "{\n"
+        "    if (++n < 262144u) return true;\n"
+        "    atomic_fetch_min_explicit(&s.hit, site, memory_order_relaxed);\n"
+        "    atomic_store_explicit(s.abort, 1u, memory_order_relaxed);\n"
+        "    return false;\n"
+        "}\n"
+    )
+
+    def test_cs1_outlines_when_two_or_more_sites(self) -> None:
+        src = self.CAP_DEF + "while (dm_lg_cap(n1, s, 1u)) {}\nwhile (dm_lg_cap(n2, s, 2u)) {}\n"
+        out = dmsh_agx.outline_dm_lg_trip(src)
+        self.assertIn("static __attribute__((noinline)) bool dm_lg_trip(", out)
+        self.assertIn("dm_lg_trip(s, site)", out)
+
+    def test_cs1_skips_single_site(self) -> None:
+        src = self.CAP_DEF + "while (dm_lg_cap(n1, s, 1u)) {}\n"
+        self.assertEqual(dmsh_agx.outline_dm_lg_trip(src), src)
+
+    def test_cs2_strips_dm_lg_go_from_cas_retry(self) -> None:
+        src = (
+            "while ((!atomic_compare_exchange_weak_explicit(p, &e, v, mo, mo) && e == c)"
+            " && dm_lg_go(dm_lg, dm_loop, 3u) /* dm_loop_site 3 */);\n"
+        )
+        out = dmsh_agx.exclude_cas_retry_lg(src)
+        self.assertNotIn("dm_lg_go", out)
+        self.assertIn("atomic_compare_exchange_weak_explicit", out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,8 @@ register-pressure cliffs:
   - R4: strip_nan_uv() — remove redundant isnan UV coordinate select guards
   - R5: strip_safe_ftz() — strip software FTZ guards when f1_keep == 0
   - R6: scalarize_dyn_cb() — flatten dynamic constant-buffer vector subscripts
+  - CS-1: outline_dm_lg_trip() — outline cold dm_lg_cap abort path (>=2 loop sites)
+  - CS-2: exclude_cas_retry_lg() — strip dm_lg_go from CAS spurious-retry loops
 """
 from __future__ import annotations
 
@@ -232,6 +234,80 @@ def strip_safe_ftz(src: str, f1_keep: int | None = None) -> str:
             res = res_r5b
             changed = True
     return res if changed else src
+
+
+def _replace_fn_body(src: str, header_prefix: str, new_def: str) -> tuple[str, int]:
+    lines = src.splitlines()
+    out: list[str] = []
+    i = 0
+    n = 0
+    while i < len(lines):
+        if lines[i].startswith(header_prefix):
+            out.append(new_def)
+            i += 1
+            while i < len(lines) and lines[i] != "}":
+                i += 1
+            i += 1
+            n += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out) + ("\n" if src.endswith("\n") else ""), n
+
+
+def outline_dm_lg_trip(src: str, min_sites: int = 2) -> str:
+    """CS-1: Outline the cold `n == 262144u` abort path of `dm_lg_cap` into a noinline helper.
+
+    Gated to shaders with >= `min_sites` loop-guard call sites so single-loop
+    shaders avoid the AGX callee-save call-frame slot overhead.
+    """
+    if "bool dm_lg_cap(" not in src:
+        return src
+    sites = len(re.findall(r'\bdm_lg_(?:cap|go)\s*\(', src))
+    # Subtract the function definitions themselves (at most 1 each of cap/go)
+    defs = len(re.findall(r'\bbool\s+dm_lg_(?:cap|go)\s*\(', src))
+    if (sites - defs) < min_sites:
+        return src
+    new_cap = """static __attribute__((noinline)) bool dm_lg_trip(device dm_loop_state& s, uint site)
+{
+    atomic_fetch_min_explicit(&s.hit, site, memory_order_relaxed);
+    atomic_store_explicit(s.abort, 1u, memory_order_relaxed);
+    return false;
+}
+static inline __attribute__((always_inline)) bool dm_lg_cap(thread uint& n, device dm_loop_state& s, uint site)
+{
+    if (++n < 262144u) return true;
+    return (n == 262144u) ? dm_lg_trip(s, site) : false;
+}"""
+    res, n = _replace_fn_body(
+        src,
+        "static inline __attribute__((always_inline)) bool dm_lg_cap(",
+        new_cap,
+    )
+    return res if n else src
+
+
+_RE_CAS_LG_GO = re.compile(r'\s*&&\s*dm_lg_go\([^)]*\)(?:\s*/\*[^*]*\*/)?')
+
+
+def exclude_cas_retry_lg(src: str) -> str:
+    """CS-2: Strip `&& dm_lg_go(...)` from inner CAS spurious-retry loops."""
+    if "atomic_compare_exchange_weak_explicit(" not in src or "dm_lg_go(" not in src:
+        return src
+    lines = src.splitlines()
+    out: list[str] = []
+    changed = False
+    for l in lines:
+        if "atomic_compare_exchange_weak_explicit(" in l and "dm_lg_go(" in l:
+            nl = _RE_CAS_LG_GO.sub("", l)
+            if nl != l:
+                changed = True
+                out.append(nl)
+                continue
+        out.append(l)
+    if not changed:
+        return src
+    return "\n".join(out) + ("\n" if src.endswith("\n") else "")
 
 
 # R6: Scalar Dynamic CB Load on float4 CBs (fp|cp|vp)_c0..(fp|cp|vp)_c24
