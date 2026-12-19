@@ -12991,7 +12991,8 @@ enum {
     FN_UMA_SHIFT = 48,
 };
 #define FN_UMA_MASK (3ull << FN_UMA_SHIFT)
-#define FN_OFF_MASK ((uint64_t)FN_OFF_BITS | FN_UMA_MASK)
+#define FN_OFF_LG_INLINE (1ull << 50)
+#define FN_OFF_MASK ((uint64_t)FN_OFF_BITS | FN_UMA_MASK | FN_OFF_LG_INLINE)
 static inline uint64_t fn_off_blend(uint64_t mask, uint32_t bz, uint32_t rop) {
     return (mask & FN_OFF_MASK) | FN_SPEC_BZ | FN_SPEC_ROP | ((uint64_t)(bz & 0xffffu) << 8) | ((uint64_t)(rop & 0xffffffu) << 24);
 }
@@ -13411,6 +13412,7 @@ static id<MTLFunction> fn_load(id<MTLLibrary> lib, NSString *name, NSError **e) 
     if (fc[@"dm_sparse_off"]) fc_set_bool(cv, DMSH_SPARSE_OFF_FC, NO);
     if (fc[@"dm_sb_fits"]) fc_set_bool(cv, DMSH_SB_FITS_FC, NO);
     if (fc[@"dm_uma_mode"]) fc_set_uint(cv, DMSH_UMA_MODE_FC, 0u);
+    if (fc[@"dm_lg_inline"]) fc_set_bool(cv, DMSH_LG_INLINE_FC, NO);
     fc_set_mwa(cv, fc);
     return fn_spec(lib, name, cv, e);
 }
@@ -13452,7 +13454,7 @@ static FnOff *fn_off(id<MTLFunction> f, uint64_t off) {
     FnOffSet *set = objc_getAssociatedObject(fd, &g_fn_off_tag);
     if (!set) { set = [FnOffSet new]; objc_setAssociatedObject(fd, &g_fn_off_tag, set, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     FnOff *o = nil;
-    if (!(off & (FN_SPEC_BZ | FN_SPEC_ROP | FN_UMA_MASK))) {
+    if (!(off & (FN_SPEC_BZ | FN_SPEC_ROP | FN_UMA_MASK | FN_OFF_LG_INLINE))) {
         o = set->m[off & FN_OFF_BITS]; if (!o) o = set->m[off & FN_OFF_BITS] = [FnOff new];
     } else {
         if (!set->blend) set->blend = [NSMutableDictionary dictionary];
@@ -13479,7 +13481,8 @@ static FnOff *fn_off(id<MTLFunction> f, uint64_t off) {
         int bz_sp = (off & FN_SPEC_BZ) && fc[@"dm_bz_fc"], rop_sp = (off & FN_SPEC_ROP) && fc[@"dm_rop_fc"];
         uint32_t uma_mode = fn_off_uma(off);
         int uma_sp = uma_mode && fc[@"dm_uma_mode"];
-        if (!border && !bz0 && !pmark && !sparse && !sbf && !bz_sp && !rop_sp && !uma_sp) { o->none = 1; return nil; }
+        int lg_inl = (off & FN_OFF_LG_INLINE) && fc[@"dm_lg_inline"];
+        if (!border && !bz0 && !pmark && !sparse && !sbf && !bz_sp && !rop_sp && !uma_sp && !lg_inl) { o->none = 1; return nil; }
         if (!cv) { cv = [MTLFunctionConstantValues new]; fc_set_mwa(cv, fc); }
         if (border) fc_set_bool(cv, DMSH_BORDER_FC, YES);
         if (bz0) fc_set_bool(cv, DMSH_BIAS_Z0_FC, YES);
@@ -13489,6 +13492,7 @@ static FnOff *fn_off(id<MTLFunction> f, uint64_t off) {
         if (bz_sp) fc_set_uint(cv, DMSH_BLEND_ZERO_FC, fn_off_bz(off));
         if (rop_sp) fc_set_uint(cv, DMSH_BLEND_ROUND_FC, fn_off_rop(off));
         if (uma_sp) fc_set_uint(cv, DMSH_UMA_MODE_FC, uma_mode);
+        if (lg_inl) fc_set_bool(cv, DMSH_LG_INLINE_FC, YES);
         o->cv = cv; o->d4 = fn4_spec_desc(ld, cv);
         return o;
     }
@@ -20016,7 +20020,7 @@ static int fd_host_fc(MTL4FunctionDescriptor *fd) {
     // NOLINTNEXTLINE(clang-analyzer-nullability.NullablePassedToNonnull): the descriptor's name is set when it is made (fn4_note refuses a nil name, pre_fn takes the name its function was made from) and never changed
     NSDictionary *fc = [l.library newFunctionWithName:l.name].functionConstantsDictionary;
     if (!fc.count) return 0;
-    for (NSString *k in fc) if (![k isEqualToString:@"dm_border_off"] && ![k isEqualToString:@"dm_bz_fc"] && ![k isEqualToString:@"dm_rop_fc"] && ![k isEqualToString:@"dm_pool_mark_off"] && ![k isEqualToString:@"dm_sparse_off"] && ![k isEqualToString:@"dm_sb_fits"] && ![k isEqualToString:@"dm_mwa3_fc"] && ![k isEqualToString:@"dm_uma_mode"]) return 0;
+    for (NSString *k in fc) if (![k isEqualToString:@"dm_border_off"] && ![k isEqualToString:@"dm_bz_fc"] && ![k isEqualToString:@"dm_rop_fc"] && ![k isEqualToString:@"dm_pool_mark_off"] && ![k isEqualToString:@"dm_sparse_off"] && ![k isEqualToString:@"dm_sb_fits"] && ![k isEqualToString:@"dm_mwa3_fc"] && ![k isEqualToString:@"dm_uma_mode"] && ![k isEqualToString:@"dm_lg_inline"]) return 0;
     return 1;
 }
 static id<MTLComputePipelineState> cps_new_b_a(id<MTLFunction> f, uint64_t off, NSError **e, int *archived_out) {   // off: without the border corrections (fn_off), the common dispatch's
@@ -20715,8 +20719,33 @@ static inline int sb_checked_need3(NvShader *a, NvShader *b, NvShader *c) {
 static inline int sb_checked_need(NvShader *vs, NvShader *fs) {
     return sb_checked_need3(NULL, vs, fs);
 }
+// Compute loop-guard abort poll inlining (DMSH_LG_INLINE_FC = 237): on by default on Apple9 and earlier (M1-M4) to eliminate the noinline ABI call spill;
+// off by default on Apple10+ (M5/M6) where inline atomic loads in loops with device writes can trigger a Metal compiler quadratic slowdown.
+// DM_NVN_LG_INLINE=auto|0|off|1|on|ab.
+static int lg_inline_mode(void) {
+    static int m = -1;
+    if (m < 0) {
+        const char *e = getenv("DM_NVN_LG_INLINE");
+        const char *mode_str = "auto";
+        if (!e || !*e || !strcmp(e, "auto")) {
+            m = (g_dev && ![g_dev supportsFamily:MTLGPUFamilyApple10]) ? 1 : 0;
+        } else if (!strncmp(e, "ab", 2)) {
+            m = sw_mode("DM_NVN_LG_INLINE", 0);
+            mode_str = e;
+        } else if (!strcmp(e, "0") || !strcmp(e, "off")) {
+            m = 0; mode_str = e;
+        } else if (!strcmp(e, "1") || !strcmp(e, "on")) {
+            m = 1; mode_str = e;
+        } else {
+            m = atoi(e) ? 1 : 0; mode_str = e;
+        }
+        MLOG("[nvn] lg_inline=%s (mode=%s)", m >= 2 ? "ab" : (m ? "1" : "0"), mode_str);
+    }
+    return m;
+}
+static inline int lg_inline_on(void) { return sw_on(lg_inline_mode()); }
 static inline uint64_t cps_off(NvShader *cs, int border, int pmark, int sparse) {
-    return (border ? 0ull : FN_OFF_BORDER) | (pmark && cs->rf.tex_pool ? FN_OFF_POOL_MARK : 0ull) | (sparse ? 0ull : FN_OFF_SPARSE) | (sb_checked_need(NULL, cs) ? 0ull : FN_OFF_SB) | ((uint64_t)(uma_mode_for_pair(cs, nil) & 3u) << FN_UMA_SHIFT);
+    return (border ? 0ull : FN_OFF_BORDER) | (pmark && cs->rf.tex_pool ? FN_OFF_POOL_MARK : 0ull) | (sparse ? 0ull : FN_OFF_SPARSE) | (sb_checked_need(NULL, cs) ? 0ull : FN_OFF_SB) | ((uint64_t)(uma_mode_for_pair(cs, nil) & 3u) << FN_UMA_SHIFT) | (lg_inline_on() ? FN_OFF_LG_INLINE : 0ull);
 }
 // Early tests can count a discarded fragment or update its attachments before the discard.
 // With only a read-only depth comparison and no observed query, its rejection is invisible to the game.

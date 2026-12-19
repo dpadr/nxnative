@@ -271,3 +271,7 @@
 #define DMSH_LOOP_SLOT 28
 #define DMSH_LOOP_BYTES 16
 #define DMSH_LOOP_HIT 8
+// Compute loop-guard abort poll inlining function constant (bool, compute shaders with loop_guard, dmsh_rewrite.py loop_guard):
+// true inlines the relaxed atomic_load_explicit(s.abort) into dm_lg_go (eliminating the noinline ABI call spill on Apple9 and earlier);
+// false or undefined keeps the static __attribute__((noinline)) dm_lg_read_abort helper (M5/M6 Apple10+ workaround for quadratic loop slowdown).
+#define DMSH_LG_INLINE_FC 237

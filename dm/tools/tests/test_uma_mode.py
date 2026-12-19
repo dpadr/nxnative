@@ -564,5 +564,36 @@ class SparseStorageInlineTests(unittest.TestCase):
         self.assertEqual(dmsh_rewrite.sparse_storage_inline(out, stage='ms'), out)
 
 
+LOOP_GUARD_MSL = """#include <metal_stdlib>
+using namespace metal;
+
+kernel void main0(device uint* out [[buffer(0)]], uint gid [[thread_position_in_grid]])
+{
+    uint acc = 0u;
+    for (uint i = 0u; i < 64u; ++i)
+    {
+        acc += out[i];
+    }
+    out[gid] = acc;
+}
+"""
+
+
+class LoopGuardInlineTests(unittest.TestCase):
+    def test_loop_guard_emits_fc237_and_keeps_noinline_helper(self):
+        out, sites = dmsh_rewrite.compute_loops(LOOP_GUARD_MSL)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual(abi.LG_INLINE_FC, 237)
+        self.assertIn(f'constant bool dm_lg_inline [[function_constant({abi.LG_INLINE_FC})]];', out)
+        self.assertIn('static __attribute__((noinline)) uint dm_lg_read_abort(device atomic_uint* abort)', out)
+        self.assertIn('if ((n & 1023u) != 0u) return true;', out)
+        self.assertIn(
+            'return (is_function_constant_defined(dm_lg_inline) && dm_lg_inline)\n'
+            '        ? (atomic_load_explicit(s.abort, memory_order_relaxed) == 0u)\n'
+            '        : (dm_lg_read_abort(s.abort) == 0u);',
+            out,
+        )
+
+
 if __name__ == '__main__':
     unittest.main()
