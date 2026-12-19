@@ -11,6 +11,7 @@ sys.path.insert(0, str(TOOLS_DIR))
 
 import dmsh_agx  # noqa: E402
 import dmsh_half  # noqa: E402
+import dmsh_rewrite  # noqa: E402
 
 
 class TestScalarizeDynCB(unittest.TestCase):
@@ -187,6 +188,19 @@ class TestNarrowLoopSurvivingHalf(unittest.TestCase):
         self.assertFalse(st["applied"])
         self.assertEqual(st["skip_reason"], "no_loops")
         self.assertEqual(out, src)
+
+
+class TestMaxThreadsAttr(unittest.TestCase):
+    def test_emits_for_small_static_workgroup(self) -> None:
+        src = "kernel void main0(uint3 tid [[thread_position_in_grid]]) {}\n"
+        out = dmsh_rewrite.max_threads(src, [8, 8, 1])
+        self.assertTrue(out.startswith("[[max_total_threads_per_threadgroup(64)]]\nkernel void main0("))
+
+    def test_emits_for_1024_and_skips_over_limit(self) -> None:
+        src = "kernel void main0() {}\n"
+        self.assertIn("[[max_total_threads_per_threadgroup(1024)]]\n", dmsh_rewrite.max_threads(src, [32, 32, 1]))
+        self.assertEqual(dmsh_rewrite.max_threads(src, [32, 32, 2]), src)
+        self.assertEqual(dmsh_rewrite.max_threads(src, None), src)
 
 
 if __name__ == "__main__":
