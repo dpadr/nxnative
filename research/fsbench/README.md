@@ -53,6 +53,8 @@ A scene needs one dumped draw of the shader:
 
 A block that was not dumped falls back to the same slot of another dumped draw of the pass, or failing that of the frame, and `scene` says which file it used. Game data (logs, dumps, scenes, shader sources) stays in the game's work folder, never in this repository.
 
+> **Note:** Do not use `DM_NVN_CAPTURE` for `fsbench` scenes — `DM_NVN_CAPTURE` targets full-frame `nvn_replay`, and its format 1 rejects games that submit on multiple logical NVN queues (such as PRAGMATA / RE Engine). `DM_NVN_PASSDUMP` + `DM_NVN_PASSDUMP_ALL=1` + `DM_NVN_CBDUMP` works across single- and multi-queue games for both `fsbench.py scene` (PS) and `fsbench.py cscene` (CS).
+
 ## The scene file
 
 `scene.json` is written by `fsbench.py scene`. It can also be written by hand.
