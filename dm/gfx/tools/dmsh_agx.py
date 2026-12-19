@@ -50,9 +50,8 @@ def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
     """R1/R2: Simplify SSBO select/ternary bounds checks and (fp|cp|vp)_c25 dynamic CB bounds checks.
 
     On high-SSBO-density shaders (> `ssbo_fc223_threshold` SSBO loads), gates off
-    both `dm_sb_fits_on` (FC 223) and the R1 SSBO bounds-check strips together so
-    AGX -O1 keeps the bounds-check branch as a scheduling fence (eliminating the
-    SR 0->848B blowup and remaining 15 SR spill outliers observed in Phase 3.8A).
+    `dm_sb_fits_on` (FC 223) while keeping R1 scalar SSBO stripping active
+    (matching Phase 3.8A `exact_plus_R5b` which killed +45.5% real PS spill).
     """
     if (
         "fp_s" not in src
@@ -77,41 +76,39 @@ def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
     removed_dmw_in = False
 
     c27_bools: set[str] = set()
-    if not gate_high_ssbo:
-        for l in lines:
-            mc = _RE_C27_BOOL.match(l)
-            if mc:
-                c27_bools.add(mc.group(1))
+    for l in lines:
+        mc = _RE_C27_BOOL.match(l)
+        if mc:
+            c27_bools.add(mc.group(1))
 
     for l in lines:
-        if not gate_high_ssbo:
-            if _RE_DMW_IN.match(l):
-                removed_dmw_in = True
-                continue
-            m = _RE_DMW_WIDE_BOTH.match(l)
-            if m:
-                dmw_wide += 1
-                out.append(f"{m.group(1)}{m.group(2)};")
-                continue
-            if "fp_s" in l or "cp_s" in l or "vp_s" in l:
-                if ": 0u" in l:
-                    nl, n = _RE_SCALAR_SSBO_TERN.subn(r"\2\3\4", l)
-                    if n:
-                        tern_ssbo += n
-                        l = nl
-                if "select(0u," in l:
-                    nl, n = _RE_SCALAR_SSBO_SEL.subn(r"\1\3\4", l)
-                    if n:
-                        sel_ssbo += n
-                        l = nl
-                    if "select(0u," in l and c27_bools:
-                        def _repl_s2(m2: re.Match[str]) -> str:
-                            nonlocal sel_ssbo
-                            if m2.group(2) in c27_bools:
-                                sel_ssbo += 1
-                                return m2.group(1)
-                            return m2.group(0)
-                        l = _RE_SCALAR_SSBO_SEL2.sub(_repl_s2, l)
+        if _RE_DMW_IN.match(l):
+            removed_dmw_in = True
+            continue
+        m = _RE_DMW_WIDE_BOTH.match(l)
+        if m:
+            dmw_wide += 1
+            out.append(f"{m.group(1)}{m.group(2)};")
+            continue
+        if "fp_s" in l or "cp_s" in l or "vp_s" in l:
+            if ": 0u" in l:
+                nl, n = _RE_SCALAR_SSBO_TERN.subn(r"\2\3\4", l)
+                if n:
+                    tern_ssbo += n
+                    l = nl
+            if "select(0u," in l:
+                nl, n = _RE_SCALAR_SSBO_SEL.subn(r"\1\3\4", l)
+                if n:
+                    sel_ssbo += n
+                    l = nl
+                if "select(0u," in l and c27_bools:
+                    def _repl_s2(m2: re.Match[str]) -> str:
+                        nonlocal sel_ssbo
+                        if m2.group(2) in c27_bools:
+                            sel_ssbo += 1
+                            return m2.group(1)
+                        return m2.group(0)
+                    l = _RE_SCALAR_SSBO_SEL2.sub(_repl_s2, l)
         if "fp_c25" in l or "cp_c25" in l or "vp_c25" in l:
             mc = _RE_C25_FITS.match(l)
             if mc:

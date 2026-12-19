@@ -64,9 +64,9 @@ class TestScalarizeDynCB(unittest.TestCase):
         out = dmsh_agx.bounds_spec_ssbo_cb(src)
         self.assertIn("constant bool dm_sb_fits [[function_constant(223)]];", out)
         self.assertIn("constant bool dm_sb_fits_on = false; /* gated: high SSBO density */", out)
-        # Unified >16 SSBO gate keeps R1 SSBO check intact while still simplifying c25_fits
-        self.assertIn("vp_c27", out)
-        self.assertIn("uint _6 = _5 ? (*spvDescriptorSet0.vp_s0)._m0[_5 ? _4 : 0] : 0u;", out)
+        # R1 scalar SSBO strip stays active while dm_sb_fits_on is gated off on >16 SSBO shaders
+        self.assertNotIn("vp_c27", out)
+        self.assertIn("uint _6 = (*spvDescriptorSet0.vp_s0)._m0[_4];", out)
         self.assertIn("bool _9 = true;", out)
 
 
@@ -189,9 +189,9 @@ class TestBoundsSpecSsboCb(unittest.TestCase):
         out = dmsh_agx.bounds_spec_ssbo_cb(src)
         self.assertIn("constant bool dm_sb_fits [[function_constant(223)]];", out)
         self.assertIn("constant bool dm_sb_fits_on = false; /* gated: high SSBO density */", out)
-        # Unified >16 SSBO gate keeps R1 SSBO check intact while still simplifying c25_fits
-        self.assertIn("cp_c27", out)
-        self.assertIn("uint _6 = _5 ? (*spvDescriptorSet0.cp_s0)._m0[_5 ? _4 : 0] : 0u;", out)
+        # R1 scalar SSBO strip stays active while dm_sb_fits_on is gated off on >16 SSBO shaders
+        self.assertNotIn("cp_c27", out)
+        self.assertIn("uint _6 = (*spvDescriptorSet0.cp_s0)._m0[_4];", out)
         self.assertIn("bool _9 = true;", out)
 
     def test_cp_ssbo_low_density_stripped(self) -> None:
