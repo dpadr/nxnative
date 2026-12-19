@@ -42,6 +42,32 @@ class TestScalarizeDynCB(unittest.TestCase):
             "float v = ((constant float*)(*spvDescriptorSet0.cp_c5)._m0)[((uint(_10)) << 2u) | (uint(_11) & 3u)];\n",
         )
 
+    def test_vp_cb_rewritten(self) -> None:
+        src = "float v = (*spvDescriptorSet0.vp_c2)._m0[_10][_11];\n"
+        out = dmsh_agx.scalarize_dyn_cb(src)
+        self.assertEqual(
+            out,
+            "float v = ((constant float*)(*spvDescriptorSet0.vp_c2)._m0)[((uint(_10)) << 2u) | (uint(_11) & 3u)];\n",
+        )
+
+
+    def test_vp_ssbo_and_c25_and_high_ssbo_gate(self) -> None:
+        loads = "".join(f"uint _v{i} = (*spvDescriptorSet0.vp_s0)._m0[{i}u];\n" for i in range(17))
+        src = (
+            "constant bool dm_sb_fits [[function_constant(223)]];\n"
+            "constant bool dm_sb_fits_on = is_function_constant_defined(dm_sb_fits) ? dm_sb_fits : false;\n"
+            "bool _5 = (_4 + (*spvDescriptorSet0.vp_c27)._m0[0].x) < (*spvDescriptorSet0.vp_c27)._m0[0].y;\n"
+            "uint _6 = _5 ? (*spvDescriptorSet0.vp_s0)._m0[_5 ? _4 : 0] : 0u;\n"
+            "bool _9 = uint(_8) < ((*spvDescriptorSet0.vp_c25)._m0[0].x >> 4u);\n"
+            + loads
+        )
+        out = dmsh_agx.bounds_spec_ssbo_cb(src)
+        self.assertIn("constant bool dm_sb_fits [[function_constant(223)]];", out)
+        self.assertIn("constant bool dm_sb_fits_on = false; /* gated: high SSBO density */", out)
+        self.assertNotIn("vp_c27", out)
+        self.assertIn("uint _6 = (*spvDescriptorSet0.vp_s0)._m0[_4];", out)
+        self.assertIn("bool _9 = true;", out)
+
 
 class TestStripNanUV(unittest.TestCase):
     def test_vector_select(self) -> None:
