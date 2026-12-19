@@ -81,5 +81,44 @@ class TestStripSafeFTZ(unittest.TestCase):
         self.assertEqual(dmsh_agx.strip_safe_ftz(src, f1_keep=0), "float _3 = _0;\n")
 
 
+class TestBoundsSpecSsboCb(unittest.TestCase):
+    def test_select_and_ternary_ssbo_with_dead_c27(self) -> None:
+        src = (
+            "bool _5 = (_4 + (*spvDescriptorSet0.fp_c27)._m0[0].x) < (*spvDescriptorSet0.fp_c27)._m0[0].y;\n"
+            "uint _6 = _5 ? (*spvDescriptorSet0.fp_s0)._m0[_5 ? _4 : 0] : 0u;\n"
+            "uint _7 = select(0u, (*spvDescriptorSet0.fp_s0)._m0[_5 ? _4 : 0], _5);\n"
+        )
+        out = dmsh_agx.bounds_spec_ssbo_cb(src)
+        self.assertNotIn("fp_c27", out)
+        self.assertIn("uint _6 = (*spvDescriptorSet0.fp_s0)._m0[_4];", out)
+        self.assertIn("uint _7 = (*spvDescriptorSet0.fp_s0)._m0[_4];", out)
+
+    def test_sel_ssbo2_uses_c27_bool(self) -> None:
+        src = (
+            "bool _5 = (_4 + (*spvDescriptorSet0.fp_c27)._m0[0].x) < (*spvDescriptorSet0.fp_c27)._m0[0].y;\n"
+            "uint _7 = select(0u, (*spvDescriptorSet0.fp_s0)._m0[_4], _5);\n"
+        )
+        out = dmsh_agx.bounds_spec_ssbo_cb(src)
+        self.assertNotIn("fp_c27", out)
+        self.assertIn("uint _7 = (*spvDescriptorSet0.fp_s0)._m0[_4];", out)
+
+    def test_c25_fits(self) -> None:
+        src = "bool _9 = uint(_8) < ((*spvDescriptorSet0.fp_c25)._m0[0].x >> 4u);\n"
+        self.assertEqual(dmsh_agx.bounds_spec_ssbo_cb(src), "bool _9 = true;\n")
+
+    def test_gates_fc223_on_high_ssbo_density(self) -> None:
+        loads = "".join(f"uint _v{i} = (*spvDescriptorSet0.fp_s0)._m0[{i}u];\n" for i in range(17))
+        fc = "constant bool dm_sb_fits [[function_constant(223)]];\n"
+        out = dmsh_agx.bounds_spec_ssbo_cb(fc + loads)
+        self.assertNotIn("function_constant(223)", out)
+        self.assertIn("constant bool dm_sb_fits = false;", out)
+
+    def test_keeps_fc223_on_low_ssbo_density(self) -> None:
+        loads = "".join(f"uint _v{i} = (*spvDescriptorSet0.fp_s0)._m0[{i}u];\n" for i in range(4))
+        fc = "constant bool dm_sb_fits [[function_constant(223)]];\n"
+        out = dmsh_agx.bounds_spec_ssbo_cb(fc + loads)
+        self.assertIn("function_constant(223)", out)
+
+
 if __name__ == "__main__":
     unittest.main()

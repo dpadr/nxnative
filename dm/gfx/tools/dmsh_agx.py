@@ -3,13 +3,131 @@
 
 Clean, bit-exact post-SPIRV-Cross rewrites targeting Apple M-series AGX
 register-pressure cliffs:
-  - R6: scalarize_dyn_cb() — flatten dynamic constant-buffer vector subscripts
+  - R1/R2: bounds_spec_ssbo_cb() — SSBO select/ternary bounds-spec, c25_fits, and high-SSBO FC 223 gate
   - R4: strip_nan_uv() — remove redundant isnan UV coordinate select guards
   - R5: strip_safe_ftz() — strip software FTZ guards when f1_keep == 0
+  - R6: scalarize_dyn_cb() — flatten dynamic constant-buffer vector subscripts
 """
 from __future__ import annotations
 
 import re
+
+# R1: Both constant and const device _dmw wide loads + select(0u, fp_sN._m0[...], _B) + ternary SSBO
+_RE_DMW_WIDE_BOTH = re.compile(
+    r'^(\s*packed_uint[234]\s+_dmw\d+\s*=\s*)_dmw\d+_in\s*\?\s*'
+    r'(\*\((?:constant|const\s+device)\s+packed_uint[234]\*\)&\(\*spvDescriptorSet0\.fp_s\d+\)\._m0\[[^\]]+\])\s*:\s*'
+    r'packed_uint[234]\(.*\);$'
+)
+_RE_DMW_IN = re.compile(r'^\s*bool\s+_dmw\d+_in\s*=.*fp_c27.*;$')
+_RE_SCALAR_SSBO_TERN = re.compile(
+    r'(_\d+)\s*\?\s*(\(\*spvDescriptorSet0\.fp_s\d+\)\._m0\[)\1\s*\?\s*([^\]:]+?)\s*:\s*0(\])\s*:\s*0u'
+)
+_RE_SCALAR_SSBO_SEL = re.compile(
+    r'select\(\s*0u\s*,\s*(\(\*spvDescriptorSet0\.fp_s\d+\)\._m0\[)(_\d+)\s*\?\s*([^\]:]+?)\s*:\s*0(\])\s*,\s*\2\s*\)'
+)
+_RE_SCALAR_SSBO_SEL2 = re.compile(
+    r'select\(\s*0u\s*,\s*(\(\*spvDescriptorSet0\.fp_s\d+\)\._m0\[[^\]]+\])\s*,\s*(_\d+)\s*\)'
+)
+_RE_C27_BOOL = re.compile(
+    r'^\s*bool\s+(_\d+)\s*=\s*\(.*fp_c27.*\)\s*<\s*\(\*spvDescriptorSet0\.fp_c27\).*;$'
+)
+# R2: Dynamic CB bounds-spec (fp_c25)
+_RE_C25_FITS = re.compile(
+    r'^(\s*bool\s+_\d+\s*=\s*)uint\([^)]+\)\s*<\s*\(\(\*spvDescriptorSet0\.fp_c25\)\._m0\[\d+\]\.[xyzw]\s*>>\s*4u\);$'
+)
+_RE_SSBO_LOAD = re.compile(r'\(\*spvDescriptorSet0\.fp_s\d+\)\._m0\[')
+_RE_DM_SB_FITS_FC = re.compile(
+    r'(constant\s+bool\s+dm_sb_fits\s*\[\[function_constant\(223\)\]\])'
+)
+
+
+def is_high_ssbo_density(src: str, threshold: int = 16) -> bool:
+    """True when a shader has > threshold SSBO loads (triggers AGX -O1 FC 223 spill blowup)."""
+    return len(_RE_SSBO_LOAD.findall(src)) > threshold
+
+
+def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
+    """R1/R2: Simplify SSBO select/ternary bounds checks and fp_c25 dynamic CB bounds checks.
+
+    Also gates off `dm_sb_fits` (FC 223) specialization on high-SSBO-density shaders
+    (> `ssbo_fc223_threshold` SSBO loads) to prevent the SR 0->848B register-spill
+    blowup observed in T-401 Phase 2.5.
+    """
+    if "fp_s" not in src and "fp_c25" not in src and "fp_c27" not in src and "dm_sb_fits" not in src:
+        return src
+    lines = src.splitlines()
+    out: list[str] = []
+    dmw_wide = 0
+    tern_ssbo = 0
+    sel_ssbo = 0
+    c25_fits = 0
+    removed_dmw_in = False
+
+    c27_bools: set[str] = set()
+    for l in lines:
+        mc = _RE_C27_BOOL.match(l)
+        if mc:
+            c27_bools.add(mc.group(1))
+
+    for l in lines:
+        if _RE_DMW_IN.match(l):
+            removed_dmw_in = True
+            continue
+        m = _RE_DMW_WIDE_BOTH.match(l)
+        if m:
+            dmw_wide += 1
+            out.append(f"{m.group(1)}{m.group(2)};")
+            continue
+        if "fp_s" in l:
+            if ": 0u" in l:
+                nl, n = _RE_SCALAR_SSBO_TERN.subn(r"\2\3\4", l)
+                if n:
+                    tern_ssbo += n
+                    l = nl
+            if "select(0u," in l:
+                nl, n = _RE_SCALAR_SSBO_SEL.subn(r"\1\3\4", l)
+                if n:
+                    sel_ssbo += n
+                    l = nl
+                if "select(0u," in l and c27_bools:
+                    def _repl_s2(m2: re.Match[str]) -> str:
+                        nonlocal sel_ssbo
+                        if m2.group(2) in c27_bools:
+                            sel_ssbo += 1
+                            return m2.group(1)
+                        return m2.group(0)
+                    l = _RE_SCALAR_SSBO_SEL2.sub(_repl_s2, l)
+        if "fp_c25" in l:
+            mc = _RE_C25_FITS.match(l)
+            if mc:
+                c25_fits += 1
+                out.append(f"{mc.group(1)}true;")
+                continue
+        out.append(l)
+
+    if dmw_wide or tern_ssbo or sel_ssbo:
+        txt = "\n".join(out)
+        used: dict[str, int] = {}
+        for v in re.findall(r'\b(_\d+)\b', txt):
+            used[v] = used.get(v, 0) + 1
+        out2: list[str] = []
+        for l in out:
+            m = _RE_C27_BOOL.match(l)
+            if m and used.get(m.group(1), 0) == 1:
+                continue
+            out2.append(l)
+        out = out2
+
+    res = "\n".join(out) + ("\n" if src.endswith("\n") else "")
+    if not (dmw_wide or tern_ssbo or sel_ssbo or c25_fits or removed_dmw_in):
+        res = src
+
+    # Gate dm_sb_fits (FC 223) off on high-SSBO-density pipelines so AGX -O1
+    # keeps the bounds-check branch as a scheduling fence (fixes SR 0->848B blowup).
+    if "dm_sb_fits" in res and is_high_ssbo_density(res, ssbo_fc223_threshold):
+        res = _RE_DM_SB_FITS_FC.sub(r"constant bool dm_sb_fits = false; /* gated: high SSBO density */", res)
+    return res
+
 
 # R4: Redundant isnan UV coordinate select guards
 _RE_NAN_SEL_VEC = re.compile(r'select\((_\d+),\s*float[234]\(0\.0\),\s*isnan\(\1\)\)')
