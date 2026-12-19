@@ -363,6 +363,27 @@ class TestLoopPassesR10R11(unittest.TestCase):
         self.assertFalse(st["r11_applied"])
         self.assertEqual(out, src)
 
+    def test_r11_skips_transitive_unpacked_loop_live_tex(self) -> None:
+        src = (
+            "fragment main0_out main0() {\n"
+            "  float4 _10 = tex.sample(s, uv);\n"
+            "  float _11 = _10.x;\n"
+            "  float _12 = _10.w * 2.0;\n"
+            "  float _acc = 0.0;\n"
+            "  do\n"
+            "  {\n"
+            "    _acc = _acc + _11;\n"
+            "  } while (_acc < 4.0);\n"
+            "  out.c = _12 + _acc;\n"
+            "  return out;\n"
+            "}\n"
+        )
+        # `_11` (from `_10.x`) is loop_live, so `_10` is transitively needed by LOOP;
+        # `_12` (from `_10.w`) must NOT duplicate `_10`'s texture sample.
+        out, st = dmsh_loop.sink_post_loop_defs(src)
+        self.assertEqual(st.get("dup_tex", 0), 0)
+        self.assertNotIn("tex.sample", out.split("while")[1])
+
 
 if __name__ == "__main__":
     unittest.main()

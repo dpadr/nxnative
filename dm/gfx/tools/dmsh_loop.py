@@ -425,6 +425,24 @@ def sink_post_loop_defs(
     if len(only_after) < min_only_after:
         return src, {"r11_applied": False, "reason": "few_only_after", "only_after": len(only_after)}
 
+    # Transitive closure: which PRE textures are needed by any `loop_live` variable
+    # (catches unpacked `.x/.y/.z/.w` consumers of pre-loop `.sample()` results).
+    loop_needed_units: set[int] = set()
+    q_live = list(loop_live)
+    seen_live: set[str] = set()
+    while q_live:
+        lv = q_live.pop()
+        if lv in seen_live:
+            continue
+        seen_live.add(lv)
+        for ui in var_to_units.get(lv, ()):
+            if ui not in loop_needed_units:
+                loop_needed_units.add(ui)
+                for dep in u_uses[ui]:
+                    if dep not in seen_live:
+                        q_live.append(dep)
+    loop_live_texs = {tx for ui in loop_needed_units for tx in u_texs[ui]}
+
     def get_slice(t_var: str):
         sel: set[int] = set()
         q = [t_var]
@@ -471,9 +489,9 @@ def sink_post_loop_defs(
             return None
         n_lines = sum(pre_units[ui][1] - pre_units[ui][0] for ui in sel)
         texs = {tx for ui in sel for tx in u_texs[ui]}
-        # True-sink gate: reject any slice containing a texture variable live in LOOP
-        # or any unit with a texture op that also defines a variable live in LOOP.
-        dup_live_tex = sum(1 for tx in texs if tx in loop_live)
+        # True-sink gate: reject any slice containing a texture transitively needed by LOOP
+        # (including unpacked .x/.y/.z/.w consumers) or defining a loop_live var alongside a tex op.
+        dup_live_tex = len(texs & loop_live_texs)
         dup_live_tex += sum(1 for ui in sel if u_texs[ui] and (u_defs[ui] & loop_live))
         if dup_live_tex > 0:
             return None
