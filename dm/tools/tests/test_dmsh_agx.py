@@ -10,6 +10,7 @@ TOOLS_DIR = pathlib.Path(__file__).resolve().parents[2] / "gfx" / "tools"
 sys.path.insert(0, str(TOOLS_DIR))
 
 import dmsh_agx  # noqa: E402
+import dmsh_idioms  # noqa: E402
 import dmsh_loop  # noqa: E402
 import dmsh_rewrite  # noqa: E402
 
@@ -347,6 +348,195 @@ class TestLoopPassesR10R11(unittest.TestCase):
         out, st = dmsh_loop.sink_post_loop_defs(src)
         self.assertEqual(st.get("dup_tex", 0), 0)
         self.assertNotIn("tex.sample", out.split("while")[1])
+
+
+def _make_redux_chain(op: str, ident: str, atype: str = "int", val: str = "_v", bal_used: bool = False) -> str:
+    """Build a synthetic 32-lane REDUX.SYNC linear shuffle chain."""
+    lines = [
+        "    uint _100 = dm_mwa_ballot(true, gl_SubgroupInvocationID).x;",
+        f"    float _200 = spvSubgroupShuffle({val}, 0u);",
+        "    int _300 = int(_100) & 1;",
+        "    bool _400 = _300 != 0;",
+        f"    {atype} _500 = {'uint(' if atype == 'uint' else ''}_400 ? as_type<int>(_200) : {ident}{')' if atype == 'uint' else ''};",
+    ]
+    prev = "_500"
+    for k in range(1, 32):
+        sk, tk, shk, bk, pk, ak = (
+            f"_{200 + k}", f"_{600 + k}", f"_{700 + k}",
+            f"_{300 + k}", f"_{400 + k}", f"_{500 + k}",
+        )
+        if op == "or":
+            expr, ttype = f"{prev} | as_type<int>({sk})", "int"
+        elif op == "and":
+            expr, ttype = f"{prev} & as_type<int>({sk})", "int"
+        elif op == "xor":
+            expr, ttype = f"{prev} ^ as_type<int>({sk})", "int"
+        elif op == "add":
+            expr, ttype = f"int(uint({prev}) + uint(as_type<int>({sk})))", "int"
+        elif op == "min":
+            expr, ttype = f"min({prev}, as_type<uint>({sk}))", "uint"
+        elif op == "max":
+            expr, ttype = f"max({prev}, as_type<uint>({sk}))", "uint"
+        else:
+            raise ValueError(op)
+        lines.extend([
+            f"    float {sk} = spvSubgroupShuffle({val}, {k}u);",
+            f"    {ttype} {tk} = {expr};",
+            f"    uint {shk} = uint(int(uint(int(_100)) >> uint({k})));",
+            f"    int {bk} = int({shk}) & 1;",
+            f"    bool {pk} = {bk} != 0;",
+        ])
+        if atype == "uint" and k < 31:
+            lines.append(f"    uint {ak} = uint({pk} ? int({tk}) : int({prev}));")
+        elif atype == "uint" and k == 31:
+            lines.append(f"    int {ak} = {pk} ? int({tk}) : int({prev});")
+        else:
+            lines.append(f"    int {ak} = {pk} ? {tk} : {prev};")
+        prev = ak
+    if bal_used:
+        lines.append("    int _use_bal = popcount(int(_100));")
+    lines.append(f"    int _out = {prev};")
+    return "\n".join(lines) + "\n"
+
+
+class TestIB3ConstShfl(unittest.TestCase):
+    def test_bfly_quad_idx_simd_and_up_simd(self) -> None:
+        src = (
+            "static inline __attribute__((always_inline))\n"
+            "int _171(thread const int& _1, thread const int& _2, thread const int& _3, thread int& _4, thread uint& gl_SubgroupInvocationID)\n"
+            "{\n"
+            "    int _5 = _2 & 31;\n"
+            "    int _6 = _3 & 31;\n"
+            "    int _7 = int(uint(int(uint(_3) >> uint(8)))) & 31;\n"
+            "    float _10 = as_type<float>(gl_SubgroupInvocationID);\n"
+            "    int _8 = as_type<int>(_10);\n"
+            "    int _9 = as_type<int>(_10) ^ _5;\n"
+            "    bool _100 = uint(_9) <= uint((_6 & ~_7) | (_8 & _7));\n"
+            "    _4 = _100 ? (-1) : 0;\n"
+            "    return as_type<int>(spvSubgroupShuffle(as_type<float>(_1), uint(_9)));\n"
+            "}\n"
+            "static inline __attribute__((always_inline))\n"
+            "int _150(thread const int& _1, thread const int& _2, thread const int& _3, thread int& _4, thread uint& gl_SubgroupInvocationID)\n"
+            "{\n"
+            "    int _5 = _2 & 31;\n"
+            "    int _6 = _3 & 31;\n"
+            "    int _7 = int(uint(int(uint(_3) >> uint(8)))) & 31;\n"
+            "    float _10 = as_type<float>(gl_SubgroupInvocationID);\n"
+            "    int _8 = as_type<int>(_10) & _7;\n"
+            "    int _9 = (_5 & ~_7) | _8;\n"
+            "    bool _100 = uint(_9) <= uint((_6 & ~_7) | _8);\n"
+            "    _4 = _100 ? (-1) : 0;\n"
+            "    return as_type<int>(spvSubgroupShuffle(as_type<float>(_1), uint(_9)));\n"
+            "}\n"
+            "static inline __attribute__((always_inline))\n"
+            "int _129(thread const int& _1, thread const int& _2, thread const int& _3, thread int& _4, thread uint& gl_SubgroupInvocationID)\n"
+            "{\n"
+            "    int _5 = _2 & 31;\n"
+            "    int _7 = int(uint(int(uint(_3) >> uint(8)))) & 31;\n"
+            "    float _10 = as_type<float>(gl_SubgroupInvocationID);\n"
+            "    int _8 = as_type<int>(_10) & _7;\n"
+            "    int _9 = int(uint(as_type<int>(_10)) - uint(_5));\n"
+            "    bool _100 = _9 >= _8;\n"
+            "    _4 = _100 ? (-1) : 0;\n"
+            "    return as_type<int>(spvSubgroupShuffle(as_type<float>(_1), uint(_9)));\n"
+            "}\n"
+            "void main0()\n"
+            "{\n"
+            "    int _110 = 1; int _111 = 7171; int _112 = 0;\n"
+            "    int _113 = _171(_v, _110, _111, _112, gl_SubgroupInvocationID);\n"
+            "    int _120 = 3; int _121 = 31; int _122 = 0;\n"
+            "    int _123 = _150(_v, _120, _121, _122, gl_SubgroupInvocationID);\n"
+            "    int _130 = 4; int _131 = 0; int _132 = 0;\n"
+            "    int _133 = _129(_v, _130, _131, _132, gl_SubgroupInvocationID);\n"
+            "}\n"
+        )
+        out, st = dmsh_idioms.ib3_specialize_const_shfl(src)
+        self.assertEqual(st["ib3_helpers"], 3)
+        self.assertEqual(st["ib3_bfly_sites"], 1)
+        self.assertEqual(st["ib3_idx_sites"], 1)
+        self.assertEqual(st["ib3_up_sites"], 1)
+        self.assertIn("quad_shuffle_xor(as_type<float>(_v), 1u)", out)
+        self.assertIn("simd_shuffle(as_type<float>(_v), 3u)", out)
+        self.assertIn("simd_shuffle_up(as_type<float>(_v), 4u)", out)
+
+    def test_bfly_segmented_0x1c1f(self) -> None:
+        for d in (1, 2, 3):
+            self.assertTrue(dmsh_idioms.is_bfly_always_inbounds(0x1C, 0x1F, d))
+        self.assertFalse(dmsh_idioms.is_bfly_always_inbounds(0x1C, 0x1F, 4))
+        self.assertFalse(dmsh_idioms.is_bfly_always_inbounds(0, 30, 1))
+        src = (
+            "static inline __attribute__((always_inline))\n"
+            "int _57(thread const int& _1, thread const int& _2, thread const int& _3, thread int& _4, thread uint& gl_SubgroupInvocationID)\n"
+            "{\n"
+            "    int _5 = _2 & 31;\n"
+            "    int _6 = _3 & 31;\n"
+            "    int _7 = int(uint(int(uint(_3) >> uint(8)))) & 31;\n"
+            "    float _10 = as_type<float>(gl_SubgroupInvocationID);\n"
+            "    int _8 = as_type<int>(_10) & _7;\n"
+            "    int _9 = as_type<int>(_10) ^ _5;\n"
+            "    bool _100 = uint(_9) <= uint((_6 & ~_7) | _8);\n"
+            "    _4 = _100 ? (-1) : 0;\n"
+            "    return as_type<int>(spvSubgroupShuffle(as_type<float>(_1), uint(_9)));\n"
+            "}\n"
+            "kernel void main0(uint gl_SubgroupInvocationID [[thread_index_in_simdgroup]])\n"
+            "{\n"
+            "    int _639 = 10;\n"
+            "    int _641 = 2;\n"
+            "    int _643 = 7199;\n"
+            "    int _645;\n"
+            "    int _2614 = _57(_639, _641, _643, _645, gl_SubgroupInvocationID);\n"
+            "    int _647 = 4;\n"
+            "    int _649;\n"
+            "    int _2615 = _57(_639, _647, _643, _649, gl_SubgroupInvocationID);\n"
+            "}\n"
+        )
+        out, st = dmsh_idioms.ib3_specialize_const_shfl(src)
+        self.assertEqual(st["ib3_bfly_sites"], 1)
+        self.assertEqual(st["ib3_bfly_seg_sites"], 1)
+        self.assertIn("simd_shuffle_xor(as_type<float>(_639), 2u)", out)
+        self.assertIn("_57(_639, _647, _643, _649, gl_SubgroupInvocationID)", out)
+
+
+class TestIB5ReduxSync(unittest.TestCase):
+    def test_all_ops_rewrite_and_idempotent(self) -> None:
+        cases = [
+            ("or", "0", "int", "simd_or(as_type<uint>(_v))"),
+            ("and", "(-1)", "int", "simd_and(as_type<uint>(_v))"),
+            ("xor", "0", "int", "simd_xor(as_type<uint>(_v))"),
+            ("add", "0", "int", "simd_sum(as_type<uint>(_v))"),
+            ("min", "(-1)", "uint", "simd_min(as_type<uint>(_v))"),
+            ("max", "0", "uint", "simd_max(as_type<uint>(_v))"),
+        ]
+        for op, ident, atype, expected in cases:
+            with self.subTest(op=op):
+                src = _make_redux_chain(op, ident, atype=atype)
+                out, st = dmsh_idioms.ib5_redux_sync_to_simd(src)
+                self.assertEqual(st["ib5_chains"], 1)
+                self.assertEqual(st[f"ib5_{op}"], 1)
+                self.assertIn(expected, out)
+                self.assertNotIn("spvSubgroupShuffle", out)
+                out2, st2 = dmsh_idioms.ib5_redux_sync_to_simd(out)
+                self.assertEqual(st2["ib5_chains"], 0)
+                self.assertEqual(out2, out)
+
+    def test_keeps_ballot_if_used_outside(self) -> None:
+        src = _make_redux_chain("or", "0", bal_used=True)
+        out, st = dmsh_idioms.ib5_redux_sync_to_simd(src)
+        self.assertEqual(st["ib5_chains"], 1)
+        self.assertIn("dm_mwa_ballot(true, gl_SubgroupInvocationID).x", out)
+        self.assertIn("simd_or(as_type<uint>(_v))", out)
+
+    def test_rejects_live_intermediate_and_predicated_ballot(self) -> None:
+        src_live = _make_redux_chain("or", "0") + "    int _leak = _510;\n"
+        out, st = dmsh_idioms.ib5_redux_sync_to_simd(src_live)
+        self.assertEqual(st["ib5_chains"], 0)
+        self.assertEqual(st["ib5_skipped_var_live"], 1)
+        self.assertEqual(out, src_live)
+
+        src_pred = _make_redux_chain("or", "0").replace("dm_mwa_ballot(true,", "dm_mwa_ballot(_pred,")
+        out2, st2 = dmsh_idioms.ib5_redux_sync_to_simd(src_pred)
+        self.assertEqual(st2["ib5_chains"], 0)
+        self.assertEqual(out2, src_pred)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@
 # Final summary: success / failure counts and the distribution of reasons; distribution of driver segment read offsets (those outside the range the replay layer can fill are listed separately);
 # a [RED] line per shader that built but lost something (shader_regressions.report_losses), which does not change the exit status
 import atexit, errno, inspect, multiprocessing, os, re, sys, json, mmap, struct, hashlib, shutil, subprocess, tempfile, time, collections, threading, concurrent.futures as cf
-import dmsh_alpha, dmsh_logic, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_agx, dmsh_loop, dmsh_meshstage, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, dmsh_abi as abi   # abi: the driver segment layout and the binding kinds the host shares (dm/gfx/nvn/dmsh_abi.h)
+import dmsh_alpha, dmsh_logic, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_agx, dmsh_idioms, dmsh_loop, dmsh_meshstage, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, dmsh_abi as abi   # abi: the driver segment layout and the binding kinds the host shares (dm/gfx/nvn/dmsh_abi.h)
 DM_ROOT = os.environ.get('DM_ROOT') or os.path.expanduser('~/dm-work')   # Workspace root (game files, build outputs and run artifacts are all under it)
 HOME = os.path.expanduser('~')
 dm_dir, out = sys.argv[1:3]; want = set(sys.argv[3:]); cache_root = out
@@ -984,6 +984,7 @@ def finish(key, w, j, c1):
     if j['stage'] == 'ps':
         src, _r10_st = dmsh_loop.prune_guarded_join_phis(src)   # break phantom guarded-join loop phis (R10, dmsh_loop.py)
         src, _r11_st = dmsh_loop.sink_post_loop_defs(src)   # zero-cost post-loop sink gated on dup_live_tex == 0 (R11, dmsh_loop.py)
+    src, _idiom_st = dmsh_idioms.apply_idioms(src)   # bit-exact const-mask SHFL (IB-3 incl. 0x1C1F) and REDUX.SYNC -> simd_* (IB-5)
     res = json.load(open(os.path.join(w, key + '.res.json')))
     # The MSL s<n> number indexes the buffers in binding order, as in dmsh_reflect.reflect. The raw pool table is host data.
     read_only = {i for i, b in enumerate(sorted(res['sbufs'], key=lambda b: b['binding']))
