@@ -979,6 +979,8 @@ def finish(key, w, j, c1):
     except ValueError as e: return 'pool rewrite failed', str(e)[:160], None
     src = dmsh_wide.wide_loads(src)   # storage words the translator split, read whole again (see dmsh_wide.py)
     src = dmsh_agx.scalarize_dyn_cb(src)   # flatten dynamic constant-buffer vector subscripts (R6, dmsh_agx.py)
+    src = dmsh_agx.strip_nan_uv(src)   # remove redundant isnan UV select guards (R4, dmsh_agx.py)
+    src = dmsh_agx.strip_safe_ftz(src, f1_keep=j.get('f1_keep'))   # strip software FTZ guards only when f1_keep == 0 (R5, dmsh_agx.py)
     res = json.load(open(os.path.join(w, key + '.res.json')))
     # The MSL s<n> number indexes the buffers in binding order, as in dmsh_reflect.reflect. The raw pool table is host data.
     read_only = {i for i, b in enumerate(sorted(res['sbufs'], key=lambda b: b['binding']))

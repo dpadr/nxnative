@@ -32,5 +32,54 @@ class TestScalarizeDynCB(unittest.TestCase):
         self.assertEqual(dmsh_agx.scalarize_dyn_cb(src25), src25)
 
 
+class TestStripNanUV(unittest.TestCase):
+    def test_vector_select(self) -> None:
+        src = "float2 uv = select(_12, float2(0.0), isnan(_12));\n"
+        self.assertEqual(dmsh_agx.strip_nan_uv(src), "float2 uv = _12;\n")
+
+    def test_scalar_select_variants(self) -> None:
+        self.assertEqual(
+            dmsh_agx.strip_nan_uv("float u = select(x, 0.0, isnan(x));\n"),
+            "float u = x;\n",
+        )
+        self.assertEqual(
+            dmsh_agx.strip_nan_uv("float u = select(0.0, x, !isnan(x));\n"),
+            "float u = x;\n",
+        )
+
+    def test_bool_ternary(self) -> None:
+        src = "bool _1 = isnan(_0);\nfloat _2 = _1 ? 0.0 : _0;\n"
+        self.assertEqual(
+            dmsh_agx.strip_nan_uv(src),
+            "bool _1 = isnan(_0);\nfloat _2 = _0;\n",
+        )
+
+
+class TestStripSafeFTZ(unittest.TestCase):
+    def test_gated_off_by_default_and_nonzero(self) -> None:
+        src = (
+            "float _1 = abs(_0);\n"
+            "bool _2 = _1 < 1.1754943508222875e-38;\n"
+            "float _3 = _2 ? 0.0 : _0;\n"
+        )
+        self.assertEqual(dmsh_agx.strip_safe_ftz(src), src)
+        self.assertEqual(dmsh_agx.strip_safe_ftz(src, f1_keep=1), src)
+
+    def test_strips_when_f1_keep_zero(self) -> None:
+        src = (
+            "float _1 = abs(_0);\n"
+            "bool _2 = _1 < 1.1754943508222875e-38;\n"
+            "float _3 = _2 ? 0.0 : _0;\n"
+        )
+        self.assertEqual(dmsh_agx.strip_safe_ftz(src, f1_keep=0), "float _3 = _0;\n")
+
+    def test_two_line_form(self) -> None:
+        src = (
+            "bool _2 = abs(_0) < 1.17549435e-38;\n"
+            "float _3 = _2 ? 0.0 : _0;\n"
+        )
+        self.assertEqual(dmsh_agx.strip_safe_ftz(src, f1_keep=0), "float _3 = _0;\n")
+
+
 if __name__ == "__main__":
     unittest.main()
