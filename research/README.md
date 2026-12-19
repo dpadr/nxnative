@@ -11,6 +11,7 @@ Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.
 | How many shaders a translator change would touch, in which games and stages | [census](census/README.md) | a built shader library |
 | How much bigger the translation is than the guest code, and where it grows | [shaderstats](shaderstats/README.md), [layer-ledger](layer-ledger/README.md) | library + guest packages (+ a capture for layer-ledger) |
 | How Base, Phi, U-stack and +AB-9 compare against guest SASS (SM86/SM53) on a hotset | [hotset-5way](hotset-5way/README.md) | hotset MSL + `fsbench` stats + guest packages |
+| How TL, `half`, UMA and instruction-bloat passes score across hotsets and stratified corpora | [t401-agx-bench](t401-agx-bench/README.md) | shader libraries + `catalog.db` + `fsbench` |
 | What a change costs in one hot shader, and whether its output is identical | [fsbench](fsbench/README.md) | one shader from a library + a scene |
 | Whether a vertex-output strip rule is exact, and what it reaches | [outscan](outscan/outscan.py) | a library (docstring) |
 | What dmhost asks Metal for, draw by draw, without changing the host | [mtlshim](mtlshim/README.md) | a running dmhost |
@@ -45,6 +46,7 @@ A frame-time question starts at the other end: a run, then frame-capture (which 
 | [fsbench](fsbench/README.md) | Compiles and times one translated shader alone on a full-screen draw; compiler stats (pixel, vertex, compute, mesh), variants checked for identical output |
 | [outscan](outscan/outscan.py) | Static reach of an exact vertex-output strip rule |
 | [hotset-5way](hotset-5way/README.md) | 5-way hotset analysis (Guest SM86/SM53 vs Base vs Phi vs U-stack vs +AB-9): MSL transform generator, paired-VS comparator, and offline Maxwell SM53 decoder |
+| [t401-agx-bench](t401-agx-bench/README.md) | T-401 AGX analysis and benchmark suite: stratified full-corpus samplers, multi-arm hotset scorecards (MKW, OoT, PRAGMATA), texture-format census, composable MSL instruction-bloat passes (`dmsh_ibloat.py`), and `fsbench` GPU perf harnesses |
 
 ### Runs on the Mac host
 
