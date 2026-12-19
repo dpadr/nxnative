@@ -43,6 +43,10 @@ __asm__(".linker_option \"-lz\"");   // system libz: reads compressed pso_manife
 #include "nvn_dbnd.h"   // depth bounds (OP_DEPTH_BOUNDS)
 #include "nvn_refl.h"
 #include "nvn_border.h"
+#include "nvn_pf_class.h"
+// T-401 Phase 1: host-side function-constant index for FP16 safety gating (bool, dm_half_safe).
+// Kept here instead of dmsh_abi.h so Phase 1 stays host-only and does not bump DMSH_CHAIN; Phase 2 moves it to dmsh_abi.h.
+#define DMSH_HALF_SAFE_FC 236
 #include "nvn_primitive.h"
 #include "nvn_link_drain.h"
 #include "nvn_link_latch.h"
@@ -12425,7 +12429,8 @@ static id<MTLFunction> mtk_nop_fragment(void);
 // dm_bz_fc / dm_rop_fc stay dynamic (DMSH_BLEND_FC_DYNAMIC, reading DMSH_BLEND_BUFFER at run time, matching the offline pair archive).
 enum {
     FN_OFF_BORDER = 1, FN_OFF_BIAS_Z0 = 2, FN_OFF_POOL_MARK = 4, FN_OFF_SPARSE = 8, FN_OFF_SB = 16,
-    FN_OFF_MASK = FN_OFF_BORDER | FN_OFF_BIAS_Z0 | FN_OFF_POOL_MARK | FN_OFF_SPARSE | FN_OFF_SB,
+    FN_OFF_HALF_SAFE = 128,
+    FN_OFF_MASK = FN_OFF_BORDER | FN_OFF_BIAS_Z0 | FN_OFF_POOL_MARK | FN_OFF_SPARSE | FN_OFF_SB | FN_OFF_HALF_SAFE,
     FN_SPEC_BZ = 32, FN_SPEC_ROP = 64,
 };
 static inline uint64_t fn_off_blend(uint32_t mask, uint32_t bz, uint32_t rop) {
@@ -12886,7 +12891,7 @@ static FnOff *fn_off(id<MTLFunction> f, uint64_t off) {
     FnOffSet *set = objc_getAssociatedObject(fd, &g_fn_off_tag);
     if (!set) { set = [FnOffSet new]; objc_setAssociatedObject(fd, &g_fn_off_tag, set, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     FnOff *o = nil;
-    if (!(off & (FN_SPEC_BZ | FN_SPEC_ROP))) {
+    if (!(off & (FN_SPEC_BZ | FN_SPEC_ROP | FN_OFF_HALF_SAFE))) {
         o = set->m[off & FN_OFF_MASK]; if (!o) o = set->m[off & FN_OFF_MASK] = [FnOff new];
     } else {
         if (!set->blend) set->blend = [NSMutableDictionary dictionary];
@@ -12911,7 +12916,8 @@ static FnOff *fn_off(id<MTLFunction> f, uint64_t off) {
         NSDictionary *fc = ld ? [ld.library newFunctionWithName:ld.name].functionConstantsDictionary : nil;   // the entry's, not f's: a specialized f lists no constants
         int border = (off & FN_OFF_BORDER) && fc[@"dm_border_off"], bz0 = (off & FN_OFF_BIAS_Z0) && fc[@"dm_bc_z0"], pmark = (off & FN_OFF_POOL_MARK) && fc[@"dm_pool_mark_off"], sparse = (off & FN_OFF_SPARSE) && fc[@"dm_sparse_off"], sbf = (off & FN_OFF_SB) && fc[@"dm_sb_fits"];
         int bz_sp = (off & FN_SPEC_BZ) && fc[@"dm_bz_fc"], rop_sp = (off & FN_SPEC_ROP) && fc[@"dm_rop_fc"];
-        if (!border && !bz0 && !pmark && !sparse && !sbf && !bz_sp && !rop_sp) { o->none = 1; return nil; }
+        int hs = (off & FN_OFF_HALF_SAFE) && fc[@"dm_half_safe"];
+        if (!border && !bz0 && !pmark && !sparse && !sbf && !bz_sp && !rop_sp && !hs) { o->none = 1; return nil; }
         if (!cv) { cv = [MTLFunctionConstantValues new]; fc_set_mwa(cv, fc); }
         if (border) fc_set_bool(cv, DMSH_BORDER_FC, YES);
         if (bz0) fc_set_bool(cv, DMSH_BIAS_Z0_FC, YES);
@@ -12920,6 +12926,7 @@ static FnOff *fn_off(id<MTLFunction> f, uint64_t off) {
         if (sbf) fc_set_bool(cv, DMSH_SB_FITS_FC, YES);
         if (bz_sp) fc_set_uint(cv, DMSH_BLEND_ZERO_FC, fn_off_bz(off));
         if (rop_sp) fc_set_uint(cv, DMSH_BLEND_ROUND_FC, fn_off_rop(off));
+        if (hs) fc_set_bool(cv, DMSH_HALF_SAFE_FC, YES);
         o->cv = cv; o->d4 = fn4_spec_desc(ld, cv);
         return o;
     }
@@ -13311,7 +13318,7 @@ typedef struct { int ok, view_pkg; void *view, *view_fam; const void *view_span;
                  void *im, *im_of; uint64_t im_rid;                       // im: the view an image slot reads in the shader's pixel class (img_fit), im_of = the view it was built from
                  int prev, next, retired, gone; uint64_t transient_sub; uint8_t tt1, sp, evicted, in_transient;   // prev / next: descriptor index + 1, by texture serial; gone: its memory pool was finalized (treg_drop_pool_views); sp: in g_treg_sp; evicted: idle package freed (pkg_evict_idle); in_transient: tracked in g_treg_transient
                  void *stand; uint64_t stand_rid, stand_sum, reg_frame; uint8_t stand_tt1, stand_no, sampled_pkg;
-                 uint32_t sampled_pkg_pos, sampled_pkg_aux_pos; uintptr_t sampled_pkg_lo, sampled_pkg_hi; uint64_t used_sub; } treg_t;   // stand: what its pool table entries hold while its texture is not made (pool_stand; retained), stand_tt1 its texture type + 1, stand_no: it can have none (STAND_NO), or none until a mapping notes its pages (STAND_WAIT); reg_frame: the frame of the registration; used_sub: g_sub_serial of last direct non-walk bind (for retired ghost LRU refresh)
+                 uint32_t sampled_pkg_pos, sampled_pkg_aux_pos; uintptr_t sampled_pkg_lo, sampled_pkg_hi; uint64_t used_sub; uint8_t pf_class; } treg_t;   // stand: what its pool table entries hold while its texture is not made (pool_stand; retained), stand_tt1 its texture type + 1, stand_no: it can have none (STAND_NO), or none until a mapping notes its pages (STAND_WAIT); reg_frame: the frame of the registration; used_sub: g_sub_serial of last direct non-walk bind (for retired ghost LRU refresh); pf_class: dm_pf_class_t cached at registration
 _Static_assert(offsetof(treg_t, view_nl) + sizeof(((treg_t *)0)->view_nl) <= 128, "treg_t hot lookup fields fit within one 128-byte cache line");
 enum { STAND_NO = 1, STAND_WAIT = 2 };   // treg_t.stand_no: no stand-in while the registration stands; none until a mapping over its pages notes it (treg_sparse_notes)
 static treg_t *g_treg; static int g_ntreg;
@@ -14361,6 +14368,8 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
         rr->tt1 = 0; rr->reg_frame = atomic_load(&g_cur_frame);
         if (rr->ok) { bcp_idx(id_, &rr->t, 0); ua_reg_idx(id_, &rr->t, 0); imshape_treg_idx(id_, &rr->t, 0); }
         rr->ok = t != NULL; if (t) rr->t = *t; rr->has_v = v != NULL; if (v) rr->v = *v;
+        if (t) { uint32_t mtl_pf = 0; nvn_fmt_to_mtl((v && v->set_format) ? v->format : t->d.format, &mtl_pf, NULL); rr->pf_class = (uint8_t)dm_pf_class((MTLPixelFormat)mtl_pf); }
+        else rr->pf_class = DM_PF_UNKNOWN;
         if (t && tex_reg_target_of(t, v) == NVN_TEXTURE_TARGET_RECTANGLE) atomic_store_explicit(&g_has_rect_tex, 1, memory_order_relaxed);
         if (t) { bcp_idx(id_, t, 1); ua_reg_idx(id_, t, 1); imshape_treg_idx(id_, t, 1); }   // a side of a compressed-alias pair, found by its storage
         rr->retired = 0; rr->transient_sub = 0; rr->evicted = 0; rr->used = 0; rr->used_sub = 0;
@@ -19928,10 +19937,61 @@ static int sbuf_sparse_need_sh(NvShader *sh, int nvn_stage) {
 // predictions never read g_pass.cfmt), without pool read marks when steady-state pools need none, and without the sized sparse storage fallback when every bounded storage/uniform binding
 // fits in its direct Metal buffer
 static int pool_mark_off(void);
+static int half_safe_mode(void) {
+    static int v = -1;
+    if (__builtin_expect(v < 0, 0)) { const char *e = getenv("DM_HALF_SAFE"); v = !(e && e[0] == '0' && e[1] == '\0'); }
+    return v;
+}
+static void tex_fmt_log_dump(void) {
+    uint64_t c[5] = {0}, total = 0;
+    os_unfair_lock_lock(&g_rmu);
+    for (int i = 0; i < g_ntreg; i++) {
+        if (!g_treg[i].ok) continue;
+        uint8_t k = g_treg[i].pf_class;
+        if (k < 5) c[k]++; else c[0]++;
+        total++;
+    }
+    os_unfair_lock_unlock(&g_rmu);
+    MLOG("[texfmt] pool_summary total=%llu half_safe=%llu f32_color=%llu depth=%llu int=%llu unknown=%llu",
+         (unsigned long long)total, (unsigned long long)c[DM_PF_HALF_SAFE], (unsigned long long)c[DM_PF_F32_COLOR],
+         (unsigned long long)c[DM_PF_DEPTH_STENCIL], (unsigned long long)c[DM_PF_INTEGER], (unsigned long long)c[DM_PF_UNKNOWN]);
+}
+static int tex_fmt_log_on(void) {
+    static int v = -1;
+    if (__builtin_expect(v < 0, 0)) {
+        const char *e = getenv("DM_NVN_TEX_FMT_LOG");
+        v = (e && e[0] == '1' && e[1] == '\0');
+        if (v) atexit(tex_fmt_log_dump);
+    }
+    return v;
+}
+static void tex_fmt_log_pso(const pso_key *k, NvShader *fs, int merged, int half_safe) {
+    static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
+    static NSMutableSet<NSString *> *seen;
+    char sbuf[160];
+    int nrt = 0, f32 = 0, pos = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!k->cfmt[i]) continue;
+        nrt++;
+        if (dm_pf_is_f32_color((MTLPixelFormat)k->cfmt[i]) && (merged || !fs->rf.color_known || (fs->rf.color_mask >> i & 1))) f32 = 1;
+        if (pos < (int)sizeof(sbuf) - 16) pos += snprintf(sbuf + pos, sizeof(sbuf) - (size_t)pos, "%s%u", pos ? "," : "", k->cfmt[i]);
+    }
+    if (!pos) snprintf(sbuf, sizeof(sbuf), "none");
+    NSString *dedup = [NSString stringWithFormat:@"%s|%s", fs->key, sbuf];
+    os_unfair_lock_lock(&lk);
+    if (!seen) seen = [NSMutableSet set];
+    BOOL is_new = ![seen containsObject:dedup];
+    if (is_new) [seen addObject:dedup];
+    os_unfair_lock_unlock(&lk);
+    if (is_new) MLOG("[texfmt] fs=%s rts=%d f32_rt=%d half_safe_fc=%d cfmts=%s", fs->key, nrt, f32, half_safe, sbuf);
+}
 static inline uint64_t pso_off(const pso_key *k, NvShader *fs, int merged) {
     __unsafe_unretained NvShader *vs = (__bridge NvShader *)k->vs;
+    int hs = fs && half_safe_mode() && dm_pso_half_safe(k->cfmt, fs->rf.color_mask, fs->rf.color_known, merged);
+    if (__builtin_expect(tex_fmt_log_on(), 0) && fs) tex_fmt_log_pso(k, fs, merged, hs);
     uint32_t mask = (k->border ? 0u : FN_OFF_BORDER) | (k->bias_clamp && vs && vs->depth_zero ? FN_OFF_BIAS_Z0 : 0u) |
-                    (k->pool_mark_off ? FN_OFF_POOL_MARK : 0u) | (k->sparse ? 0u : FN_OFF_SPARSE) | (k->sb_checked ? 0u : FN_OFF_SB);
+                    (k->pool_mark_off ? FN_OFF_POOL_MARK : 0u) | (k->sparse ? 0u : FN_OFF_SPARSE) | (k->sb_checked ? 0u : FN_OFF_SB) |
+                    (hs ? FN_OFF_HALF_SAFE : 0u);
     if (!fs || k->bias_clamp || !fs->has_bz) return mask;
     const uint8_t *lm = merged ? k->lmap : NULL;
     uint32_t bz = bz_word_for(k->cfmt, lm, k->blend_en, k->blend);
