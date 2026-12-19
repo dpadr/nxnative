@@ -978,13 +978,9 @@ def finish(key, w, j, c1):
     try: src = dmsh_reflect.pool_arrays(src)   # handles traced to no slot read the pools the replay keeps (see pool_arrays)
     except ValueError as e: return 'pool rewrite failed', str(e)[:160], None
     src = dmsh_wide.wide_loads(src)   # storage words the translator split, read whole again (see dmsh_wide.py)
-    src = dmsh_agx.bounds_spec_ssbo_cb(src)   # SSBO select/ternary bounds-spec, c25_fits, and high-SSBO FC 223 gate (R1/R2, dmsh_agx.py)
     src = dmsh_agx.scalarize_dyn_cb(src)   # flatten dynamic constant-buffer vector subscripts (R6, dmsh_agx.py)
     src = dmsh_agx.strip_nan_uv(src)   # remove redundant isnan UV select guards (R4, dmsh_agx.py)
     src = dmsh_agx.strip_safe_ftz(src, f1_keep=j.get('f1_keep'))   # strip software FTZ guards only when f1_keep == 0 (R5, dmsh_agx.py)
-    if j['stage'] == 'cs':
-        src = dmsh_agx.exclude_cas_retry_lg(src)   # strip dm_lg_go from CAS retry loops (CS-2, dmsh_agx.py)
-        src = dmsh_agx.outline_dm_lg_trip(src)   # outline cold dm_lg_cap abort path on >=2 loop sites (CS-1, dmsh_agx.py)
     if j['stage'] == 'ps':
         src, _r10_st = dmsh_loop.prune_guarded_join_phis(src)   # break phantom guarded-join loop phis (R10, dmsh_loop.py)
         src, _r11_st = dmsh_loop.sink_post_loop_defs(src)   # zero-cost post-loop sink gated on dup_live_tex == 0 (R11, dmsh_loop.py)
@@ -1005,6 +1001,7 @@ def finish(key, w, j, c1):
     if bounded_sbufs and all(b['cb_slot'] == 0 for b in bounded_sbufs):   # only shaders whose bounded storage buffers are all c[0] SBUFP / UBOP (SBUFU / SBUFQ always stay checked)
         try: src = dmsh_rewrite.sb_fits(src)   # length-table tests behind dm_sb_fits, which the host sets while every bounded binding fits (see sb_fits)
         except ValueError as e: return 'storage bounds specialization failed', str(e)[:160], None
+    src = dmsh_agx.bounds_spec_ssbo_cb(src)   # SSBO select/ternary bounds-spec, c25_fits, and high-SSBO dm_sb_fits_on gate (after sb_fits)
     blend0 = 0
     if j['stage'] == 'ps': src, blend0 = dmsh_rewrite.blend_zero(src)   # a zero blend weight makes 0 of a NaN colour, as NVIDIA's blender does; before the entry points that share main0's body (see blend_zero)
     if j['stage'] == 'ps': src = dmsh_rewrite.discard_outputs(src)[0]   # a return on an already-discarded path writes no outputs; after blend_zero, whose guard on those returns goes with them (see discard_outputs)
@@ -1034,6 +1031,9 @@ def finish(key, w, j, c1):
         if spill: open(msl, 'w').write(src)
         try: src, loop_sites = dmsh_rewrite.compute_loops(src); open(msl, 'w').write(src)
         except ValueError as e: return 'compute loop containment failed', str(e)[:160], None
+        src = dmsh_agx.exclude_cas_retry_lg(src)   # strip dm_lg_go from CAS retry loops (CS-2, after compute_loops)
+        src = dmsh_agx.outline_dm_lg_trip(src)   # outline cold dm_lg_cap abort path on >=2 loop sites (CS-1, after compute_loops)
+        open(msl, 'w').write(src)
         src = dmsh_rewrite.max_threads(src, j.get('local')); open(msl, 'w').write(src)   # the local size as the kernel's thread limit, so its pipeline allows the dispatch (see max_threads)
     if 'dmsh_raw_find' in src:
         src = dmsh_rewrite.raw_cache_by_value(dmsh_rewrite.raw_noinline(src, mesh['kind'] if mesh else j['stage'])); open(msl, 'w').write(src)   # native stages were translated as cs; mesh searches stay inline (see raw_noinline, raw_cache_by_value)
