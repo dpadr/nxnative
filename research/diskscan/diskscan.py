@@ -15,7 +15,10 @@ no usable root, 130 interrupted.
 """
 from __future__ import annotations
 
+import argparse
 import collections
+import ctypes
+import ctypes.util
 import fnmatch
 import heapq
 import json
@@ -23,10 +26,11 @@ import os
 import plistlib
 import select
 import signal
+import struct
 import subprocess
 import sys
+import threading
 import time
-import argparse
 
 T_ENTRY = time.monotonic()   # the deadline counts from command entry
 
@@ -38,6 +42,68 @@ RENDER_S = 0.25         # parent: at most four refreshes a second
 CLEANUP_S = 0.2
 PRIORITY = ("*-work", "*_build", "runs", "captures", "archives", "build", "DerivedData")
 SYSTEM_DIRS = {".Trashes", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", ".TemporaryItems"}
+FAST_SKIP_DIRS = {".git", "venv", ".venv", "macnative-venv", "node_modules", "__pycache__", "site-packages"}
+WORKER_THREADS = 4
+
+
+# ---------------------------------------------------------------- APFS clone lookup (post-walk only)
+_APFS_READY = False
+_libc = None
+_AL = None
+_OPTS = 0x1 | 0x8 | 0x20   # FSOPT_NOFOLLOW | FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED
+_ATTR_FILE_ALLOCSIZE = 0x4
+_ATTR_CMNEXT_PRIVATESIZE = 0x8
+_ATTR_CMNEXT_CLONEID = 0x100
+_ATTR_CMNEXT_CLONE_REFCNT = 0x1000
+
+
+def _init_apfs():
+    global _APFS_READY, _libc, _AL
+    if _APFS_READY:
+        return _libc is not None
+    _APFS_READY = True
+    if sys.platform != "darwin":
+        return False
+    try:
+        lib = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+
+        class _attrlist(ctypes.Structure):
+            _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_ushort),
+                        ("commonattr", ctypes.c_uint32), ("volattr", ctypes.c_uint32),
+                        ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32),
+                        ("forkattr", ctypes.c_uint32)]
+
+        lib.getattrlist.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p,
+                                    ctypes.c_size_t, ctypes.c_uint64]
+        _AL = _attrlist(5, 0, 0x80000000, 0, 0, _ATTR_FILE_ALLOCSIZE,
+                        _ATTR_CMNEXT_PRIVATESIZE | _ATTR_CMNEXT_CLONEID | _ATTR_CMNEXT_CLONE_REFCNT)
+        _libc = lib
+        return True
+    except Exception:
+        return False
+
+
+def apfs_clone_info(path, alloc_fallback):
+    """Return (private_bytes, clone_id, clone_refcnt) for one regular file; fallback off APFS."""
+    if not _init_apfs():
+        return alloc_fallback, 0, 1
+    buf = ctypes.create_string_buffer(256)
+    try:
+        if _libc.getattrlist(os.fsencode(path), ctypes.byref(_AL), buf, 256, _OPTS) != 0:
+            return alloc_fallback, 0, 1
+        raw = buf.raw
+        ret = struct.unpack_from("<5I", raw, 4)
+        alloc, priv, cid = struct.unpack_from("<qqQ", raw, 24)
+        rc = struct.unpack_from("<I", raw, 48)[0]
+        f = ret[4]
+        pv = priv if (f & _ATTR_CMNEXT_PRIVATESIZE) else alloc_fallback
+        if alloc_fallback and pv is not None:
+            pv = min(pv, alloc_fallback)
+        cid = cid if (f & _ATTR_CMNEXT_CLONEID) else 0
+        rc = rc if (f & _ATTR_CMNEXT_CLONE_REFCNT) else 1
+        return pv, cid, max(1, rc)
+    except OSError:
+        return alloc_fallback, 0, 1
 
 
 def _match(pattern, rel, absp):
@@ -104,17 +170,22 @@ def worker(spec):
     emit(ev="start")
     skip = set(spec["skip"])
     globs = spec["skip_globs"]
+    fast_skip = not spec.get("all", False)
     pause = spec["pause"]
-    minb, limit = spec["min"], spec["limit"]
-    heap = []          # (alloc, size, path, dev, ino): min-heap of the top `limit`
+    minb = spec["min"]
+    # Keep extra headroom in the worker heap so APFS clones don't crowd out unique files
+    heap_cap = max(spec["limit"] * 6, 200) if spec.get("clones", True) else spec["limit"]
+    heap = []          # (alloc, size, path, dev, ino): min-heap of the top `heap_cap`
     held = {}          # (dev, ino) -> alloc, for rows in the heap: a hard link takes one slot
     files = dirs = unreadable = 0
     last_emit = 0.0
     hits = 0
 
     def excluded(p, name):
-        if name in SYSTEM_DIRS or p in skip:
+        if name in SYSTEM_DIRS or (fast_skip and name in FAST_SKIP_DIRS) or p in skip:
             return True
+        if not globs:
+            return False
         rel = os.path.relpath(p, root)
         return any(_match(g, rel, p) for g in globs)
 
@@ -132,69 +203,112 @@ def worker(spec):
             continue
         queue.append((s, st.st_dev))
     seen_start = set()
+    lock = threading.Lock()
+    cond = threading.Condition(lock)
+    active = 0
+    stop_flag = False
+    paused_flag = False
     n_batch, t_batch = 0, time.monotonic()
-    while queue:
-        d, dev = queue.popleft()
-        if d in seen_start:
-            continue
-        if d in later or d == root:
-            seen_start.add(d)
+
+    def scan_one_dir(d, dev):
+        nonlocal files, dirs, unreadable, last_emit, hits, n_batch, t_batch, stop_flag, paused_flag
         try:
             it = os.scandir(d)
         except OSError:
-            unreadable += 1
-            continue
-        dirs += 1
+            with lock:
+                unreadable += 1
+            return []
         subdirs = []
+        loc_files = loc_unread = 0
+        loc_hits = []
         with it:
             for e in it:
+                if stop_flag:
+                    break
                 try:
+                    if e.is_symlink():
+                        continue
                     st = e.stat(follow_symlinks=False)
                 except OSError:
-                    unreadable += 1
+                    loc_unread += 1
                     continue
                 mode = st.st_mode
                 if (mode & 0o170000) == 0o040000:   # directory
                     p = e.path
-                    if st.st_dev != dev or excluded(p, e.name) or (p in later and p in seen_start):
+                    if st.st_dev != dev or excluded(p, e.name):
                         continue
                     subdirs.append((e.name, p))
-                elif (mode & 0o170000) == 0o100000:   # regular file (symlinks and others skipped)
-                    files += 1
+                elif (mode & 0o170000) == 0o100000:   # regular file
+                    loc_files += 1
                     alloc = st.st_blocks * 512
                     if alloc >= minb:
-                        key = (st.st_dev, st.st_ino)
-                        p = e.path
-                        if key in held:
-                            pass
-                        elif len(heap) < limit:
-                            heapq.heappush(heap, (alloc, st.st_size, p, st.st_dev, st.st_ino))
-                            held[key] = alloc
-                        elif (alloc, st.st_size, p) > heap[0][:3]:
-                            old = heapq.heapreplace(heap, (alloc, st.st_size, p, st.st_dev, st.st_ino))
-                            held.pop((old[3], old[4]), None)
-                            held[key] = alloc
-                        else:
-                            key = None
-                        if key is not None:
-                            hits += 1
-                            if hits == 1:   # the first match goes out at once
-                                last_emit = time.monotonic()
-                                emit(ev="rank", files=files, dirs=dirs, unreadable=unreadable, rows=rank_msg())
-                n_batch += 1
-                if n_batch >= BATCH_N or time.monotonic() - t_batch >= BATCH_S:
-                    n_batch, t_batch = 0, time.monotonic()
-                    if any(os.path.exists(x) for x in pause):
-                        emit(ev="done", files=files, dirs=dirs, unreadable=unreadable, rows=rank_msg(),
-                             paused=True)
-                        return
-                    if t_batch - last_emit >= EMIT_S:
-                        last_emit = t_batch
-                        emit(ev="rank", files=files, dirs=dirs, unreadable=unreadable, rows=rank_msg())
-        # breadth first; among peers the build / work / run folders go first
-        subdirs.sort(key=lambda x: (not any(fnmatch.fnmatchcase(x[0], g) for g in PRIORITY), x[0]))
-        queue.extend((p, dev) for _, p in subdirs)
-    emit(ev="done", files=files, dirs=dirs, unreadable=unreadable, rows=rank_msg(), paused=False)
+                        loc_hits.append((alloc, st.st_size, e.path, st.st_dev, st.st_ino))
+        if len(subdirs) > 1:
+            subdirs.sort(key=lambda x: (not any(fnmatch.fnmatchcase(x[0], g) for g in PRIORITY), x[0]))
+        with lock:
+            dirs += 1
+            files += loc_files
+            unreadable += loc_unread
+            first_hit = False
+            for alloc, sz, p, dv, ino in loc_hits:
+                key = (dv, ino)
+                if key in held:
+                    continue
+                if len(heap) < heap_cap:
+                    heapq.heappush(heap, (alloc, sz, p, dv, ino))
+                    held[key] = alloc
+                    hits += 1
+                    if hits == 1:
+                        first_hit = True
+                elif (alloc, sz, p) > heap[0][:3]:
+                    old = heapq.heapreplace(heap, (alloc, sz, p, dv, ino))
+                    held.pop((old[3], old[4]), None)
+                    held[key] = alloc
+                    hits += 1
+            n_batch += loc_files + len(subdirs) + 1
+            now = time.monotonic()
+            if first_hit:
+                last_emit = now
+                emit(ev="rank", files=files, dirs=dirs, unreadable=unreadable, rows=rank_msg())
+            elif n_batch >= BATCH_N or now - t_batch >= BATCH_S:
+                n_batch, t_batch = 0, now
+                if pause and any(os.path.exists(x) for x in pause):
+                    paused_flag = True
+                    stop_flag = True
+                elif now - last_emit >= EMIT_S:
+                    last_emit = now
+                    emit(ev="rank", files=files, dirs=dirs, unreadable=unreadable, rows=rank_msg())
+        return [(p, dev) for _, p in subdirs]
+
+    def thread_loop():
+        nonlocal active
+        while True:
+            with cond:
+                while not queue and active > 0 and not stop_flag:
+                    cond.wait(timeout=0.05)
+                if stop_flag or (not queue and active == 0):
+                    cond.notify_all()
+                    return
+                d, dev = queue.popleft()
+                if d in seen_start:
+                    continue
+                if d in later or d == root:
+                    seen_start.add(d)
+                active += 1
+            new_dirs = scan_one_dir(d, dev)
+            with cond:
+                for p, dv in new_dirs:
+                    if not (p in later and p in seen_start):
+                        queue.append((p, dv))
+                active -= 1
+                cond.notify_all()
+
+    threads = [threading.Thread(target=thread_loop, daemon=True) for _ in range(WORKER_THREADS)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    emit(ev="done", files=files, dirs=dirs, unreadable=unreadable, rows=rank_msg(), paused=paused_flag)
 
 
 # ---------------------------------------------------------------- parent
@@ -249,16 +363,18 @@ def plan(a, cfg):
                 outer["starts"].append(r["path"])
             continue
         groups.append({"root": r["path"], "starts": [], "skip": r["skip"], "skip_globs": r["skip_globs"],
-                       "uuid": r["uuid"], "label": r["label"], "pause": pause, "min": minb, "limit": a.limit})
+                       "uuid": r["uuid"], "label": r["label"], "pause": pause, "min": minb, "limit": a.limit,
+                       "clones": not getattr(a, "no_clones", False), "all": getattr(a, "all", False)})
     for i, g in enumerate(groups):
         g["id"] = i
     return groups, pause
 
 
 class Top:
-    def __init__(self, groups, limit, seconds, tty, out, err):
+    def __init__(self, groups, limit, seconds, tty, out, err, clones=True):
         self.groups = groups
         self.limit = limit
+        self.clones = clones
         self.deadline = T_ENTRY + seconds
         self.tty = tty
         self.out, self.err = out, err
@@ -368,14 +484,67 @@ class Top:
                 pass
 
     # -- results
-    def ranking(self):
-        best = {}   # (dev, ino) -> row: a hard link seen by two workers takes one slot
+    def _all_candidates(self):
+        best = {}   # (dev, ino) -> (alloc, size, path, dev, ino)
         for s in self.state.values():
             for a, sz, p, dv, ino in s["rows"]:
                 k = (dv, ino)
                 if k not in best or p < best[k][2]:
-                    best[k] = (a, sz, p)
-        return sorted(best.values(), key=lambda r: (-r[0], r[2]))[:self.limit]
+                    best[k] = (a, sz, p, dv, ino)
+        return sorted(best.values(), key=lambda r: (-r[0], r[2]))
+
+    def ranking(self):
+        return [(a, sz, p) for a, sz, p, _, _ in self._all_candidates()[:self.limit]]
+
+    def clone_ranking(self):
+        """Post-walk APFS clone grouping on the candidate set. Returns (entries, total_priv, total_reclaim, dt_ms).
+        Each entry: {'alloc', 'private', 'logical', 'reclaim', 'clone_id', 'refcnt', 'paths'}."""
+        t0 = time.monotonic()
+        cands = self._all_candidates()
+        families = {}
+        singles = []
+        for a, sz, p, dv, _ in cands:
+            pv, cid, rc = apfs_clone_info(p, a)
+            if cid and (rc > 1 or pv < a):
+                k = (dv, cid)
+                fam = families.get(k)
+                if fam is None:
+                    fam = {"alloc": a, "private": pv, "logical": sz, "clone_id": cid, "refcnt": rc, "paths": [(pv, a, sz, p)]}
+                    families[k] = fam
+                else:
+                    fam["alloc"] = max(fam["alloc"], a)
+                    fam["private"] += pv
+                    fam["logical"] = max(fam["logical"], sz)
+                    fam["refcnt"] = max(fam["refcnt"], rc)
+                    fam["paths"].append((pv, a, sz, p))
+            else:
+                singles.append({"alloc": a, "private": pv, "logical": sz, "reclaim": pv,
+                                "clone_id": cid, "refcnt": 1, "paths": [(pv, a, sz, p)]})
+        entries = list(singles)
+        for fam in families.values():
+            fam["paths"].sort(key=lambda x: (-x[0], x[3]))
+            # If we saw all clones (len == refcnt), deleting the whole group frees shared + private (= alloc + extra priv)
+            n_seen = len(fam["paths"])
+            shared = max(0, fam["alloc"] - fam["paths"][0][0])
+            fam["reclaim"] = fam["private"] + (shared if n_seen >= fam["refcnt"] else 0)
+            entries.append(fam)
+        entries.sort(key=lambda e: (-e["reclaim"], -e["alloc"], e["paths"][0][3]))
+        entries = entries[:self.limit]
+        tot_priv = sum(e["private"] for e in entries)
+        tot_reclaim = sum(e["reclaim"] for e in entries)
+        return entries, tot_priv, tot_reclaim, (time.monotonic() - t0) * 1000.0
+
+    def clone_table(self, entries):
+        L = [f"{'Reclaim':>10}  {'Private':>10}  {'Allocated':>10}  {'Copies':>6}   Path"]
+        for e in entries:
+            n = len(e["paths"])
+            cp = f"{n}/{e['refcnt']}" if e["refcnt"] > 1 else "1"
+            L.append(f"{human(e['reclaim']):>10}  {human(e['private']):>10}  {human(e['alloc']):>10}  {cp:>6}   {esc(e['paths'][0][3])}")
+            for pv, a, sz, p in e["paths"][1:4]:
+                L.append(f"{'':>10}  {human(pv):>10}  {'(clone)':>10}  {'':>6}     ↳ {esc(p)}")
+            if n > 4:
+                L.append(f"{'':>38}     ↳ … +{n - 4} more clones")
+        return L
 
     def status(self, final, interrupted=False):
         el = time.monotonic() - T_ENTRY
@@ -415,7 +584,6 @@ class Top:
         self.drawn = len(L)
 
     def final(self, interrupted, min_mib):
-        rows = self.ranking()
         line, complete = self.status(True, interrupted)
         detail = []
         for g in self.groups:
@@ -425,6 +593,32 @@ class Top:
             if s["unreadable"]:
                 why = (why + "; " if why else "") + f"{s['unreadable']:,} unreadable"
             detail.append(f"  {esc(g['root'])}: {s['files']:,} files" + (f" · {why}" if why else ""))
+        if self.clones:
+            entries, tot_priv, tot_reclaim, c_ms = self.clone_ranking()
+            note = (f"APFS clones subtracted ({c_ms:.0f} ms) · top-{len(entries)} single-delete private: "
+                    f"{human(tot_priv)} · full-group reclaim: {human(tot_reclaim)}")
+            if self.tty:
+                if self.drawn:
+                    self.out.write(f"\x1b[{self.drawn}F\x1b[J")
+                L = self.clone_table(entries) if entries else []
+                if not entries:
+                    L.append(f"No file at or above {min_mib:g} MiB among {sum(s['files'] for s in self.state.values()):,} "
+                             f"files checked; try a lower --min-mib.")
+                L += ["", line, note] + detail
+                self.out.write("\n".join(L) + "\n")
+                self.out.flush()
+            else:
+                self.out.write("reclaim\tprivate\tallocated\tlogical\tcopies\trefcnt\tpath\n")
+                for e in entries:
+                    n = len(e["paths"])
+                    self.out.write(f"{e['reclaim']}\t{e['private']}\t{e['alloc']}\t{e['logical']}\t{n}\t{e['refcnt']}\t{esc(e['paths'][0][3])}\n")
+                self.out.flush()
+                if not entries:
+                    self.err.write(f"no file at or above {min_mib:g} MiB among "
+                                   f"{sum(s['files'] for s in self.state.values()):,} files checked; try a lower --min-mib\n")
+                self.err.write(line + "\n" + note + "\n" + "\n".join(detail) + "\n")
+            return complete
+        rows = self.ranking()
         if self.tty:
             if self.drawn:
                 self.out.write(f"\x1b[{self.drawn}F\x1b[J")
@@ -476,7 +670,7 @@ def main(a, cfg):
         print(f"diskscan top: {pause}", file=sys.stderr)
         return 2
     tty = sys.stdout.isatty()
-    t = Top(groups, a.limit, a.seconds, tty, sys.stdout, sys.stderr)
+    t = Top(groups, a.limit, a.seconds, tty, sys.stdout, sys.stderr, clones=not getattr(a, "no_clones", False))
     locked = [p for p in pause if os.path.exists(p)]
     if locked:
         for g in groups:
@@ -526,6 +720,8 @@ def add_parser(sub):
     p.add_argument("--limit", type=int, default=30, help="rows (default 30)")
     p.add_argument("--seconds", type=float, default=5.0, help="deadline from launch (default 5)")
     p.add_argument("--min-mib", type=float, default=256.0, help="smallest allocated size listed (default 256; 0 = all)")
+    p.add_argument("--no-clones", action="store_true", help="skip post-walk APFS clone grouping (raw allocated only)")
+    p.add_argument("--all", action="store_true", help="also walk .git, venv, node_modules, __pycache__")
     return p
 
 

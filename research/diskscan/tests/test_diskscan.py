@@ -32,6 +32,13 @@ def run(*args, env=None, timeout=30):
 
 def tsv(out):
     lines = out.strip().splitlines()
+    assert lines[0] == "reclaim\tprivate\tallocated\tlogical\tcopies\trefcnt\tpath", lines[:1]
+    return [(int(r), int(pv), int(a), int(s), int(c), int(rc), p)
+            for r, pv, a, s, c, rc, p in (ln.split("\t", 6) for ln in lines[1:])]
+
+
+def tsv_raw(out):
+    lines = out.strip().splitlines()
     assert lines[0] == "allocated\tlogical\tpath", lines[:1]
     return [(int(a), int(s), p) for a, s, p in (ln.split("\t", 2) for ln in lines[1:])]
 
@@ -82,9 +89,9 @@ class TopTest(unittest.TestCase):
         return {(a, s) for a, s, _ in rows}, len(rows)
 
     def test_ranking_matches_exhaustive_walk(self):
-        p, _ = run("--config", self.cfg, "--min-mib", "1", "--seconds", "10")
+        p, _ = run("--config", self.cfg, "--min-mib", "1", "--seconds", "10", "--no-clones")
         self.assertEqual(p.returncode, 0, p.stderr)
-        rows = tsv(p.stdout)
+        rows = tsv_raw(p.stdout)
         want, n = self.exhaustive([f"{self.t}/a", f"{self.t}/b"], MB)
         self.assertEqual({(a, s) for a, s, _ in rows}, want)
         self.assertEqual(len(rows), n)
@@ -95,11 +102,15 @@ class TopTest(unittest.TestCase):
         self.assertNotIn(f"{self.t}/a/sparse.bin", paths)
         self.assertIn("Complete", p.stderr)
 
-    def test_no_clone_lookups(self):
-        with open(TOOL) as f:
-            src = f.read()
-        self.assertNotIn("getattrlist", src)
-        self.assertNotIn("PRIVATESIZE", src)
+    def test_clone_grouping_subtracts_clones(self):
+        p, _ = run("--config", self.cfg, "--min-mib", "1", "--seconds", "10")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        rows = tsv(p.stdout)
+        # lib.img and clone.img (APFS clone) should collapse into 1 family row on APFS
+        clone_rows = [r for r in rows if r[6].endswith(("lib.img", "clone.img"))]
+        self.assertEqual(len(clone_rows), 1, rows)
+        self.assertIn("APFS clones subtracted", p.stderr)
+        self.assertIn("Complete", p.stderr)
 
     def test_hung_root_returns_healthy_result_by_deadline(self):
         p, dt = run(f"{self.t}/a", f"{self.t}/b", "--min-mib", "1",
@@ -152,7 +163,7 @@ class TopTest(unittest.TestCase):
     def test_root_narrows_config_and_rejects_outside(self):
         p, _ = run("--config", self.cfg, "--root", f"{self.t}/a/x-work", "--min-mib", "1")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual([r[2] for r in tsv(p.stdout)], [f"{self.t}/a/x-work/runs/r1/trace.bin"])
+        self.assertEqual([r[6] for r in tsv(p.stdout)], [f"{self.t}/a/x-work/runs/r1/trace.bin"])
         p, _ = run("--config", self.cfg, "--root", "/usr")
         self.assertEqual(p.returncode, 2)
         self.assertIn("outside", p.stderr)
