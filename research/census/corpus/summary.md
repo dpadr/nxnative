@@ -7,14 +7,22 @@ Function-scope locals (where PhiElimination would act); an approximation, not an
 | Game | Title ID | Chain | Shaders | Stages |
 |---|---|---|---:|---|
 | Thief | `010011B029276000` | `10a16563458b` | 73 | pixel 56, vertex 17 |
+| Metroid Prime 4 | `010019A01E2F2000` | `10a16563458b` | 259,989 | vertex 129,992, pixel 129,972, geometry 19, compute 6 |
 | Subnautica | `0100429011144000` | `?` | 17,956 | vertex 8,972, pixel 8,957, compute 25, geometry 2 |
 | Bayonetta 3 | `01004A4010FEA000` | `?` | 6,424 | pixel 4,288, vertex 2,047, compute 78, domain 6, hull 5 |
 | DARK SOULS: REMASTERED | `01004AB00A260000` | `?` | 3,099 | pixel 2,708, vertex 391 |
 | DOOM Eternal | `0100B1A00D8CE000` | `10a16563458b` | 3,758 | vertex 1,760, pixel 1,709, compute 206, geometry 83 |
-| Pikmin 4 | `0100B7C00933A000` | `?` | 15,726 | pixel 13,822, vertex 1,460, compute 424, geometry 20 |
-| Red Dead Redemption | `040000B0196AA000` | `10a16563458b` | 4,062 | vertex 2,593, pixel 1,469 |
+| Pikmin 4 | `0100B7C00933A000` | `61b12039b76a` | 15,726 | pixel 13,822, vertex 1,460, compute 424, geometry 20 |
+| NieR:Automata | `0100B8E016F76000` | `4e5fb1704c52` | 1,225 | pixel 739, vertex 451, compute 31, geometry 4 |
+| Zelda: Tears of the Kingdom | `0100F2C0115B6000` | `4e5fb1704c52` | 28,669 | vertex 14,766, pixel 13,646, compute 257 |
+| Red Dead Redemption | `040000B0196AA000` | `61b12039b76a` | 4,062 | vertex 2,593, pixel 1,469 |
 | Orbitals | `040032B023CA4000` | `?` | 23,431 | pixel 16,459, vertex 3,556, compute 3,415, geometry 1 |
+| Kirby Air Riders | `040077201BE50000` | `10a16563458b` | 27,568 | pixel 13,078, compute 8,092, vertex 6,322, geometry 76 |
+| Fire Emblem Fortune's Weave | `04007EF01F8AE000` | `4e5fb1704c52` | 16,888 | vertex 8,700, pixel 7,988, compute 190, geometry 10 |
 | PRAGMATA | `0400C76024710000` | `d1d792adc17b` | 36,649 | pixel 18,348, vertex 10,769, compute 6,872, mesh 535, domain 62, hull 33, geometry 30 |
+| Cyberpunk 2077 | `0400DDB020648000` | `10a16563458b` | 6,878 | vertex 3,600, pixel 2,924, compute 354 |
+| 0400E88025B1A000 | `0400E88025B1A000` | `61b12039b76a` | 2,856 | vertex 1,483, pixel 1,305, compute 68 |
+| Xenoblade Chronicles DE (Switch 2) | `0400FF500E34A001` | `4e5fb1704c52` | 16,977 | pixel 11,420, vertex 5,521, compute 33, geometry 3 |
 | Donkey Kong Bananza | `040074A01BF12000` | `fabac410c83f` | 22,850 | pixel 13,546, vertex 9,092, compute 205, geometry 7 |
 | Zelda: Ocarina of Time | `0400486024DEC000` | `f734e024449d` | 42,848 | pixel 22,352, vertex 15,850, compute 4,125, mesh 500, task 20, ? 1 |
 | Splatoon Raiders | `0400380020056000` | `df9993844d4f` | 27,192 | pixel 16,134, vertex 10,749, compute 296, geometry 10, ? 2, mesh 1 |
@@ -79,6 +87,64 @@ Function-scope locals (where PhiElimination would act); an approximation, not an
 | `f1_flushes` | 26 | 35.6 | 410 |
 | `f1_removable` | 26 | 35.6 | 410 |
 | `f1_keep` | 0 | 0.0 | 0 |
+
+## Metroid Prime 4 (`010019A01E2F2000`, chain `10a16563458b`, 259,989 shaders)
+
+| Pattern | Shaders | % | Hits |
+|---|---:|---:|---:|
+| `p_n3_unordered_isnan_stmt` | 0 | 0.0 | 0 |
+| `p_n3_or_chain` | 21,784 | 8.4 | 58,813 |
+| `p_unordered_compare_isnan` | 0 | 0.0 | 0 |
+| `p_isnan` | 202,471 | 77.9 | 3,316,834 |
+| `p_isinf` | 0 | 0.0 | 0 |
+| `p_ftz_flush_abs_flt_min` | 210,667 | 81.0 | 8,954,768 |
+| `p_select` | 221,882 | 85.3 | 14,460,224 |
+| `p_ternary` | 236,505 | 91.0 | 25,651,647 |
+| `p_fset_to_1_0_bits_1065353216_0` | 978 | 0.4 | 1,184 |
+| `p_precise_clamp` | 250,379 | 96.3 | 2,888,322 |
+| `p_precise_min_max` | 230,086 | 88.5 | 4,761,219 |
+| `p_fast_plain_clamp_saturate` | 51,473 | 19.8 | 67,473 |
+| `p_rcp_1_0_x` | 225,195 | 86.6 | 3,933,068 |
+| `p_rsqrt` | 212,202 | 81.6 | 1,108,929 |
+| `p_sqrt` | 165,514 | 63.7 | 189,833 |
+| `p_exp2_log2` | 211,075 | 81.2 | 2,412,415 |
+| `p_sin_cos` | 37,856 | 14.6 | 192,738 |
+| `p_float_int_uint_conversion` | 212,269 | 81.6 | 4,358,537 |
+| `p_int_float_conversion` | 183,101 | 70.4 | 14,714,212 |
+| `p_rint_round_trunc_floor_ceil` | 177,732 | 68.4 | 1,257,291 |
+| `p_as_type_bitcast` | 250,568 | 96.4 | 28,003,981 |
+| `p_half_unpack_as_type_half2` | 5,164 | 2.0 | 180,422 |
+| `p_pack_unpack_pack_unpack` | 0 | 0.0 | 0 |
+| `p_extract_bits_insert_bits` | 126,602 | 48.7 | 634,265 |
+| `p_shift_by_variable_with_non_literal` | 101,246 | 38.9 | 456,802 |
+| `p_shift_by_constant` | 242,118 | 93.1 | 36,701,466 |
+| `p_mask` | 164,842 | 63.4 | 11,524,904 |
+| `p_integer_division_modulo` | 99,405 | 38.2 | 340,192 |
+| `p_fma` | 259,130 | 99.7 | 34,964,970 |
+| `p_simd_quad` | 25 | 0.0 | 41 |
+| `p_dfdx_dfdy_fwidth` | 1,770 | 0.7 | 11,964 |
+| `p_sample_read_gather` | 202,899 | 78.0 | 2,632,221 |
+| `p_atomic` | 28 | 0.0 | 92 |
+| `p_n1_coord_nan_guard` | 202,471 | 77.9 | 3,316,834 |
+| `p_n1_guard_lines_in_sample` | 189,937 | 73.1 | 854,868 |
+| `p_o12_trunc_stmt` | 102,197 | 39.3 | 465,762 |
+| `p_d1_guarded_cb_index` | 110,116 | 42.4 | 8,716,262 |
+| `p_d4_word_index_2d` | 102,244 | 39.3 | 8,668,471 |
+| `p_d2_rz_mantissa_mask` | 6,118 | 2.4 | 55,880 |
+| `p_r2_goto_flag_decl` | 97,180 | 37.4 | 714,359 |
+| `p_c2_s3a_record_word_decl` | 79,646 | 30.6 | 620,401 |
+| `p_h2_packed_half_pack` | 5,160 | 2.0 | 5,730 |
+| `p_s1_discard` | 42,584 | 16.4 | 42,904 |
+| `p_b1_border_wrapper` | 202,442 | 77.9 | 1,005,408 |
+| `p_pool_mark` | 0 | 0.0 | 0 |
+| `p_blend_fixup` | 128,527 | 49.4 | 615,808 |
+| `p_n3_unordered_cmp` | 0 | 0.0 | 0 |
+| `p_rs1_scale_helper_call` | 4,124 | 1.6 | 13,460 |
+| `p_rs1_scale_direct` | 99,405 | 38.2 | 340,192 |
+| `p_precise_clamp_01` | 250,379 | 96.3 | 2,888,322 |
+| `p_plain_min_max` | 87,390 | 33.6 | 4,223,385 |
+| `p_hadd2_neg0` | 1,789 | 0.7 | 1,789 |
+| `p_phi_var_decl` | 115,641 | 44.5 | 393,296 |
 
 ## Subnautica (`0100429011144000`, chain `?`, 17,956 shaders)
 
@@ -311,40 +377,40 @@ Function-scope locals (where PhiElimination would act); an approximation, not an
 | `f1_removable` | 3,017 | 80.3 | 58,645 |
 | `f1_keep` | 0 | 0.0 | 0 |
 
-## Pikmin 4 (`0100B7C00933A000`, chain `?`, 15,726 shaders)
+## Pikmin 4 (`0100B7C00933A000`, chain `61b12039b76a`, 15,726 shaders)
 
 | Pattern | Shaders | % | Hits |
 |---|---:|---:|---:|
-| `p_n3_unordered_isnan_stmt` | 12,435 | 79.1 | 40,242 |
-| `p_n3_or_chain` | 12,959 | 82.4 | 45,157 |
-| `p_unordered_compare_isnan` | 12,435 | 79.1 | 20,121 |
-| `p_isnan` | 14,346 | 91.2 | 343,081 |
+| `p_n3_unordered_isnan_stmt` | 7 | 0.0 | 8 |
+| `p_n3_or_chain` | 1,093 | 7.0 | 4,727 |
+| `p_unordered_compare_isnan` | 0 | 0.0 | 0 |
+| `p_isnan` | 14,253 | 90.6 | 302,847 |
 | `p_isinf` | 0 | 0.0 | 0 |
-| `p_ftz_flush_abs_flt_min` | 14,666 | 93.3 | 370,185 |
+| `p_ftz_flush_abs_flt_min` | 14,632 | 93.0 | 323,954 |
 | `p_select` | 14,276 | 90.8 | 400,721 |
-| `p_ternary` | 15,201 | 96.7 | 1,161,941 |
+| `p_ternary` | 15,173 | 96.5 | 1,083,004 |
 | `p_fset_to_1_0_bits_1065353216_0` | 25 | 0.2 | 28 |
 | `p_precise_clamp` | 14,697 | 93.5 | 512,860 |
-| `p_precise_min_max` | 14,290 | 90.9 | 465,749 |
+| `p_precise_min_max` | 14,290 | 90.9 | 465,555 |
 | `p_fast_plain_clamp_saturate` | 10,471 | 66.6 | 10,526 |
-| `p_rcp_1_0_x` | 14,205 | 90.3 | 214,467 |
+| `p_rcp_1_0_x` | 14,113 | 89.7 | 214,373 |
 | `p_rsqrt` | 12,983 | 82.6 | 136,429 |
 | `p_sqrt` | 13,255 | 84.3 | 94,787 |
 | `p_exp2_log2` | 13,187 | 83.9 | 178,511 |
 | `p_sin_cos` | 704 | 4.5 | 1,779 |
 | `p_float_int_uint_conversion` | 12,268 | 78.0 | 20,809 |
-| `p_int_float_conversion` | 12,779 | 81.3 | 419,331 |
+| `p_int_float_conversion` | 12,779 | 81.3 | 419,321 |
 | `p_rint_round_trunc_floor_ceil` | 12,923 | 82.2 | 170,352 |
-| `p_as_type_bitcast` | 14,969 | 95.2 | 2,126,531 |
+| `p_as_type_bitcast` | 14,840 | 94.4 | 2,039,240 |
 | `p_half_unpack_as_type_half2` | 10,541 | 67.0 | 11,208 |
 | `p_pack_unpack_pack_unpack` | 0 | 0.0 | 0 |
 | `p_extract_bits_insert_bits` | 686 | 4.4 | 1,175 |
 | `p_shift_by_variable_with_non_literal` | 10,827 | 68.8 | 21,666 |
-| `p_shift_by_constant` | 14,758 | 93.8 | 990,742 |
-| `p_mask` | 13,156 | 83.7 | 498,999 |
+| `p_shift_by_constant` | 14,715 | 93.6 | 958,788 |
+| `p_mask` | 12,124 | 77.1 | 484,666 |
 | `p_integer_division_modulo` | 12,452 | 79.2 | 27,946 |
-| `p_fma` | 15,428 | 98.1 | 3,544,727 |
-| `p_simd_quad` | 0 | 0.0 | 0 |
+| `p_fma` | 15,358 | 97.7 | 3,544,539 |
+| `p_simd_quad` | 26 | 0.2 | 37 |
 | `p_dfdx_dfdy_fwidth` | 14 | 0.1 | 71 |
 | `p_sample_read_gather` | 15,071 | 95.8 | 278,635 |
 | `p_atomic` | 47 | 0.3 | 319 |
@@ -353,20 +419,148 @@ Function-scope locals (where PhiElimination would act); an approximation, not an
 | `p_o12_trunc_stmt` | 10,601 | 67.4 | 50,990 |
 | `p_d1_guarded_cb_index` | 10,816 | 68.8 | 96,180 |
 | `p_d4_word_index_2d` | 10,794 | 68.6 | 95,782 |
-| `p_d2_rz_mantissa_mask` | 131 | 0.8 | 652 |
+| `p_d2_rz_mantissa_mask` | 37 | 0.2 | 276 |
 | `p_r2_goto_flag_decl` | 8,419 | 53.5 | 15,973 |
 | `p_c2_s3a_record_word_decl` | 43 | 0.3 | 549 |
 | `p_h2_packed_half_pack` | 51 | 0.3 | 179 |
-| `p_s1_discard` | 1,919 | 12.2 | 2,109 |
+| `p_s1_discard` | 1,919 | 12.2 | 2,104 |
 | `p_b1_border_wrapper` | 14,242 | 90.6 | 156,551 |
 | `p_pool_mark` | 0 | 0.0 | 0 |
-| `p_blend_fixup` | 13,814 | 87.8 | 56,218 |
-| `p_n3_unordered_cmp` | 542 | 3.4 | 2,355 |
+| `p_blend_fixup` | 13,814 | 87.8 | 56,204 |
+| `p_n3_unordered_cmp` | 0 | 0.0 | 0 |
+| `p_rs1_scale_helper_call` | 152 | 1.0 | 1,996 |
+| `p_rs1_scale_direct` | 12,452 | 79.2 | 27,946 |
+| `p_precise_clamp_01` | 14,697 | 93.5 | 512,860 |
+| `p_plain_min_max` | 11,483 | 73.0 | 38,045 |
+| `p_hadd2_neg0` | 123 | 0.8 | 123 |
+| `p_phi_var_decl` | 11,427 | 72.7 | 30,014 |
 | `f1_flushes` | 14,666 | 93.3 | 370,185 |
 | `f1_removable` | 14,641 | 93.1 | 352,204 |
 | `f1_keep` | 12,233 | 77.8 | 17,981 |
 
-## Red Dead Redemption (`040000B0196AA000`, chain `10a16563458b`, 4,062 shaders)
+## NieR:Automata (`0100B8E016F76000`, chain `4e5fb1704c52`, 1,225 shaders)
+
+| Pattern | Shaders | % | Hits |
+|---|---:|---:|---:|
+| `p_n3_unordered_isnan_stmt` | 0 | 0.0 | 0 |
+| `p_n3_or_chain` | 56 | 4.6 | 257 |
+| `p_unordered_compare_isnan` | 0 | 0.0 | 0 |
+| `p_isnan` | 726 | 59.3 | 12,459 |
+| `p_isinf` | 0 | 0.0 | 0 |
+| `p_ftz_flush_abs_flt_min` | 809 | 66.0 | 9,064 |
+| `p_select` | 1,104 | 90.1 | 38,193 |
+| `p_ternary` | 1,107 | 90.4 | 46,212 |
+| `p_fset_to_1_0_bits_1065353216_0` | 20 | 1.6 | 34 |
+| `p_precise_clamp` | 902 | 73.6 | 10,129 |
+| `p_precise_min_max` | 739 | 60.3 | 9,727 |
+| `p_fast_plain_clamp_saturate` | 289 | 23.6 | 638 |
+| `p_rcp_1_0_x` | 687 | 56.1 | 6,927 |
+| `p_rsqrt` | 853 | 69.6 | 4,099 |
+| `p_sqrt` | 575 | 46.9 | 2,578 |
+| `p_exp2_log2` | 522 | 42.6 | 2,650 |
+| `p_sin_cos` | 167 | 13.6 | 436 |
+| `p_float_int_uint_conversion` | 753 | 61.5 | 4,316 |
+| `p_int_float_conversion` | 724 | 59.1 | 32,125 |
+| `p_rint_round_trunc_floor_ceil` | 567 | 46.3 | 5,907 |
+| `p_as_type_bitcast` | 986 | 80.5 | 59,856 |
+| `p_half_unpack_as_type_half2` | 279 | 22.8 | 561 |
+| `p_pack_unpack_pack_unpack` | 0 | 0.0 | 0 |
+| `p_extract_bits_insert_bits` | 23 | 1.9 | 56 |
+| `p_shift_by_variable_with_non_literal` | 0 | 0.0 | 0 |
+| `p_shift_by_constant` | 970 | 79.2 | 64,457 |
+| `p_mask` | 538 | 43.9 | 17,080 |
+| `p_integer_division_modulo` | 602 | 49.1 | 2,067 |
+| `p_fma` | 1,181 | 96.4 | 108,694 |
+| `p_simd_quad` | 6 | 0.5 | 19 |
+| `p_dfdx_dfdy_fwidth` | 11 | 0.9 | 48 |
+| `p_sample_read_gather` | 746 | 60.9 | 7,260 |
+| `p_atomic` | 13 | 1.1 | 63 |
+| `p_n1_coord_nan_guard` | 726 | 59.3 | 12,459 |
+| `p_n1_guard_lines_in_sample` | 725 | 59.2 | 5,634 |
+| `p_o12_trunc_stmt` | 41 | 3.3 | 185 |
+| `p_d1_guarded_cb_index` | 659 | 53.8 | 20,663 |
+| `p_d4_word_index_2d` | 455 | 37.1 | 14,716 |
+| `p_d2_rz_mantissa_mask` | 14 | 1.1 | 68 |
+| `p_r2_goto_flag_decl` | 351 | 28.7 | 1,250 |
+| `p_c2_s3a_record_word_decl` | 279 | 22.8 | 1,449 |
+| `p_h2_packed_half_pack` | 278 | 22.7 | 279 |
+| `p_s1_discard` | 528 | 43.1 | 547 |
+| `p_b1_border_wrapper` | 725 | 59.2 | 6,656 |
+| `p_pool_mark` | 0 | 0.0 | 0 |
+| `p_blend_fixup` | 739 | 60.3 | 2,992 |
+| `p_n3_unordered_cmp` | 0 | 0.0 | 0 |
+| `p_rs1_scale_helper_call` | 123 | 10.0 | 436 |
+| `p_rs1_scale_direct` | 602 | 49.1 | 2,067 |
+| `p_precise_clamp_01` | 902 | 73.6 | 10,129 |
+| `p_plain_min_max` | 116 | 9.5 | 238 |
+| `p_hadd2_neg0` | 277 | 22.6 | 343 |
+| `p_phi_var_decl` | 378 | 30.9 | 4,611 |
+| `f1_flushes` | 809 | 66.0 | 9,064 |
+| `f1_removable` | 809 | 66.0 | 9,064 |
+| `f1_keep` | 0 | 0.0 | 0 |
+
+## Zelda: Tears of the Kingdom (`0100F2C0115B6000`, chain `4e5fb1704c52`, 28,669 shaders)
+
+| Pattern | Shaders | % | Hits |
+|---|---:|---:|---:|
+| `p_n3_unordered_isnan_stmt` | 2 | 0.0 | 4 |
+| `p_n3_or_chain` | 13,576 | 47.4 | 192,135 |
+| `p_unordered_compare_isnan` | 0 | 0.0 | 0 |
+| `p_isnan` | 21,144 | 73.8 | 255,712 |
+| `p_isinf` | 0 | 0.0 | 0 |
+| `p_ftz_flush_abs_flt_min` | 23,724 | 82.8 | 528,428 |
+| `p_select` | 24,412 | 85.2 | 376,858 |
+| `p_ternary` | 26,512 | 92.5 | 1,434,363 |
+| `p_fset_to_1_0_bits_1065353216_0` | 423 | 1.5 | 431 |
+| `p_precise_clamp` | 24,322 | 84.8 | 224,802 |
+| `p_precise_min_max` | 22,725 | 79.3 | 198,496 |
+| `p_fast_plain_clamp_saturate` | 3,889 | 13.6 | 6,673 |
+| `p_rcp_1_0_x` | 22,543 | 78.6 | 370,648 |
+| `p_rsqrt` | 19,441 | 67.8 | 68,827 |
+| `p_sqrt` | 15,344 | 53.5 | 46,617 |
+| `p_exp2_log2` | 15,852 | 55.3 | 156,373 |
+| `p_sin_cos` | 11,788 | 41.1 | 66,236 |
+| `p_float_int_uint_conversion` | 20,245 | 70.6 | 386,540 |
+| `p_int_float_conversion` | 22,376 | 78.0 | 462,557 |
+| `p_rint_round_trunc_floor_ceil` | 18,404 | 64.2 | 265,361 |
+| `p_as_type_bitcast` | 25,511 | 89.0 | 2,700,826 |
+| `p_half_unpack_as_type_half2` | 107 | 0.4 | 335 |
+| `p_pack_unpack_pack_unpack` | 0 | 0.0 | 0 |
+| `p_extract_bits_insert_bits` | 2,235 | 7.8 | 4,124 |
+| `p_shift_by_variable_with_non_literal` | 76 | 0.3 | 674 |
+| `p_shift_by_constant` | 23,383 | 81.6 | 440,059 |
+| `p_mask` | 18,355 | 64.0 | 840,909 |
+| `p_integer_division_modulo` | 2,984 | 10.4 | 6,027 |
+| `p_fma` | 27,986 | 97.6 | 3,472,973 |
+| `p_simd_quad` | 13 | 0.0 | 16 |
+| `p_dfdx_dfdy_fwidth` | 44 | 0.2 | 250 |
+| `p_sample_read_gather` | 21,226 | 74.0 | 140,222 |
+| `p_atomic` | 406 | 1.4 | 4,994 |
+| `p_n1_coord_nan_guard` | 21,144 | 73.8 | 255,708 |
+| `p_n1_guard_lines_in_sample` | 20,838 | 72.7 | 116,530 |
+| `p_o12_trunc_stmt` | 16,121 | 56.2 | 63,264 |
+| `p_d1_guarded_cb_index` | 9,875 | 34.4 | 123,301 |
+| `p_d4_word_index_2d` | 6,934 | 24.2 | 107,367 |
+| `p_d2_rz_mantissa_mask` | 9,870 | 34.4 | 183,160 |
+| `p_r2_goto_flag_decl` | 12,941 | 45.1 | 33,526 |
+| `p_c2_s3a_record_word_decl` | 613 | 2.1 | 938 |
+| `p_h2_packed_half_pack` | 104 | 0.4 | 235 |
+| `p_s1_discard` | 8,232 | 28.7 | 12,753 |
+| `p_b1_border_wrapper` | 21,015 | 73.3 | 122,885 |
+| `p_pool_mark` | 0 | 0.0 | 0 |
+| `p_blend_fixup` | 13,601 | 47.4 | 59,554 |
+| `p_n3_unordered_cmp` | 0 | 0.0 | 0 |
+| `p_rs1_scale_helper_call` | 632 | 2.2 | 3,025 |
+| `p_rs1_scale_direct` | 2,982 | 10.4 | 6,011 |
+| `p_precise_clamp_01` | 24,322 | 84.8 | 224,802 |
+| `p_plain_min_max` | 642 | 2.2 | 6,854 |
+| `p_hadd2_neg0` | 818 | 2.9 | 1,772 |
+| `p_phi_var_decl` | 17,028 | 59.4 | 112,655 |
+| `f1_flushes` | 23,724 | 82.8 | 528,428 |
+| `f1_removable` | 23,724 | 82.8 | 528,428 |
+| `f1_keep` | 0 | 0.0 | 0 |
+
+## Red Dead Redemption (`040000B0196AA000`, chain `61b12039b76a`, 4,062 shaders)
 
 | Pattern | Shaders | % | Hits |
 |---|---:|---:|---:|
@@ -390,7 +584,7 @@ Function-scope locals (where PhiElimination would act); an approximation, not an
 | `p_float_int_uint_conversion` | 1,292 | 31.8 | 8,221 |
 | `p_int_float_conversion` | 1,399 | 34.4 | 48,031 |
 | `p_rint_round_trunc_floor_ceil` | 772 | 19.0 | 8,931 |
-| `p_as_type_bitcast` | 2,405 | 59.2 | 96,579 |
+| `p_as_type_bitcast` | 2,339 | 57.6 | 95,985 |
 | `p_half_unpack_as_type_half2` | 856 | 21.1 | 2,076 |
 | `p_pack_unpack_pack_unpack` | 0 | 0.0 | 0 |
 | `p_extract_bits_insert_bits` | 844 | 20.8 | 6,128 |
@@ -409,10 +603,10 @@ Function-scope locals (where PhiElimination would act); an approximation, not an
 | `p_d1_guarded_cb_index` | 1,115 | 27.4 | 46,590 |
 | `p_d4_word_index_2d` | 1,115 | 27.4 | 46,590 |
 | `p_d2_rz_mantissa_mask` | 459 | 11.3 | 4,088 |
-| `p_r2_goto_flag_decl` | 95 | 2.3 | 367 |
+| `p_r2_goto_flag_decl` | 95 | 2.3 | 253 |
 | `p_c2_s3a_record_word_decl` | 0 | 0.0 | 0 |
 | `p_h2_packed_half_pack` | 0 | 0.0 | 0 |
-| `p_s1_discard` | 536 | 13.2 | 680 |
+| `p_s1_discard` | 536 | 13.2 | 619 |
 | `p_b1_border_wrapper` | 1,159 | 28.5 | 4,584 |
 | `p_pool_mark` | 0 | 0.0 | 0 |
 | `p_blend_fixup` | 1,316 | 32.4 | 5,306 |
@@ -422,7 +616,7 @@ Function-scope locals (where PhiElimination would act); an approximation, not an
 | `p_precise_clamp_01` | 1,580 | 38.9 | 5,089 |
 | `p_plain_min_max` | 53 | 1.3 | 70 |
 | `p_hadd2_neg0` | 859 | 21.1 | 2,082 |
-| `p_phi_var_decl` | 280 | 6.9 | 1,287 |
+| `p_phi_var_decl` | 131 | 3.2 | 771 |
 | `f1_flushes` | 813 | 20.0 | 16,804 |
 | `f1_removable` | 813 | 20.0 | 16,804 |
 | `f1_keep` | 0 | 0.0 | 0 |
@@ -490,6 +684,128 @@ Function-scope locals (where PhiElimination would act); an approximation, not an
 | `f1_removable` | 21,979 | 93.8 | 553,521 |
 | `f1_keep` | 11,709 | 50.0 | 38,844 |
 
+## Kirby Air Riders (`040077201BE50000`, chain `10a16563458b`, 27,568 shaders)
+
+| Pattern | Shaders | % | Hits |
+|---|---:|---:|---:|
+| `p_n3_unordered_isnan_stmt` | 68 | 0.2 | 68 |
+| `p_n3_or_chain` | 20,102 | 72.9 | 784,641 |
+| `p_unordered_compare_isnan` | 0 | 0.0 | 0 |
+| `p_isnan` | 13,632 | 49.4 | 205,836 |
+| `p_isinf` | 0 | 0.0 | 0 |
+| `p_ftz_flush_abs_flt_min` | 24,318 | 88.2 | 460,385 |
+| `p_select` | 27,371 | 99.3 | 3,004,163 |
+| `p_ternary` | 27,373 | 99.3 | 13,484,815 |
+| `p_fset_to_1_0_bits_1065353216_0` | 22,134 | 80.3 | 134,022 |
+| `p_precise_clamp` | 21,838 | 79.2 | 251,184 |
+| `p_precise_min_max` | 25,479 | 92.4 | 1,324,779 |
+| `p_fast_plain_clamp_saturate` | 288 | 1.0 | 20,340 |
+| `p_rcp_1_0_x` | 24,634 | 89.4 | 501,852 |
+| `p_rsqrt` | 16,673 | 60.5 | 124,684 |
+| `p_sqrt` | 14,717 | 53.4 | 52,404 |
+| `p_exp2_log2` | 17,998 | 65.3 | 170,380 |
+| `p_sin_cos` | 14,740 | 53.5 | 111,408 |
+| `p_float_int_uint_conversion` | 22,344 | 81.1 | 1,207,719 |
+| `p_int_float_conversion` | 23,363 | 84.7 | 8,168,665 |
+| `p_rint_round_trunc_floor_ceil` | 21,344 | 77.4 | 1,148,712 |
+| `p_as_type_bitcast` | 27,367 | 99.3 | 35,368,979 |
+| `p_half_unpack_as_type_half2` | 8,510 | 30.9 | 64,436 |
+| `p_pack_unpack_pack_unpack` | 0 | 0.0 | 0 |
+| `p_extract_bits_insert_bits` | 6,758 | 24.5 | 112,832 |
+| `p_shift_by_variable_with_non_literal` | 11,715 | 42.5 | 58,491 |
+| `p_shift_by_constant` | 26,558 | 96.3 | 7,829,111 |
+| `p_mask` | 24,158 | 87.6 | 6,829,906 |
+| `p_integer_division_modulo` | 7,944 | 28.8 | 21,796 |
+| `p_fma` | 27,445 | 99.6 | 4,259,737 |
+| `p_simd_quad` | 7,912 | 28.7 | 27,094 |
+| `p_dfdx_dfdy_fwidth` | 0 | 0.0 | 0 |
+| `p_sample_read_gather` | 14,813 | 53.7 | 137,396 |
+| `p_atomic` | 7,891 | 28.6 | 118,266 |
+| `p_n1_coord_nan_guard` | 13,632 | 49.4 | 205,768 |
+| `p_n1_guard_lines_in_sample` | 13,462 | 48.8 | 71,145 |
+| `p_o12_trunc_stmt` | 11,367 | 41.2 | 40,431 |
+| `p_d1_guarded_cb_index` | 18,191 | 66.0 | 4,076,248 |
+| `p_d4_word_index_2d` | 2,524 | 9.2 | 18,650 |
+| `p_d2_rz_mantissa_mask` | 19,569 | 71.0 | 1,478,397 |
+| `p_r2_goto_flag_decl` | 19,449 | 70.5 | 117,195 |
+| `p_c2_s3a_record_word_decl` | 13,716 | 49.8 | 204,087 |
+| `p_h2_packed_half_pack` | 5,478 | 19.9 | 43,077 |
+| `p_s1_discard` | 4,636 | 16.8 | 7,534 |
+| `p_b1_border_wrapper` | 13,595 | 49.3 | 90,409 |
+| `p_pool_mark` | 0 | 0.0 | 0 |
+| `p_blend_fixup` | 12,605 | 45.7 | 66,656 |
+| `p_n3_unordered_cmp` | 0 | 0.0 | 0 |
+| `p_rs1_scale_helper_call` | 5,352 | 19.4 | 13,981 |
+| `p_rs1_scale_direct` | 7,944 | 28.8 | 21,796 |
+| `p_precise_clamp_01` | 21,838 | 79.2 | 251,184 |
+| `p_plain_min_max` | 12,260 | 44.5 | 99,694 |
+| `p_hadd2_neg0` | 9,581 | 34.8 | 62,495 |
+| `p_phi_var_decl` | 19,747 | 71.6 | 604,197 |
+| `f1_flushes` | 24,180 | 87.7 | 470,980 |
+| `f1_removable` | 24,148 | 87.6 | 464,911 |
+| `f1_keep` | 3,753 | 13.6 | 6,069 |
+
+## Fire Emblem Fortune's Weave (`04007EF01F8AE000`, chain `4e5fb1704c52`, 16,888 shaders)
+
+| Pattern | Shaders | % | Hits |
+|---|---:|---:|---:|
+| `p_n3_unordered_isnan_stmt` | 0 | 0.0 | 0 |
+| `p_n3_or_chain` | 5,102 | 30.2 | 36,205 |
+| `p_unordered_compare_isnan` | 0 | 0.0 | 0 |
+| `p_isnan` | 8,012 | 47.4 | 159,137 |
+| `p_isinf` | 0 | 0.0 | 0 |
+| `p_ftz_flush_abs_flt_min` | 15,887 | 94.1 | 394,377 |
+| `p_select` | 11,398 | 67.5 | 240,957 |
+| `p_ternary` | 16,285 | 96.4 | 901,151 |
+| `p_fset_to_1_0_bits_1065353216_0` | 14,053 | 83.2 | 36,297 |
+| `p_precise_clamp` | 8,805 | 52.1 | 115,536 |
+| `p_precise_min_max` | 10,103 | 59.8 | 144,995 |
+| `p_fast_plain_clamp_saturate` | 9 | 0.1 | 9 |
+| `p_rcp_1_0_x` | 15,933 | 94.3 | 276,234 |
+| `p_rsqrt` | 8,355 | 49.5 | 57,308 |
+| `p_sqrt` | 11,728 | 69.4 | 30,169 |
+| `p_exp2_log2` | 8,854 | 52.4 | 90,820 |
+| `p_sin_cos` | 7,656 | 45.3 | 58,853 |
+| `p_float_int_uint_conversion` | 10,234 | 60.6 | 180,215 |
+| `p_int_float_conversion` | 10,115 | 59.9 | 204,679 |
+| `p_rint_round_trunc_floor_ceil` | 10,456 | 61.9 | 176,175 |
+| `p_as_type_bitcast` | 15,950 | 94.4 | 1,333,967 |
+| `p_half_unpack_as_type_half2` | 0 | 0.0 | 0 |
+| `p_pack_unpack_pack_unpack` | 0 | 0.0 | 0 |
+| `p_extract_bits_insert_bits` | 277 | 1.6 | 554 |
+| `p_shift_by_variable_with_non_literal` | 1,109 | 6.6 | 9,823 |
+| `p_shift_by_constant` | 10,981 | 65.0 | 292,576 |
+| `p_mask` | 10,468 | 62.0 | 364,911 |
+| `p_integer_division_modulo` | 1,126 | 6.7 | 2,258 |
+| `p_fma` | 16,610 | 98.4 | 2,037,339 |
+| `p_simd_quad` | 463 | 2.7 | 2,063 |
+| `p_dfdx_dfdy_fwidth` | 0 | 0.0 | 0 |
+| `p_sample_read_gather` | 8,020 | 47.5 | 87,404 |
+| `p_atomic` | 8 | 0.0 | 40 |
+| `p_n1_coord_nan_guard` | 8,012 | 47.4 | 159,137 |
+| `p_n1_guard_lines_in_sample` | 8,001 | 47.4 | 83,125 |
+| `p_o12_trunc_stmt` | 9,693 | 57.4 | 37,366 |
+| `p_d1_guarded_cb_index` | 4,423 | 26.2 | 50,650 |
+| `p_d4_word_index_2d` | 4,244 | 25.1 | 39,112 |
+| `p_d2_rz_mantissa_mask` | 4,774 | 28.3 | 62,417 |
+| `p_r2_goto_flag_decl` | 9,789 | 58.0 | 38,905 |
+| `p_c2_s3a_record_word_decl` | 1,135 | 6.7 | 8,260 |
+| `p_h2_packed_half_pack` | 0 | 0.0 | 0 |
+| `p_s1_discard` | 1,437 | 8.5 | 1,568 |
+| `p_b1_border_wrapper` | 8,009 | 47.4 | 76,004 |
+| `p_pool_mark` | 96 | 0.6 | 1,309 |
+| `p_blend_fixup` | 7,835 | 46.4 | 32,106 |
+| `p_n3_unordered_cmp` | 0 | 0.0 | 0 |
+| `p_rs1_scale_helper_call` | 30 | 0.2 | 74 |
+| `p_rs1_scale_direct` | 1,126 | 6.7 | 2,258 |
+| `p_precise_clamp_01` | 8,805 | 52.1 | 115,536 |
+| `p_plain_min_max` | 1,724 | 10.2 | 42,904 |
+| `p_hadd2_neg0` | 213 | 1.3 | 636 |
+| `p_phi_var_decl` | 9,243 | 54.7 | 103,619 |
+| `f1_flushes` | 15,887 | 94.1 | 402,617 |
+| `f1_removable` | 15,887 | 94.1 | 402,617 |
+| `f1_keep` | 0 | 0.0 | 0 |
+
 ## PRAGMATA (`0400C76024710000`, chain `d1d792adc17b`, 36,649 shaders)
 
 | Pattern | Shaders | % | Hits |
@@ -549,6 +865,186 @@ Function-scope locals (where PhiElimination would act); an approximation, not an
 | `f1_flushes` | 30,810 | 84.1 | 1,966,971 |
 | `f1_removable` | 30,235 | 82.5 | 1,810,000 |
 | `f1_keep` | 25,089 | 68.5 | 156,971 |
+
+## Cyberpunk 2077 (`0400DDB020648000`, chain `10a16563458b`, 6,878 shaders)
+
+| Pattern | Shaders | % | Hits |
+|---|---:|---:|---:|
+| `p_n3_unordered_isnan_stmt` | 675 | 9.8 | 885 |
+| `p_n3_or_chain` | 2,540 | 36.9 | 13,902 |
+| `p_unordered_compare_isnan` | 0 | 0.0 | 0 |
+| `p_isnan` | 3,721 | 54.1 | 30,110 |
+| `p_isinf` | 0 | 0.0 | 0 |
+| `p_ftz_flush_abs_flt_min` | 4,374 | 63.6 | 64,649 |
+| `p_select` | 4,794 | 69.7 | 122,869 |
+| `p_ternary` | 6,354 | 92.4 | 318,307 |
+| `p_fset_to_1_0_bits_1065353216_0` | 2,570 | 37.4 | 13,479 |
+| `p_precise_clamp` | 4,800 | 69.8 | 51,965 |
+| `p_precise_min_max` | 5,879 | 85.5 | 75,149 |
+| `p_fast_plain_clamp_saturate` | 1,175 | 17.1 | 3,917 |
+| `p_rcp_1_0_x` | 5,558 | 80.8 | 39,262 |
+| `p_rsqrt` | 5,117 | 74.4 | 24,230 |
+| `p_sqrt` | 3,916 | 56.9 | 16,398 |
+| `p_exp2_log2` | 2,031 | 29.5 | 19,426 |
+| `p_sin_cos` | 1,031 | 15.0 | 3,269 |
+| `p_float_int_uint_conversion` | 5,659 | 82.3 | 73,206 |
+| `p_int_float_conversion` | 6,019 | 87.5 | 317,064 |
+| `p_rint_round_trunc_floor_ceil` | 5,343 | 77.7 | 80,871 |
+| `p_as_type_bitcast` | 6,799 | 98.9 | 1,518,327 |
+| `p_half_unpack_as_type_half2` | 2,431 | 35.3 | 22,438 |
+| `p_pack_unpack_pack_unpack` | 0 | 0.0 | 0 |
+| `p_extract_bits_insert_bits` | 2,527 | 36.7 | 20,699 |
+| `p_shift_by_variable_with_non_literal` | 1,037 | 15.1 | 5,575 |
+| `p_shift_by_constant` | 6,212 | 90.3 | 380,455 |
+| `p_mask` | 6,121 | 89.0 | 217,390 |
+| `p_integer_division_modulo` | 2,331 | 33.9 | 5,244 |
+| `p_fma` | 6,716 | 97.6 | 855,655 |
+| `p_simd_quad` | 438 | 6.4 | 1,972 |
+| `p_dfdx_dfdy_fwidth` | 178 | 2.6 | 178 |
+| `p_sample_read_gather` | 4,813 | 70.0 | 36,507 |
+| `p_atomic` | 105 | 1.5 | 231 |
+| `p_n1_coord_nan_guard` | 3,686 | 53.6 | 29,225 |
+| `p_n1_guard_lines_in_sample` | 3,223 | 46.9 | 21,099 |
+| `p_o12_trunc_stmt` | 1,715 | 24.9 | 5,087 |
+| `p_d1_guarded_cb_index` | 4,414 | 64.2 | 93,577 |
+| `p_d4_word_index_2d` | 1,768 | 25.7 | 75,489 |
+| `p_d2_rz_mantissa_mask` | 1,195 | 17.4 | 6,951 |
+| `p_r2_goto_flag_decl` | 2,441 | 35.5 | 10,848 |
+| `p_c2_s3a_record_word_decl` | 18 | 0.3 | 22 |
+| `p_h2_packed_half_pack` | 31 | 0.5 | 114 |
+| `p_s1_discard` | 2,078 | 30.2 | 4,809 |
+| `p_b1_border_wrapper` | 0 | 0.0 | 0 |
+| `p_pool_mark` | 4,811 | 69.9 | 36,467 |
+| `p_blend_fixup` | 2,799 | 40.7 | 11,250 |
+| `p_n3_unordered_cmp` | 0 | 0.0 | 0 |
+| `p_rs1_scale_helper_call` | 0 | 0.0 | 0 |
+| `p_rs1_scale_direct` | 2,331 | 33.9 | 5,244 |
+| `p_precise_clamp_01` | 4,800 | 69.8 | 51,965 |
+| `p_plain_min_max` | 5,403 | 78.6 | 149,954 |
+| `p_hadd2_neg0` | 2,722 | 39.6 | 23,585 |
+| `p_phi_var_decl` | 3,368 | 49.0 | 54,982 |
+| `f1_flushes` | 4,374 | 63.6 | 65,201 |
+| `f1_removable` | 4,366 | 63.5 | 62,845 |
+| `f1_keep` | 975 | 14.2 | 2,356 |
+
+## 0400E88025B1A000 (`0400E88025B1A000`, chain `61b12039b76a`, 2,856 shaders)
+
+| Pattern | Shaders | % | Hits |
+|---|---:|---:|---:|
+| `p_n3_unordered_isnan_stmt` | 49 | 1.7 | 264 |
+| `p_n3_or_chain` | 894 | 31.3 | 3,079 |
+| `p_unordered_compare_isnan` | 0 | 0.0 | 0 |
+| `p_isnan` | 1,665 | 58.3 | 26,665 |
+| `p_isinf` | 0 | 0.0 | 0 |
+| `p_ftz_flush_abs_flt_min` | 2,008 | 70.3 | 39,000 |
+| `p_select` | 2,031 | 71.1 | 156,585 |
+| `p_ternary` | 2,606 | 91.2 | 253,828 |
+| `p_fset_to_1_0_bits_1065353216_0` | 546 | 19.1 | 14,479 |
+| `p_precise_clamp` | 1,773 | 62.1 | 28,394 |
+| `p_precise_min_max` | 2,503 | 87.6 | 51,329 |
+| `p_fast_plain_clamp_saturate` | 292 | 10.2 | 1,099 |
+| `p_rcp_1_0_x` | 2,366 | 82.8 | 25,024 |
+| `p_rsqrt` | 1,870 | 65.5 | 18,092 |
+| `p_sqrt` | 1,165 | 40.8 | 5,379 |
+| `p_exp2_log2` | 1,474 | 51.6 | 17,880 |
+| `p_sin_cos` | 489 | 17.1 | 2,257 |
+| `p_float_int_uint_conversion` | 1,489 | 52.1 | 6,459 |
+| `p_int_float_conversion` | 1,398 | 48.9 | 153,869 |
+| `p_rint_round_trunc_floor_ceil` | 1,720 | 60.2 | 23,280 |
+| `p_as_type_bitcast` | 2,556 | 89.5 | 409,921 |
+| `p_half_unpack_as_type_half2` | 311 | 10.9 | 22,151 |
+| `p_pack_unpack_pack_unpack` | 0 | 0.0 | 0 |
+| `p_extract_bits_insert_bits` | 632 | 22.1 | 23,414 |
+| `p_shift_by_variable_with_non_literal` | 308 | 10.8 | 3,323 |
+| `p_shift_by_constant` | 2,047 | 71.7 | 448,439 |
+| `p_mask` | 1,761 | 61.7 | 180,197 |
+| `p_integer_division_modulo` | 1,043 | 36.5 | 3,267 |
+| `p_fma` | 2,755 | 96.5 | 438,966 |
+| `p_simd_quad` | 285 | 10.0 | 2,438 |
+| `p_dfdx_dfdy_fwidth` | 0 | 0.0 | 0 |
+| `p_sample_read_gather` | 1,643 | 57.5 | 16,645 |
+| `p_atomic` | 3 | 0.1 | 19 |
+| `p_n1_coord_nan_guard` | 1,629 | 57.0 | 26,401 |
+| `p_n1_guard_lines_in_sample` | 1,620 | 56.7 | 10,490 |
+| `p_o12_trunc_stmt` | 226 | 7.9 | 588 |
+| `p_d1_guarded_cb_index` | 1,021 | 35.7 | 130,083 |
+| `p_d4_word_index_2d` | 992 | 34.7 | 129,389 |
+| `p_d2_rz_mantissa_mask` | 509 | 17.8 | 1,533 |
+| `p_r2_goto_flag_decl` | 538 | 18.8 | 7,555 |
+| `p_c2_s3a_record_word_decl` | 1 | 0.0 | 46 |
+| `p_h2_packed_half_pack` | 23 | 0.8 | 5,478 |
+| `p_s1_discard` | 282 | 9.9 | 282 |
+| `p_b1_border_wrapper` | 1,624 | 56.9 | 11,445 |
+| `p_pool_mark` | 212 | 7.4 | 213 |
+| `p_blend_fixup` | 1,141 | 40.0 | 4,638 |
+| `p_n3_unordered_cmp` | 0 | 0.0 | 0 |
+| `p_rs1_scale_helper_call` | 37 | 1.3 | 968 |
+| `p_rs1_scale_direct` | 1,043 | 36.5 | 3,267 |
+| `p_precise_clamp_01` | 1,773 | 62.1 | 28,394 |
+| `p_plain_min_max` | 265 | 9.3 | 3,080 |
+| `p_hadd2_neg0` | 325 | 11.4 | 15,173 |
+| `p_phi_var_decl` | 510 | 17.9 | 33,111 |
+
+## Xenoblade Chronicles DE (Switch 2) (`0400FF500E34A001`, chain `4e5fb1704c52`, 16,977 shaders)
+
+| Pattern | Shaders | % | Hits |
+|---|---:|---:|---:|
+| `p_n3_unordered_isnan_stmt` | 0 | 0.0 | 0 |
+| `p_n3_or_chain` | 736 | 4.3 | 2,906 |
+| `p_unordered_compare_isnan` | 0 | 0.0 | 0 |
+| `p_isnan` | 11,256 | 66.3 | 183,433 |
+| `p_isinf` | 0 | 0.0 | 0 |
+| `p_ftz_flush_abs_flt_min` | 5,948 | 35.0 | 48,434 |
+| `p_select` | 12,289 | 72.4 | 233,036 |
+| `p_ternary` | 12,671 | 74.6 | 203,077 |
+| `p_fset_to_1_0_bits_1065353216_0` | 267 | 1.6 | 1,254 |
+| `p_precise_clamp` | 5,409 | 31.9 | 33,062 |
+| `p_precise_min_max` | 10,941 | 64.4 | 76,353 |
+| `p_fast_plain_clamp_saturate` | 83 | 0.5 | 323 |
+| `p_rcp_1_0_x` | 10,627 | 62.6 | 36,688 |
+| `p_rsqrt` | 9,990 | 58.8 | 55,013 |
+| `p_sqrt` | 8,809 | 51.9 | 25,870 |
+| `p_exp2_log2` | 5,643 | 33.2 | 36,168 |
+| `p_sin_cos` | 15 | 0.1 | 39 |
+| `p_float_int_uint_conversion` | 1,514 | 8.9 | 6,159 |
+| `p_int_float_conversion` | 3,427 | 20.2 | 80,460 |
+| `p_rint_round_trunc_floor_ceil` | 9,729 | 57.3 | 27,655 |
+| `p_as_type_bitcast` | 12,314 | 72.5 | 507,036 |
+| `p_half_unpack_as_type_half2` | 24 | 0.1 | 5,008 |
+| `p_pack_unpack_pack_unpack` | 0 | 0.0 | 0 |
+| `p_extract_bits_insert_bits` | 44 | 0.3 | 7,726 |
+| `p_shift_by_variable_with_non_literal` | 392 | 2.3 | 1,045 |
+| `p_shift_by_constant` | 11,483 | 67.6 | 210,357 |
+| `p_mask` | 1,413 | 8.3 | 51,626 |
+| `p_integer_division_modulo` | 1,312 | 7.7 | 2,777 |
+| `p_fma` | 16,728 | 98.5 | 905,679 |
+| `p_simd_quad` | 0 | 0.0 | 0 |
+| `p_dfdx_dfdy_fwidth` | 0 | 0.0 | 0 |
+| `p_sample_read_gather` | 11,320 | 66.7 | 92,972 |
+| `p_atomic` | 7 | 0.0 | 22 |
+| `p_n1_coord_nan_guard` | 11,256 | 66.3 | 183,433 |
+| `p_n1_guard_lines_in_sample` | 11,238 | 66.2 | 91,246 |
+| `p_o12_trunc_stmt` | 778 | 4.6 | 1,500 |
+| `p_d1_guarded_cb_index` | 1,051 | 6.2 | 18,906 |
+| `p_d4_word_index_2d` | 319 | 1.9 | 15,593 |
+| `p_d2_rz_mantissa_mask` | 694 | 4.1 | 5,458 |
+| `p_r2_goto_flag_decl` | 1,756 | 10.3 | 3,729 |
+| `p_c2_s3a_record_word_decl` | 1,432 | 8.4 | 8,733 |
+| `p_h2_packed_half_pack` | 28 | 0.2 | 2,436 |
+| `p_s1_discard` | 2,756 | 16.2 | 2,866 |
+| `p_b1_border_wrapper` | 11,242 | 66.2 | 91,720 |
+| `p_pool_mark` | 0 | 0.0 | 0 |
+| `p_blend_fixup` | 11,328 | 66.7 | 45,650 |
+| `p_n3_unordered_cmp` | 0 | 0.0 | 0 |
+| `p_rs1_scale_helper_call` | 27 | 0.2 | 662 |
+| `p_rs1_scale_direct` | 1,312 | 7.7 | 2,777 |
+| `p_precise_clamp_01` | 5,409 | 31.9 | 33,062 |
+| `p_plain_min_max` | 1,025 | 6.0 | 4,196 |
+| `p_hadd2_neg0` | 29 | 0.2 | 589 |
+| `p_phi_var_decl` | 2,340 | 13.8 | 23,442 |
+| `f1_flushes` | 5,948 | 35.0 | 48,434 |
+| `f1_removable` | 5,948 | 35.0 | 48,434 |
+| `f1_keep` | 0 | 0.0 | 0 |
 
 ## Donkey Kong Bananza (`040074A01BF12000`, chain `fabac410c83f`, 22,850 shaders)
 
