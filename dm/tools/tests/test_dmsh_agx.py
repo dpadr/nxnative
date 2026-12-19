@@ -11,6 +11,7 @@ sys.path.insert(0, str(TOOLS_DIR))
 
 import dmsh_agx  # noqa: E402
 import dmsh_half  # noqa: E402
+import dmsh_loop  # noqa: E402
 import dmsh_rewrite  # noqa: E402
 
 
@@ -281,6 +282,86 @@ class TestCsLoopGuardPasses(unittest.TestCase):
         out = dmsh_agx.exclude_cas_retry_lg(src)
         self.assertNotIn("dm_lg_go", out)
         self.assertIn("atomic_compare_exchange_weak_explicit", out)
+
+
+class TestLoopPassesR10R11(unittest.TestCase):
+    def test_r10_breaks_2level_chained_guard_phantom_phi(self) -> None:
+        src = (
+            "fragment main0_out main0() {\n"
+            "  float _10 = 1.0;\n"
+            "  float _11 = 2.0;\n"
+            "  bool _3009 = false;\n"
+            "  bool _3101 = false;\n"
+            "  do\n"
+            "  {\n"
+            "    float _20 = _10;\n"
+            "    float _21 = _11;\n"
+            "    float _30 = 0.0;\n"
+            "    if (_50)\n"
+            "    {\n"
+            "      _3009 = true;\n"
+            "      _30 = _20;\n"
+            "    }\n"
+            "    if (_3009)\n"
+            "    {\n"
+            "      _3101 = true;\n"
+            "    }\n"
+            "    if (!_3101)\n"
+            "    {\n"
+            "      _40 = _30 + 1.0;\n"
+            "    }\n"
+            "    _10 = _40;\n"
+            "    _11 = _21 + 1.0;\n"
+            "  } while (_cond);\n"
+            "  return out;\n"
+            "}\n"
+        )
+        out, st = dmsh_loop.prune_guarded_join_phis(src)
+        self.assertEqual(st["r10_broken"], 1)
+        self.assertIn("float _20 = 0.0; // R10 guarded-join phi broken (was _10)", out)
+        self.assertIn("float _21 = _11;", out)
+
+    def test_r11_sinks_zero_cost_post_loop_def(self) -> None:
+        src = (
+            "fragment main0_out main0() {\n"
+            "  float4 _10 = tex.sample(s, uv);\n"
+            "  float _11 = _10.x * 2.0;\n"
+            "  float _acc = 0.0;\n"
+            "  do\n"
+            "  {\n"
+            "    _acc = _acc + 1.0;\n"
+            "  } while (_acc < 4.0);\n"
+            "  out.c = _11 + _acc;\n"
+            "  return out;\n"
+            "}\n"
+        )
+        out, st = dmsh_loop.sink_post_loop_defs(src)
+        self.assertTrue(st["r11_applied"])
+        self.assertEqual(st["dup_live_tex"], 0)
+        self.assertIn("out.c = _11_rm + _acc;", out)
+
+    def test_r11_skips_when_tex_live_in_loop(self) -> None:
+        src = (
+            "fragment main0_out main0() {\n"
+            "  float4 _10 = float4(0.0);\n"
+            "  float _11 = 0.0;\n"
+            "  if (_cond0) {\n"
+            "    float4 _12 = tex.sample(s, uv);\n"
+            "    _10 = _12;\n"
+            "    _11 = _12.x * 2.0;\n"
+            "  }\n"
+            "  float _acc = 0.0;\n"
+            "  do\n"
+            "  {\n"
+            "    _acc = _acc + _10.y;\n"
+            "  } while (_acc < 4.0);\n"
+            "  out.c = _11 + _acc;\n"
+            "  return out;\n"
+            "}\n"
+        )
+        out, st = dmsh_loop.sink_post_loop_defs(src)
+        self.assertFalse(st["r11_applied"])
+        self.assertEqual(out, src)
 
 
 if __name__ == "__main__":
