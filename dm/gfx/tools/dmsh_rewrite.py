@@ -2595,6 +2595,11 @@ def _uma_expr_uses_only_params(expr, pnames_set):
     return bool(ids) and all(ident in pnames_set or ident in _UMA_ALLOWED_VAL_IDS for ident in ids)
 
 
+def _uma_arg_matches_param(arg, pname):
+    a = arg.strip()
+    return a in (pname, f'uint({pname})', f'int({pname})', f'as_type<uint>({pname})', f'as_type<int>({pname})')
+
+
 def _uma_find_table_and_glog(body, params, pnames):
     dev_params = {
         re.findall(r'\w+', p)[-1]
@@ -2606,10 +2611,17 @@ def _uma_find_table_and_glog(body, params, pnames):
         for p in params
         if re.match(r'^device\s+\w+&\s+\w+$', p)
     }
-    fm = re.search(r'dmsh_raw_find\s*\(\s*[^,]+,\s*[^,]+,\s*(\w+)\s*\)', body)
-    if not fm or fm.group(1) not in dev_params:
+    fm = re.search(r'\bdmsh_raw_find\s*\(', body)
+    if not fm or len(pnames) < 2:
         return None, None
-    table = fm.group(1)
+    fargs, _ = _uma_parse_call_args(body, fm.end() - 1)
+    if not fargs or len(fargs) != 3:
+        return None, None
+    if not (_uma_arg_matches_param(fargs[0], pnames[0]) and _uma_arg_matches_param(fargs[1], pnames[1])):
+        return None, None
+    table = fargs[2].strip()
+    if table not in dev_params:
+        return None, None
     gm = _UMA_GLOG_MARK.search(body)
     glog = None
     if gm:
@@ -2905,7 +2917,7 @@ def uma_mode_rewrite(msl):
                 zero_ret = (f'        {out_arr}[0] = 0u; {out_arr}[1] = 0u; {out_arr}[2] = 0u;\n        return 0;\n' if typ == 'uint4' else
                             f'        {out_arr}[0] = 0u;\n        return 0;\n' if typ == 'uint2' else '        return 0;\n')
                 fast = (
-                    '    if (dm_uma_mode_val != 0u)\n'
+                    '    if (dm_uma_mode_val == 1u)\n'
                     '    {\n'
                     f'        if (uint({cap0_v}) >= {elem_b}u && uint({off_v}) <= uint({cap0_v}) - {elem_b}u)\n'
                     '        {\n'

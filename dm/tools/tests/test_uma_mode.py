@@ -124,22 +124,37 @@ class UmaModeRewriteTests(unittest.TestCase):
         self.assertNotIn('4096ul', rb_body)
         self.assertNotIn('if (_dm_ok)', rb_body)
 
-    def test_2span_collapse_mode1_and_mode2_overflow_safe_bounds(self):
+    def test_2span_collapse_mode1_only_overflow_safe_bounds(self):
         out = dmsh_rewrite.uma_mode_rewrite(STOCK_RAW_BASE_PS)
-        # 2-span grouped load collapse is enabled for both Mode 1 and Mode 2 (`!= 0u`)
+        # 2-span grouped load collapse is restricted to Mode 1 (`== 1u`) so Mode 2 preserves cross-segment span-1 reads
         f146_start = out.index('int _146(')
         f146_body = out[f146_start:out.index('\n}\n', f146_start)]
-        self.assertIn('if (dm_uma_mode_val != 0u)', f146_body)
-        self.assertNotIn('if (dm_uma_mode_val == 1u)', f146_body)
+        self.assertIn('if (dm_uma_mode_val == 1u)', f146_body)
+        self.assertNotIn('if (dm_uma_mode_val != 0u)', f146_body)
         f147_start = out.index('int _147(')
         f147_body = out[f147_start:out.index('\n}\n', f147_start)]
-        self.assertIn('if (dm_uma_mode_val != 0u)', f147_body)
-        self.assertNotIn('if (dm_uma_mode_val == 1u)', f147_body)
+        self.assertIn('if (dm_uma_mode_val == 1u)', f147_body)
+        self.assertNotIn('if (dm_uma_mode_val != 0u)', f147_body)
         # 2-span grouped load always emits overflow-safe bounds check (no 32-bit wrap, no redundant term)
         self.assertIn('if (uint(_13060) >= 16u && uint(_13065) <= uint(_13060) - 16u)', out)
         self.assertIn('if (uint(_13149) >= 4u && uint(_13154) <= uint(_13149) - 4u)', out)
         self.assertIn('uint4 _dm_v = *(reinterpret_cast<const device uint4*>(as_type<ulong>(uint2(uint(_13058), uint(_13059))) + ulong(uint(_13065))));', out)
         self.assertIn('uint _dm_v = *(reinterpret_cast<const device uint*>(as_type<ulong>(uint2(uint(_13147), uint(_13148))) + ulong(uint(_13154))));', out)
+
+    def test_2span_mode2_preserves_span1_branch(self):
+        out = dmsh_rewrite.uma_mode_rewrite(STOCK_RAW_BASE_PS)
+        # Under Mode 2 (dm_uma_mode_val == 2u), the `== 1u` guard is false and execution falls through
+        # to the original 2-span check covering both span 0 and span 1 (base1/lo1/hi1).
+        f146_start = out.index('int _146(')
+        f146_body = out[f146_start:out.index('\n}\n', f146_start)]
+        guard_end = f146_body.index('    }\n') + len('    }\n')
+        after_guard = f146_body[guard_end:]
+        self.assertIn('bool _13072 = uint(_13065) >= uint(_13063);', after_guard)
+        self.assertIn('bool _13074 = uint(_13068) <= uint(_13064);', after_guard)
+        self.assertIn('int _13080 = _13070 ? _13058 : _13061;', after_guard)
+        self.assertIn('int _13082 = _13070 ? _13059 : _13062;', after_guard)
+        # Helper still keeps always_inline
+        self.assertIn('static inline __attribute__((always_inline))\nint _146(', out)
 
     def test_raw_read_call_free_zero_bank(self):
         with_read = STOCK_RAW_BASE_PS.replace(
@@ -457,6 +472,40 @@ fragment main0_out main0(""",
         sw = out[out.index('void store_subword_skip('):out.index('\n}\n', out.index('void store_subword_skip('))]
         self.assertNotIn('dm_uma_mode_val', sw)
         self.assertNotIn('dm_uma_resolve_rw', sw)
+
+    def test_raw_store_and_atomic_mismatched_find_args_skipped(self):
+        msl = STOCK_RAW_BASE_PS.replace(
+            'fragment main0_out main0(',
+            """static inline __attribute__((always_inline))
+void store_mismatch(thread const int& _10, thread const int& _11, thread const int& _12, device _44& cp_s3)
+{
+    int _idx = dmsh_raw_find(_11, _10, cp_s3);
+    if (_idx != 0)
+    {
+        *(reinterpret_cast<device uint*>(as_type<ulong>(uint2(uint(_11), uint(_10))))) = uint(_12);
+    }
+}
+
+static inline __attribute__((always_inline))
+int atomic_mismatch(thread const int& _10, thread const int& _11, thread const int& _12, device _44& cp_s3)
+{
+    int _idx = dmsh_raw_find(_11, _10, cp_s3);
+    if (_idx != 0)
+    {
+        return int(atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint*>(as_type<ulong>(uint2(uint(_11), uint(_10)))), uint(_12), memory_order_relaxed));
+    }
+    return 0;
+}
+
+fragment main0_out main0(""",
+        )
+        out = dmsh_rewrite.uma_mode_rewrite(msl)
+        sm = out[out.index('void store_mismatch('):out.index('\n}\n', out.index('void store_mismatch('))]
+        self.assertNotIn('dm_uma_mode_val', sm)
+        self.assertNotIn('dm_uma_resolve_rw', sm)
+        am = out[out.index('int atomic_mismatch('):out.index('\n}\n', out.index('int atomic_mismatch('))]
+        self.assertNotIn('dm_uma_mode_val', am)
+        self.assertNotIn('dm_uma_resolve_rw', am)
 
 
 SPARSE_HELPERS_MSL = """#include <metal_stdlib>
