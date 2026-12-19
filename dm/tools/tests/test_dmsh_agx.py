@@ -64,8 +64,9 @@ class TestScalarizeDynCB(unittest.TestCase):
         out = dmsh_agx.bounds_spec_ssbo_cb(src)
         self.assertIn("constant bool dm_sb_fits [[function_constant(223)]];", out)
         self.assertIn("constant bool dm_sb_fits_on = false; /* gated: high SSBO density */", out)
-        self.assertNotIn("vp_c27", out)
-        self.assertIn("uint _6 = (*spvDescriptorSet0.vp_s0)._m0[_4];", out)
+        # Unified >16 SSBO gate keeps R1 SSBO check intact while still simplifying c25_fits
+        self.assertIn("vp_c27", out)
+        self.assertIn("uint _6 = _5 ? (*spvDescriptorSet0.vp_s0)._m0[_5 ? _4 : 0] : 0u;", out)
         self.assertIn("bool _9 = true;", out)
 
 
@@ -116,6 +117,18 @@ class TestStripSafeFTZ(unittest.TestCase):
             "float _3 = _2 ? 0.0 : _0;\n"
         )
         self.assertEqual(dmsh_agx.strip_safe_ftz(src, f1_keep=0), "float _3 = _0;\n")
+
+    def test_r5b_non_adjacent_ftz_predicate(self) -> None:
+        src = (
+            "bool _2 = _1 < 1.1754943508222875e-38;\n"
+            "float _9 = _8 * 2.0;\n"
+            "float _3 = _2 ? 0.0 : _0;\n"
+        )
+        self.assertEqual(dmsh_agx.strip_safe_ftz(src, f1_keep=1), src)
+        self.assertEqual(
+            dmsh_agx.strip_safe_ftz(src, f1_keep=0),
+            "bool _2 = false;\nfloat _9 = _8 * 2.0;\nfloat _3 = _2 ? 0.0 : _0;\n",
+        )
 
 
 class TestBoundsSpecSsboCb(unittest.TestCase):
@@ -176,9 +189,19 @@ class TestBoundsSpecSsboCb(unittest.TestCase):
         out = dmsh_agx.bounds_spec_ssbo_cb(src)
         self.assertIn("constant bool dm_sb_fits [[function_constant(223)]];", out)
         self.assertIn("constant bool dm_sb_fits_on = false; /* gated: high SSBO density */", out)
+        # Unified >16 SSBO gate keeps R1 SSBO check intact while still simplifying c25_fits
+        self.assertIn("cp_c27", out)
+        self.assertIn("uint _6 = _5 ? (*spvDescriptorSet0.cp_s0)._m0[_5 ? _4 : 0] : 0u;", out)
+        self.assertIn("bool _9 = true;", out)
+
+    def test_cp_ssbo_low_density_stripped(self) -> None:
+        src = (
+            "bool _5 = (_4 + (*spvDescriptorSet0.cp_c27)._m0[0].x) < (*spvDescriptorSet0.cp_c27)._m0[0].y;\n"
+            "uint _6 = _5 ? (*spvDescriptorSet0.cp_s0)._m0[_5 ? _4 : 0] : 0u;\n"
+        )
+        out = dmsh_agx.bounds_spec_ssbo_cb(src)
         self.assertNotIn("cp_c27", out)
         self.assertIn("uint _6 = (*spvDescriptorSet0.cp_s0)._m0[_4];", out)
-        self.assertIn("bool _9 = true;", out)
 
 
 class TestNarrowLoopSurvivingHalf(unittest.TestCase):

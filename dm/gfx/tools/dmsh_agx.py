@@ -47,11 +47,12 @@ def is_high_ssbo_density(src: str, threshold: int = 16) -> bool:
 
 
 def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
-    """R1/R2: Simplify SSBO select/ternary bounds checks and fp_c25 dynamic CB bounds checks.
+    """R1/R2: Simplify SSBO select/ternary bounds checks and (fp|cp|vp)_c25 dynamic CB bounds checks.
 
-    Also gates off `dm_sb_fits` (FC 223) specialization on high-SSBO-density shaders
-    (> `ssbo_fc223_threshold` SSBO loads) to prevent the SR 0->848B register-spill
-    blowup observed in T-401 Phase 2.5.
+    On high-SSBO-density shaders (> `ssbo_fc223_threshold` SSBO loads), gates off
+    both `dm_sb_fits_on` (FC 223) and the R1 SSBO bounds-check strips together so
+    AGX -O1 keeps the bounds-check branch as a scheduling fence (eliminating the
+    SR 0->848B blowup and remaining 15 SR spill outliers observed in Phase 3.8A).
     """
     if (
         "fp_s" not in src
@@ -66,6 +67,7 @@ def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
         and "dm_sb_fits" not in src
     ):
         return src
+    gate_high_ssbo = is_high_ssbo_density(src, ssbo_fc223_threshold)
     lines = src.splitlines()
     out: list[str] = []
     dmw_wide = 0
@@ -75,39 +77,41 @@ def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
     removed_dmw_in = False
 
     c27_bools: set[str] = set()
-    for l in lines:
-        mc = _RE_C27_BOOL.match(l)
-        if mc:
-            c27_bools.add(mc.group(1))
+    if not gate_high_ssbo:
+        for l in lines:
+            mc = _RE_C27_BOOL.match(l)
+            if mc:
+                c27_bools.add(mc.group(1))
 
     for l in lines:
-        if _RE_DMW_IN.match(l):
-            removed_dmw_in = True
-            continue
-        m = _RE_DMW_WIDE_BOTH.match(l)
-        if m:
-            dmw_wide += 1
-            out.append(f"{m.group(1)}{m.group(2)};")
-            continue
-        if "fp_s" in l or "cp_s" in l or "vp_s" in l:
-            if ": 0u" in l:
-                nl, n = _RE_SCALAR_SSBO_TERN.subn(r"\2\3\4", l)
-                if n:
-                    tern_ssbo += n
-                    l = nl
-            if "select(0u," in l:
-                nl, n = _RE_SCALAR_SSBO_SEL.subn(r"\1\3\4", l)
-                if n:
-                    sel_ssbo += n
-                    l = nl
-                if "select(0u," in l and c27_bools:
-                    def _repl_s2(m2: re.Match[str]) -> str:
-                        nonlocal sel_ssbo
-                        if m2.group(2) in c27_bools:
-                            sel_ssbo += 1
-                            return m2.group(1)
-                        return m2.group(0)
-                    l = _RE_SCALAR_SSBO_SEL2.sub(_repl_s2, l)
+        if not gate_high_ssbo:
+            if _RE_DMW_IN.match(l):
+                removed_dmw_in = True
+                continue
+            m = _RE_DMW_WIDE_BOTH.match(l)
+            if m:
+                dmw_wide += 1
+                out.append(f"{m.group(1)}{m.group(2)};")
+                continue
+            if "fp_s" in l or "cp_s" in l or "vp_s" in l:
+                if ": 0u" in l:
+                    nl, n = _RE_SCALAR_SSBO_TERN.subn(r"\2\3\4", l)
+                    if n:
+                        tern_ssbo += n
+                        l = nl
+                if "select(0u," in l:
+                    nl, n = _RE_SCALAR_SSBO_SEL.subn(r"\1\3\4", l)
+                    if n:
+                        sel_ssbo += n
+                        l = nl
+                    if "select(0u," in l and c27_bools:
+                        def _repl_s2(m2: re.Match[str]) -> str:
+                            nonlocal sel_ssbo
+                            if m2.group(2) in c27_bools:
+                                sel_ssbo += 1
+                                return m2.group(1)
+                            return m2.group(0)
+                        l = _RE_SCALAR_SSBO_SEL2.sub(_repl_s2, l)
         if "fp_c25" in l or "cp_c25" in l or "vp_c25" in l:
             mc = _RE_C25_FITS.match(l)
             if mc:
@@ -136,7 +140,7 @@ def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
     # Gate dm_sb_fits_on off on high-SSBO-density pipelines while leaving the
     # dm_sb_fits [[function_constant(223)]] declaration intact for
     # is_function_constant_defined(dm_sb_fits).
-    if "dm_sb_fits_on" in res and is_high_ssbo_density(res, ssbo_fc223_threshold):
+    if "dm_sb_fits_on" in res and gate_high_ssbo:
         res = _RE_DM_SB_FITS_ON.sub(
             "constant bool dm_sb_fits_on = false; /* gated: high SSBO density */", res
         )
@@ -156,6 +160,8 @@ _RE_FTZ_1 = re.compile(r'^\s*float\s+(_\d+)\s*=\s*abs\(([^)]+)\);\s*$')
 _RE_FTZ_2 = re.compile(r'^\s*bool\s+(_\d+)\s*=\s*(_\d+)\s*<\s*1\.17549435\d*e-38;\s*$')
 _RE_FTZ_2B = re.compile(r'^\s*bool\s+(_\d+)\s*=\s*abs\(([^)]+)\)\s*<\s*1\.17549435\d*e-38;\s*$')
 _RE_FTZ_3 = re.compile(r'^(\s*float\s+_\d+\s*=\s*)(_\d+)\s*\?\s*0\.0\s*:\s*([^;]+);\s*$')
+# R5b: Non-adjacent safe FTZ predicate (sets bool FTZ check to false when f1_keep == 0)
+_RE_R5B_FTZ = re.compile(r'(\bbool\s+_\d+\s*=\s*)[^;]*1\.17549435\d*e-38[^;]*;')
 
 
 def strip_nan_uv(src: str) -> str:
@@ -222,9 +228,13 @@ def strip_safe_ftz(src: str, f1_keep: int | None = None) -> str:
                     continue
         out.append(lines[i])
         i += 1
-    if not changed:
-        return src
-    return "\n".join(out) + ("\n" if src.endswith("\n") else "")
+    res = "\n".join(out) + ("\n" if src.endswith("\n") else "") if changed else src
+    if "1.17549435" in res:
+        res_r5b, n_r5b = _RE_R5B_FTZ.subn(r"\1false;", res)
+        if n_r5b:
+            res = res_r5b
+            changed = True
+    return res if changed else src
 
 
 # R6: Scalar Dynamic CB Load on float4 CBs (fp|cp|vp)_c0..(fp|cp|vp)_c24
