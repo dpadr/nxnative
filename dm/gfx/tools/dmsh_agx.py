@@ -12,32 +12,32 @@ from __future__ import annotations
 
 import re
 
-# R1: Both constant and const device _dmw wide loads + select(0u, fp_sN._m0[...], _B) + ternary SSBO
+# R1: Both constant and const device _dmw wide loads + select(0u, (fp|cp)_sN._m0[...], _B) + ternary SSBO
 _RE_DMW_WIDE_BOTH = re.compile(
     r'^(\s*packed_uint[234]\s+_dmw\d+\s*=\s*)_dmw\d+_in\s*\?\s*'
-    r'(\*\((?:constant|const\s+device)\s+packed_uint[234]\*\)&\(\*spvDescriptorSet0\.fp_s\d+\)\._m0\[[^\]]+\])\s*:\s*'
+    r'(\*\((?:constant|const\s+device)\s+packed_uint[234]\*\)&\(\*spvDescriptorSet0\.(?:fp|cp)_s\d+\)\._m0\[[^\]]+\])\s*:\s*'
     r'packed_uint[234]\(.*\);$'
 )
-_RE_DMW_IN = re.compile(r'^\s*bool\s+_dmw\d+_in\s*=.*fp_c27.*;$')
+_RE_DMW_IN = re.compile(r'^\s*bool\s+_dmw\d+_in\s*=.*(?:fp|cp)_c27.*;$')
 _RE_SCALAR_SSBO_TERN = re.compile(
-    r'(_\d+)\s*\?\s*(\(\*spvDescriptorSet0\.fp_s\d+\)\._m0\[)\1\s*\?\s*([^\]:]+?)\s*:\s*0(\])\s*:\s*0u'
+    r'(_\d+)\s*\?\s*(\(\*spvDescriptorSet0\.(?:fp|cp)_s\d+\)\._m0\[)\1\s*\?\s*([^\]:]+?)\s*:\s*0(\])\s*:\s*0u'
 )
 _RE_SCALAR_SSBO_SEL = re.compile(
-    r'select\(\s*0u\s*,\s*(\(\*spvDescriptorSet0\.fp_s\d+\)\._m0\[)(_\d+)\s*\?\s*([^\]:]+?)\s*:\s*0(\])\s*,\s*\2\s*\)'
+    r'select\(\s*0u\s*,\s*(\(\*spvDescriptorSet0\.(?:fp|cp)_s\d+\)\._m0\[)(_\d+)\s*\?\s*([^\]:]+?)\s*:\s*0(\])\s*,\s*\2\s*\)'
 )
 _RE_SCALAR_SSBO_SEL2 = re.compile(
-    r'select\(\s*0u\s*,\s*(\(\*spvDescriptorSet0\.fp_s\d+\)\._m0\[[^\]]+\])\s*,\s*(_\d+)\s*\)'
+    r'select\(\s*0u\s*,\s*(\(\*spvDescriptorSet0\.(?:fp|cp)_s\d+\)\._m0\[[^\]]+\])\s*,\s*(_\d+)\s*\)'
 )
 _RE_C27_BOOL = re.compile(
-    r'^\s*bool\s+(_\d+)\s*=\s*\(.*fp_c27.*\)\s*<\s*\(\*spvDescriptorSet0\.fp_c27\).*;$'
+    r'^\s*bool\s+(_\d+)\s*=\s*\(.*(?:fp|cp)_c27.*\)\s*<\s*\(\*spvDescriptorSet0\.(?:fp|cp)_c27\).*;$'
 )
-# R2: Dynamic CB bounds-spec (fp_c25)
+# R2: Dynamic CB bounds-spec ((fp|cp)_c25)
 _RE_C25_FITS = re.compile(
-    r'^(\s*bool\s+_\d+\s*=\s*)uint\([^)]+\)\s*<\s*\(\(\*spvDescriptorSet0\.fp_c25\)\._m0\[\d+\]\.[xyzw]\s*>>\s*4u\);$'
+    r'^(\s*bool\s+_\d+\s*=\s*)uint\([^)]+\)\s*<\s*\(\(\*spvDescriptorSet0\.(?:fp|cp)_c25\)\._m0\[\d+\]\.[xyzw]\s*>>\s*4u\);$'
 )
-_RE_SSBO_LOAD = re.compile(r'\(\*spvDescriptorSet0\.fp_s\d+\)\._m0\[')
-_RE_DM_SB_FITS_FC = re.compile(
-    r'(constant\s+bool\s+dm_sb_fits\s*\[\[function_constant\(223\)\]\])'
+_RE_SSBO_LOAD = re.compile(r'\(\*spvDescriptorSet0\.(?:fp|cp)_s\d+\)\._m0\[')
+_RE_DM_SB_FITS_ON = re.compile(
+    r'constant\s+bool\s+dm_sb_fits_on\s*=\s*[^;]+;'
 )
 
 
@@ -53,7 +53,15 @@ def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
     (> `ssbo_fc223_threshold` SSBO loads) to prevent the SR 0->848B register-spill
     blowup observed in T-401 Phase 2.5.
     """
-    if "fp_s" not in src and "fp_c25" not in src and "fp_c27" not in src and "dm_sb_fits" not in src:
+    if (
+        "fp_s" not in src
+        and "cp_s" not in src
+        and "fp_c25" not in src
+        and "cp_c25" not in src
+        and "fp_c27" not in src
+        and "cp_c27" not in src
+        and "dm_sb_fits" not in src
+    ):
         return src
     lines = src.splitlines()
     out: list[str] = []
@@ -78,7 +86,7 @@ def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
             dmw_wide += 1
             out.append(f"{m.group(1)}{m.group(2)};")
             continue
-        if "fp_s" in l:
+        if "fp_s" in l or "cp_s" in l:
             if ": 0u" in l:
                 nl, n = _RE_SCALAR_SSBO_TERN.subn(r"\2\3\4", l)
                 if n:
@@ -97,7 +105,7 @@ def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
                             return m2.group(1)
                         return m2.group(0)
                     l = _RE_SCALAR_SSBO_SEL2.sub(_repl_s2, l)
-        if "fp_c25" in l:
+        if "fp_c25" in l or "cp_c25" in l:
             mc = _RE_C25_FITS.match(l)
             if mc:
                 c25_fits += 1
@@ -122,10 +130,13 @@ def bounds_spec_ssbo_cb(src: str, ssbo_fc223_threshold: int = 16) -> str:
     if not (dmw_wide or tern_ssbo or sel_ssbo or c25_fits or removed_dmw_in):
         res = src
 
-    # Gate dm_sb_fits (FC 223) off on high-SSBO-density pipelines so AGX -O1
-    # keeps the bounds-check branch as a scheduling fence (fixes SR 0->848B blowup).
-    if "dm_sb_fits" in res and is_high_ssbo_density(res, ssbo_fc223_threshold):
-        res = _RE_DM_SB_FITS_FC.sub(r"constant bool dm_sb_fits = false; /* gated: high SSBO density */", res)
+    # Gate dm_sb_fits_on off on high-SSBO-density pipelines while leaving the
+    # dm_sb_fits [[function_constant(223)]] declaration intact for
+    # is_function_constant_defined(dm_sb_fits).
+    if "dm_sb_fits_on" in res and is_high_ssbo_density(res, ssbo_fc223_threshold):
+        res = _RE_DM_SB_FITS_ON.sub(
+            "constant bool dm_sb_fits_on = false; /* gated: high SSBO density */", res
+        )
     return res
 
 
@@ -213,19 +224,19 @@ def strip_safe_ftz(src: str, f1_keep: int | None = None) -> str:
     return "\n".join(out) + ("\n" if src.endswith("\n") else "")
 
 
-# R6: Scalar Dynamic CB Load on float4 CBs fp_c0..fp_c24
+# R6: Scalar Dynamic CB Load on float4 CBs (fp|cp)_c0..(fp|cp)_c24
 _RE_DYN_CB_SCALAR = re.compile(
-    r'\(\*spvDescriptorSet0\.(fp_c(?:[0-9]|1[0-9]|2[0-4]))\)\._m0\[([^\[\]]+)\]\[([^\[\]]+)\]'
+    r'\(\*spvDescriptorSet0\.((?:fp|cp)_c(?:[0-9]|1[0-9]|2[0-4]))\)\._m0\[([^\[\]]+)\]\[([^\[\]]+)\]'
 )
 
 
 def scalarize_dyn_cb(src: str) -> str:
-    """Flatten dynamic `fp_cN._m0[vec][comp]` subscripts to scalar float indexing.
+    """Flatten dynamic `(fp|cp)_cN._m0[vec][comp]` subscripts to scalar float indexing.
 
     Only rewrites when `comp` is dynamic (not a plain `0..3` literal) so static
     vector lane accesses remain untouched.
     """
-    if "fp_c" not in src or "._m0[" not in src:
+    if ("fp_c" not in src and "cp_c" not in src) or "._m0[" not in src:
         return src
 
     def _repl(m: re.Match[str]) -> str:

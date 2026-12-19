@@ -33,6 +33,15 @@ class TestScalarizeDynCB(unittest.TestCase):
         self.assertEqual(dmsh_agx.scalarize_dyn_cb(src25), src25)
 
 
+    def test_cp_cb_rewritten(self) -> None:
+        src = "float v = (*spvDescriptorSet0.cp_c5)._m0[_10][_11];\n"
+        out = dmsh_agx.scalarize_dyn_cb(src)
+        self.assertEqual(
+            out,
+            "float v = ((constant float*)(*spvDescriptorSet0.cp_c5)._m0)[((uint(_10)) << 2u) | (uint(_11) & 3u)];\n",
+        )
+
+
 class TestStripNanUV(unittest.TestCase):
     def test_vector_select(self) -> None:
         src = "float2 uv = select(_12, float2(0.0), isnan(_12));\n"
@@ -109,16 +118,40 @@ class TestBoundsSpecSsboCb(unittest.TestCase):
 
     def test_gates_fc223_on_high_ssbo_density(self) -> None:
         loads = "".join(f"uint _v{i} = (*spvDescriptorSet0.fp_s0)._m0[{i}u];\n" for i in range(17))
-        fc = "constant bool dm_sb_fits [[function_constant(223)]];\n"
+        fc = (
+            "constant bool dm_sb_fits [[function_constant(223)]];\n"
+            "constant bool dm_sb_fits_on = is_function_constant_defined(dm_sb_fits) ? dm_sb_fits : false;\n"
+        )
         out = dmsh_agx.bounds_spec_ssbo_cb(fc + loads)
-        self.assertNotIn("function_constant(223)", out)
-        self.assertIn("constant bool dm_sb_fits = false;", out)
+        self.assertIn("constant bool dm_sb_fits [[function_constant(223)]];", out)
+        self.assertIn("constant bool dm_sb_fits_on = false; /* gated: high SSBO density */", out)
 
     def test_keeps_fc223_on_low_ssbo_density(self) -> None:
         loads = "".join(f"uint _v{i} = (*spvDescriptorSet0.fp_s0)._m0[{i}u];\n" for i in range(4))
-        fc = "constant bool dm_sb_fits [[function_constant(223)]];\n"
+        fc = (
+            "constant bool dm_sb_fits [[function_constant(223)]];\n"
+            "constant bool dm_sb_fits_on = is_function_constant_defined(dm_sb_fits) ? dm_sb_fits : false;\n"
+        )
         out = dmsh_agx.bounds_spec_ssbo_cb(fc + loads)
-        self.assertIn("function_constant(223)", out)
+        self.assertIn("constant bool dm_sb_fits [[function_constant(223)]];", out)
+        self.assertIn("is_function_constant_defined(dm_sb_fits)", out)
+
+    def test_cp_ssbo_and_c25_and_high_ssbo_gate(self) -> None:
+        loads = "".join(f"uint _v{i} = (*spvDescriptorSet0.cp_s0)._m0[{i}u];\n" for i in range(17))
+        src = (
+            "constant bool dm_sb_fits [[function_constant(223)]];\n"
+            "constant bool dm_sb_fits_on = is_function_constant_defined(dm_sb_fits) ? dm_sb_fits : false;\n"
+            "bool _5 = (_4 + (*spvDescriptorSet0.cp_c27)._m0[0].x) < (*spvDescriptorSet0.cp_c27)._m0[0].y;\n"
+            "uint _6 = _5 ? (*spvDescriptorSet0.cp_s0)._m0[_5 ? _4 : 0] : 0u;\n"
+            "bool _9 = uint(_8) < ((*spvDescriptorSet0.cp_c25)._m0[0].x >> 4u);\n"
+            + loads
+        )
+        out = dmsh_agx.bounds_spec_ssbo_cb(src)
+        self.assertIn("constant bool dm_sb_fits [[function_constant(223)]];", out)
+        self.assertIn("constant bool dm_sb_fits_on = false; /* gated: high SSBO density */", out)
+        self.assertNotIn("cp_c27", out)
+        self.assertIn("uint _6 = (*spvDescriptorSet0.cp_s0)._m0[_4];", out)
+        self.assertIn("bool _9 = true;", out)
 
 
 class TestNarrowLoopSurvivingHalf(unittest.TestCase):
