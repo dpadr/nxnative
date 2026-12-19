@@ -10,7 +10,6 @@ TOOLS_DIR = pathlib.Path(__file__).resolve().parents[2] / "gfx" / "tools"
 sys.path.insert(0, str(TOOLS_DIR))
 
 import dmsh_agx  # noqa: E402
-import dmsh_half  # noqa: E402
 import dmsh_loop  # noqa: E402
 import dmsh_rewrite  # noqa: E402
 
@@ -203,41 +202,6 @@ class TestBoundsSpecSsboCb(unittest.TestCase):
         out = dmsh_agx.bounds_spec_ssbo_cb(src)
         self.assertNotIn("cp_c27", out)
         self.assertIn("uint _6 = (*spvDescriptorSet0.cp_s0)._m0[_4];", out)
-
-
-class TestNarrowLoopSurvivingHalf(unittest.TestCase):
-    def test_narrows_pre_loop_bounded_ssa(self) -> None:
-        src = (
-            "struct spvDescriptorSetBuffer0 {\n"
-            "  texture2d<float> fp_t2d0 [[id(0)]];\n"
-            "  sampler fp_t2d0Smplr [[id(1)]];\n"
-            "};\n"
-            "fragment float4 main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]]) {\n"
-            "  float4 _10 = spvDescriptorSet0.fp_t2d0.sample(spvDescriptorSet0.fp_t2d0Smplr, float2(0.5));\n"
-            "  float4 _20 = float4(0.0);\n"
-            "  for (int i = 0; i < 4; i++) {\n"
-            "    _20 = _20 + _10;\n"
-            "  }\n"
-            "  return _20;\n"
-            "}\n"
-        )
-        out, st = dmsh_half.narrow_loop_surviving_half(src, max_fanout=6)
-        self.assertTrue(st["applied"])
-        self.assertEqual(st["narrowed"], 1)
-        self.assertIn("half4 _10 = half4(", out)
-        self.assertNotIn("precise::clamp", out)
-
-    def test_skips_no_loop_shader(self) -> None:
-        src = (
-            "fragment float4 main0() {\n"
-            "  float4 _10 = float4(1.0);\n"
-            "  return _10;\n"
-            "}\n"
-        )
-        out, st = dmsh_half.narrow_loop_surviving_half(src, max_fanout=6)
-        self.assertFalse(st["applied"])
-        self.assertEqual(st["skip_reason"], "no_loops")
-        self.assertEqual(out, src)
 
 
 class TestMaxThreadsAttr(unittest.TestCase):

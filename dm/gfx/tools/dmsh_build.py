@@ -984,9 +984,6 @@ def finish(key, w, j, c1):
     if j['stage'] == 'ps':
         src, _r10_st = dmsh_loop.prune_guarded_join_phis(src)   # break phantom guarded-join loop phis (R10, dmsh_loop.py)
         src, _r11_st = dmsh_loop.sink_post_loop_defs(src)   # zero-cost post-loop sink gated on dup_live_tex == 0 (R11, dmsh_loop.py)
-    if j['stage'] == 'ps' and os.environ.get('DMSH_HALF') == '1':   # opt-in narrow loop-surviving bounded half (R12, dmsh_half.py; default OFF until Phase 4 A/B)
-        import dmsh_half
-        src, _half_stats = dmsh_half.narrow_loop_surviving_half(src, max_fanout=6)
     res = json.load(open(os.path.join(w, key + '.res.json')))
     # The MSL s<n> number indexes the buffers in binding order, as in dmsh_reflect.reflect. The raw pool table is host data.
     read_only = {i for i, b in enumerate(sorted(res['sbufs'], key=lambda b: b['binding']))
