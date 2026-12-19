@@ -595,5 +595,131 @@ class LoopGuardInlineTests(unittest.TestCase):
         )
 
 
+def _make_ab9_ps(n_raw_calls, extra_body='', with_uma=True, with_pool_mark=True, with_loop_discard=False, with_rw_uma=False):
+    uma_hdr = (
+        f'constant uint dm_uma_mode [[function_constant({abi.UMA_MODE_FC})]];\n'
+        'constant uint dm_uma_mode_val = is_function_constant_defined(dm_uma_mode) ? dm_uma_mode : 0u;\n'
+    ) if with_uma else ''
+    rw_decl = 'static inline ulong dm_uma_resolve_rw(ulong g) { return g; }\n' if with_rw_uma else ''
+    pool_mark = (
+        'template<typename P> static inline __attribute__((always_inline)) uint dm_pool_mark(constant P* p, uint i)\n'
+        '{\n'
+        '    device uint* w = reinterpret_cast<device uint*>(p->seen) + (i >> 5);\n'
+        '    atomic_fetch_or_explicit(reinterpret_cast<device atomic_uint*>(w), 1u, memory_order_relaxed);\n'
+        '    return i;\n'
+        '}\n'
+    ) if with_pool_mark else ''
+    calls = '\n'.join(f'    acc += _147(0, 0, cap, 0, 0, 0, 0, {i * 4});' for i in range(n_raw_calls))
+    disc = (
+        '    for (int i = 0; i < 4; ++i) { if (acc == i) discard_fragment(); }\n'
+        if with_loop_discard else
+        '    if (acc == 0) { gl_HelperInvocation = true, discard_fragment(); }\n'
+        '    if (acc < 0) { discard_fragment(); }\n'
+    )
+    return (
+        '#include <metal_stdlib>\nusing namespace metal;\n'
+        + uma_hdr + rw_decl + pool_mark +
+        'struct _44 { uint _m0[1]; };\n'
+        'struct main0_out {\n    float4 _m0 [[color(0)]];\n};\n'
+        'static inline __attribute__((always_inline))\n'
+        'int _147(int a, int b, int c, int d, int e, int f, int g, int off)\n'
+        '{\n'
+        '    uint v = *(reinterpret_cast<const device uint*>(ulong(off)));\n'
+        '    return int(v);\n'
+        '}\n'
+        'fragment main0_out main0(const device _44& fp_s1 [[buffer(0)]])\n'
+        '{\n'
+        '    main0_out out = {};\n'
+        '    bool gl_HelperInvocation = false;\n'
+        '    int cap = 948;\n'
+        '    int acc = 0;\n'
+        + calls + '\n'
+        + extra_body
+        + disc +
+        '    out._m0 = float4(float(acc));\n'
+        '    return out;\n'
+        '}\n'
+    )
+
+
+class UmaDeferDiscardTests(unittest.TestCase):
+    def test_enabled_by_default_with_kill_switch(self):
+        import os
+        old = os.environ.pop('DMSH_UMA_AB9', None)
+        try:
+            self.assertTrue(dmsh_rewrite.uma_defer_discard_enabled())
+            os.environ['DMSH_UMA_AB9'] = '0'
+            self.assertFalse(dmsh_rewrite.uma_defer_discard_enabled())
+            os.environ['DMSH_UMA_AB9'] = '1'
+            self.assertTrue(dmsh_rewrite.uma_defer_discard_enabled())
+        finally:
+            if old is None:
+                os.environ.pop('DMSH_UMA_AB9', None)
+            else:
+                os.environ['DMSH_UMA_AB9'] = old
+
+    def test_wide_raw_va_ps_rewritten_and_mode0_untouched(self):
+        src = _make_ab9_ps(n_raw_calls=dmsh_rewrite.UMA_AB9_MIN_RAW_SITES, with_pool_mark=True)
+        out, n = dmsh_rewrite.uma_defer_discard(src)
+        self.assertEqual(n, 2)
+        self.assertIn('bool dm_killed = false;', out)
+        self.assertIn('{ gl_HelperInvocation = true; if (dm_uma_mode_val != 0u) { dm_killed = true; } else { discard_fragment(); } }', out)
+        self.assertIn('{ if (dm_uma_mode_val != 0u) { dm_killed = true; } else { discard_fragment(); } }', out)
+        self.assertIn('if (dm_uma_mode_val != 0u && dm_killed) { uint _dm_u = as_type<uint>(out._m0.x); if ((_dm_u * _dm_u) != 0xFFFFFFFFu) { discard_fragment(); } }', out)
+        self.assertIn('\n    return out;\n', out)
+
+    def test_multi_return_funnels_to_single_exit(self):
+        src = _make_ab9_ps(
+            n_raw_calls=dmsh_rewrite.UMA_AB9_MIN_RAW_SITES,
+            extra_body='    if (acc == 42)\n    {\n        return out;\n    }\n',
+        )
+        out, n = dmsh_rewrite.uma_defer_discard(src)
+        self.assertEqual(n, 2)
+        self.assertIn('do {', out)
+        self.assertIn('} while (false);', out)
+        # Only ONE unhoistable discard guard and ONE `return out;` at the single exit
+        self.assertEqual(out.count('(_dm_u * _dm_u) != 0xFFFFFFFFu'), 1)
+        self.assertEqual(out.count('return out;'), 1)
+        # Early return inside a loop is rejected so `break;` never alters loop control flow
+        src_loop_ret = _make_ab9_ps(
+            n_raw_calls=dmsh_rewrite.UMA_AB9_MIN_RAW_SITES,
+            extra_body='    for (int i = 0; i < 2; ++i) { if (acc == i) { return out; } }\n',
+        )
+        self.assertEqual(dmsh_rewrite.uma_defer_discard(src_loop_ret), (src_loop_ret, 0))
+
+    def test_narrow_raw_va_ps_excluded(self):
+        # Like CP2077 44-48r PS (21-24 raw load sites < 48)
+        src = _make_ab9_ps(n_raw_calls=24)
+        out, n = dmsh_rewrite.uma_defer_discard(src)
+        self.assertEqual(n, 0)
+        self.assertEqual(out, src)
+        # Boundary check: min_raw_sites - 1 excluded
+        src_edge = _make_ab9_ps(n_raw_calls=dmsh_rewrite.UMA_AB9_MIN_RAW_SITES - 1)
+        out_edge, n_edge = dmsh_rewrite.uma_defer_discard(src_edge)
+        self.assertEqual(n_edge, 0)
+        self.assertEqual(out_edge, src_edge)
+
+    def test_non_raw_ps_excluded(self):
+        # Like KAR (no dm_uma_mode_val)
+        src = _make_ab9_ps(n_raw_calls=74, with_uma=False)
+        out, n = dmsh_rewrite.uma_defer_discard(src)
+        self.assertEqual(n, 0)
+        self.assertEqual(out, src)
+
+    def test_side_effects_and_loop_discard_excluded(self):
+        # Atomic in main0 body
+        src_atom = _make_ab9_ps(n_raw_calls=74, extra_body='    atomic_fetch_add_explicit((device atomic_uint*)0, 1u, memory_order_relaxed);\n')
+        self.assertEqual(dmsh_rewrite.uma_defer_discard(src_atom), (src_atom, 0))
+        # Image write in main0 body
+        src_img = _make_ab9_ps(n_raw_calls=74, extra_body='    tex.write(float4(0.0), uint2(0));\n')
+        self.assertEqual(dmsh_rewrite.uma_defer_discard(src_img), (src_img, 0))
+        # U2 RW UMA (raw store/atomic helper rewritten)
+        src_rw = _make_ab9_ps(n_raw_calls=74, with_rw_uma=True)
+        self.assertEqual(dmsh_rewrite.uma_defer_discard(src_rw), (src_rw, 0))
+        # Loop discard
+        src_loop = _make_ab9_ps(n_raw_calls=74, with_loop_discard=True)
+        self.assertEqual(dmsh_rewrite.uma_defer_discard(src_loop), (src_loop, 0))
+
+
 if __name__ == '__main__':
     unittest.main()

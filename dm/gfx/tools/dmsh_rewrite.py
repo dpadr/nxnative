@@ -5,7 +5,7 @@
 # past Metal's limit (tg_spill), one copy of the raw global memory lookup's search (raw_noinline), texture gathers with offsets (gather_offsets), border colours Metal has no sampler state for (border_emu), a pixel shader's depth snapped to
 # its position (frag_z_snap), a discarded path's returns without output writes (discard_outputs), multiple conditional discards unified into one branch (discard_unify), a discard that runs on to main0's single return moved to that return (discard_late), the 0 / -1 mask of a tested bit 0 without its compare (bit0_mask) and constant-value subgroup shuffles (const_subgroup_shuffle). Functions of the MSL text and the library ABI only, with no build state,
 # so tests import them. Part of the translation chain (dmsh_chain.FILES) and of every shader's cache key (dmsh_build.py CODE_FP).
-import bisect, collections, itertools, re
+import bisect, collections, itertools, os, re
 import c1_guard, dmsh_abi as abi, dmsh_side
 
 # spirv-cross writes the translator's FMin / FMax / FClamp as fast::min / max / clamp, whose result for a NaN operand is the GPU's choice; Maxwell's FMNMX returns the other operand
@@ -2942,3 +2942,207 @@ def uma_mode_rewrite(msl):
     k = res.index('\n', res.index('using namespace metal;')) + 1
     decls = UMA_MODE_DECL + (UMA_MODE_RW_DECL if rw_rewritten else '')
     return res[:k] + decls + res[k:]
+
+
+# AB-9 (T-368 / T-349) wide-raw-VA structural threshold:
+# Separates wide raw-VA discarding PS (OoT 25/25 winners: 74 raw load sites in main0, 16,144 -> 0 B spill)
+# from small raw-VA discarding PS that regress under deferred discard (CP2077 16/16 regressors: 21-24 sites)
+# and non-UMA PS (KAR: 0/419).
+UMA_AB9_MIN_RAW_SITES = 48
+
+
+def _ab9_token_in_loop(body, target, include_switch=False):
+    """Return True if `target` identifier appears inside a for/while/do (and optionally switch) body."""
+    heads = ('for', 'while', 'do', 'switch') if include_switch else ('for', 'while', 'do')
+    depth = 0
+    paren_depth = 0
+    loop_depths = []
+    pending_loop = False
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if ch == '(':
+            paren_depth += 1
+            i += 1
+        elif ch == ')':
+            paren_depth = max(0, paren_depth - 1)
+            i += 1
+        elif ch == '{':
+            depth += 1
+            if pending_loop and paren_depth == 0:
+                loop_depths.append(depth)
+                pending_loop = False
+            i += 1
+        elif ch == '}':
+            if loop_depths and loop_depths[-1] == depth:
+                loop_depths.pop()
+            depth = max(0, depth - 1)
+            i += 1
+        elif ch.isalpha() or ch == '_':
+            j = i + 1
+            while j < n and (body[j].isalnum() or body[j] == '_'):
+                j += 1
+            tok = body[i:j]
+            if tok in heads:
+                pending_loop = True
+            elif tok == target and (loop_depths or pending_loop):
+                return True
+            i = j
+        elif ch == ';':
+            if paren_depth == 0:
+                pending_loop = False
+            i += 1
+        else:
+            i += 1
+    return False
+
+
+def _ab9_discard_in_loop(body):
+    """Return True if any discard_fragment appears inside a for/while/do loop body."""
+    return _ab9_token_in_loop(body, 'discard_fragment', include_switch=False)
+
+
+def _ab9_scan_helpers(msl, entry_start):
+    """Scan helper functions before main0: return (raw_helper_names, has_side_effects)."""
+    prefix = msl[:entry_start]
+    raw_helpers = set()
+    has_side_effects = False
+    for m in _UMA_FN_DEF.finditer(prefix):
+        name = m.group(3)
+        end = prefix.find('\n}\n', m.end())
+        if end < 0:
+            continue
+        fbody = prefix[m.end():end]
+        # Skip host-emitted UMA/pool-mark/page-fault tracking helpers for side-effect checks
+        if not name.startswith(('dm_', 'dmsh_')):
+            if ('atomic_' in fbody or '.write(' in fbody
+                    or re.search(r'\*\(reinterpret_cast<device [^>]+>\([^)]*\)\)\s*=(?!=)', fbody)):
+                has_side_effects = True
+            if ('dmsh_raw_find(' in fbody or 'dmsh_raw_base(' in fbody
+                    or 'dm_uma_resolve(' in fbody or 'dm_uma_lookup(' in fbody
+                    or 'reinterpret_cast<const device ' in fbody):
+                raw_helpers.add(name)
+    return raw_helpers, has_side_effects
+
+
+def _ab9_raw_load_sites(msl, entry_start, body, raw_helpers=None):
+    """Count raw-VA load sites inside main0 (raw helper calls + direct dmsh_raw_base/find calls)."""
+    if raw_helpers is None:
+        raw_helpers, _ = _ab9_scan_helpers(msl, entry_start)
+    count = body.count('dmsh_raw_base(') + body.count('dmsh_raw_find(')
+    if raw_helpers:
+        pat = re.compile(r'\b(?:' + '|'.join(re.escape(h) for h in sorted(raw_helpers)) + r')\s*\(')
+        count += len(pat.findall(body))
+    return count
+
+
+def uma_defer_discard_enabled():
+    """AB-9 (T-368 / T-349) wide-raw-VA gated discard unhoist: ON by default (DMSH_UMA_AB9=0 to disable)."""
+    return os.environ.get('DMSH_UMA_AB9', '1') != '0'
+
+
+def uma_defer_discard(msl, enabled=True, min_raw_sites=UMA_AB9_MIN_RAW_SITES):
+    """AB-9 (T-368 / T-349) bit-exact unhoistable-discard transform for wide raw-VA side-effect-free PS with [[color(0)]].
+    Structurally gated to >= min_raw_sites raw-VA load sites in main0 and runtime-gated behind dm_uma_mode_val != 0u
+    so Mode 0 (stock) is 100% untouched. Returns (msl, count)."""
+    if not enabled or 'dm_uma_mode_val' not in msl or 'discard_fragment();' not in msl or dmsh_side.body(msl):
+        return msl, 0
+    # Reject any PS with U2 RW raw writes/atomics
+    if 'dm_uma_resolve_rw' in msl:
+        return msl, 0
+    # Require [[color(0)]] in main0_out (skip depth-only PS)
+    st = re.search(r'struct main0_out\s*\{(.*?)\};', msl, re.S)
+    c0 = re.search(r'^\s*(\w+)\s+(\w+)\s*\[\[color\(0\)\]\];', st.group(1), re.M) if st else None
+    if not c0:
+        return msl, 0
+    c0_ty, c0_nm = c0.group(1), c0.group(2)
+    try:
+        e = dmsh_side.entry(msl, 'main0')
+    except ValueError:
+        return msl, 0
+    if not e or e['ret'] != 'main0_out':
+        return msl, 0
+    # Skip if any non-main0 helper function contains discard_fragment()
+    if 'discard_fragment' in msl[:e['start']] or 'discard_fragment' in msl[e['end']:]:
+        return msl, 0
+    body = msl[e['head']:e['end']]
+    # Side-effect-free PS only: check main0 body and non-host helpers (ignore host dm_pool_mark/dm_lg_read_abort atomics)
+    if 'atomic_' in body or '.write(' in body:
+        return msl, 0
+    if re.search(r'\*\(reinterpret_cast<device [^>]+>\([^)]*\)\)\s*=(?!=)', body):
+        return msl, 0
+    # Skip if any non-const device buffer parameter writes exist inside main0 (SSBO writes)
+    if re.search(r'\bdevice\s+(?!const\b)\w+[&*]', msl[e['start']:e['head']]):
+        if re.search(r'\b_s\d+\b[^;\n]*=(?!=)', body):
+            return msl, 0
+    raw_helpers, helper_side_effects = _ab9_scan_helpers(msl, e['start'])
+    if helper_side_effects:
+        return msl, 0
+    # Structural wide-raw-VA gate: exclude small raw-VA PS (e.g. CP2077 44-48r PS with <= 24 sites)
+    if _ab9_raw_load_sites(msl, e['start'], body, raw_helpers) < min_raw_sites:
+        return msl, 0
+    # Skip loop-exit-only kills
+    if _ab9_discard_in_loop(body):
+        return msl, 0
+    if 'dm_killed' in body:
+        return msl, 0
+    n_ret = len(re.findall(r'\breturn\b', body))
+    n_ret_out = len(re.findall(r'^[ \t]*return out;$', body, re.M))
+    if not n_ret_out or n_ret_out != n_ret:
+        return msl, 0
+
+    if c0_ty.startswith('half'):
+        u_expr = f'uint(as_type<ushort>(out.{c0_nm}.x))' if c0_ty != 'half' else f'uint(as_type<ushort>(out.{c0_nm}))'
+    elif c0_ty[-1:] in '234':
+        u_expr = f'as_type<uint>(out.{c0_nm}.x)'
+    else:
+        u_expr = f'as_type<uint>(out.{c0_nm})'
+
+    # Rewrite comma-op `gl_HelperInvocation = true, discard_fragment();` first, then standalone `discard_fragment();`
+    new_body, k1 = re.subn(
+        r'gl_HelperInvocation\s*=\s*true\s*,\s*discard_fragment\(\)\s*;',
+        '{ gl_HelperInvocation = true; if (dm_uma_mode_val != 0u) { dm_killed = true; } else { discard_fragment(); } }',
+        body,
+    )
+    new_body, k2 = re.subn(
+        r'(?<!else \{ )discard_fragment\(\)\s*;',
+        '{ if (dm_uma_mode_val != 0u) { dm_killed = true; } else { discard_fragment(); } }',
+        new_body,
+    )
+    if k1 + k2 == 0:
+        return msl, 0
+    # Declare bool dm_killed = false; and emit a SINGLE bit-exact unhoistable discard at exit.
+    # For multi-return PS (e.g. early `if (!cond) return out;` where out.color0 is still 0.0),
+    # funnel all returns through a single `do { ... } while (false);` exit so LLVM cannot constant-fold
+    # `(_dm_u * _dm_u) != 0xFFFFFFFFu` on the zero-initialized early-return path and re-hoist the kill.
+    guard = (
+        f'if (dm_uma_mode_val != 0u && dm_killed) '
+        f'{{ uint _dm_u = {u_expr}; if ((_dm_u * _dm_u) != 0xFFFFFFFFu) {{ discard_fragment(); }} }}'
+    )
+    brace = new_body.index('{') + 1
+    if n_ret_out == 1:
+        new_body = new_body[:brace] + '\n    bool dm_killed = false;' + new_body[brace:]
+        new_body = re.sub(
+            r'^([ \t]*)return out;$',
+            lambda m: f'{m.group(1)}{guard}\n{m.group(1)}return out;',
+            new_body,
+            flags=re.M,
+        )
+    else:
+        if _ab9_token_in_loop(body, 'return', include_switch=True):
+            return msl, 0
+        m_out_decl = re.search(r'^[ \t]*main0_out\s+out\s*=\s*\{\s*\}\s*;\s*\n', new_body[brace:], re.M)
+        if not m_out_decl:
+            return msl, 0
+        inner = new_body[brace:brace + m_out_decl.start()] + new_body[brace + m_out_decl.end():]
+        close = inner.rindex('}')
+        inner_body = re.sub(r'^([ \t]*)return out;$', r'\1break;', inner[:close], flags=re.M)
+        new_body = (
+            new_body[:brace]
+            + '\n    bool dm_killed = false;\n    main0_out out = {};\n    do {'
+            + inner_body
+            + f'    }} while (false);\n    {guard}\n    return out;\n'
+            + inner[close:]
+        )
+    return msl[:e['head']] + new_body + msl[e['end']:], k1 + k2

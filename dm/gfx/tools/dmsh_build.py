@@ -1073,6 +1073,8 @@ def finish(key, w, j, c1):
     if 'dmsh_raw_find' in src:
         src = dmsh_rewrite.raw_cache_by_value(dmsh_rewrite.raw_noinline(src, mesh['kind'] if mesh else j['stage']))   # native stages were translated as cs; mesh searches stay inline (see raw_noinline, raw_cache_by_value)
         src = dmsh_rewrite.uma_mode_rewrite(src)   # 3-mode GPU UMA fast path behind DMSH_UMA_MODE_FC (0=stock, 1=single pool, 2=4 MiB cell table)
+        if j['stage'] == 'ps' and dmsh_rewrite.uma_defer_discard_enabled():
+            src, _ = dmsh_rewrite.uma_defer_discard(src)   # AB-9: wide-raw-VA gated unhoistable discard under UMA (Mode 0 untouched)
         open(msl, 'w').write(src)
     if 'dmsh_sparse_storage_' in src:
         src = dmsh_rewrite.sparse_storage_inline(src, mesh['kind'] if mesh else j['stage']); open(msl, 'w').write(src)   # let LLVM outline sparse helpers in huge shaders; mesh stays inline (see sparse_storage_inline)
