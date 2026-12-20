@@ -2415,7 +2415,7 @@ _UMA_FN_DEF = re.compile(
     r'(?m)^(static[^\n]*\n)?(int|uint|float|void) (\w+)\(([^)\n]*)\)\n\{\n'
 )
 _UMA_TWO_SPAN_LOAD = re.compile(
-    r'int\s+\w+\s*=\s*(\w+)\s*\+\s*(4|8|16);\s*'
+    r'int\s+\w+\s*=\s*(?:int\(uint\()?(\w+)\)?\s*\+\s*(?:uint\()?(4|8|16)\)?\)?;\s*'
     r'bool\s+(\w+)\s*=\s*uint\(\w+\)\s*<=\s*uint\((\w+)\);\s*'
     r'bool\s+\w+\s*=\s*uint\(\1\)\s*>=\s*uint\((\w+)\);\s*'
     r'bool\s+\w+\s*=\s*uint\(\w+\)\s*<=\s*uint\((\w+)\);\s*'
@@ -2425,6 +2425,25 @@ _UMA_TWO_SPAN_LOAD = re.compile(
     r'int\s+\w+\s*=\s*\3\s*\?\s*(\w+)\s*:\s*(\w+);\s*'
     r'int\s+\w+\s*=\s*\3\s*\?\s*(\w+)\s*:\s*(\w+);\s*'
     r'(uint4|uint2|uint)\s+\w+\s*=\s*\*\(reinterpret_cast<(?:const )?device \11\*>\(as_type<ulong>\(uint2\(uint\(\w+\),\s*uint\(\w+\)\)\)\s*\+\s*ulong\(uint\(\1\)\)\)\);',
+    re.S,
+)
+_UMA_TWO_SPAN_SUBWORD_LOAD = re.compile(
+    r'int\s+\w+\s*=\s*(?:int\(uint\()?(\w+)\)?\s*\+\s*(?:uint\()?(1|2)\)?\)?;\s*'
+    r'bool\s+(\w+)\s*=\s*uint\(\w+\)\s*<=\s*uint\((\w+)\);\s*'
+    r'bool\s+\w+\s*=\s*uint\(\1\)\s*>=\s*uint\((\w+)\);\s*'
+    r'bool\s+\w+\s*=\s*uint\(\w+\)\s*<=\s*uint\((\w+)\);\s*'
+    r'bool\s+\w+\s*=\s*\w+\s*&&\s*\w+;\s*'
+    r'bool\s+\w+\s*=\s*\3\s*\|\|\s*\w+;\s*'
+    r'if\s*\(\w+\)\s*\{\s*'
+    r'int\s+\w+\s*=\s*\3\s*\?\s*(\w+)\s*:\s*(\w+);\s*'
+    r'int\s+\w+\s*=\s*\3\s*\?\s*(\w+)\s*:\s*(\w+);\s*'
+    r'uint\s+\w+\s*=\s*\*\(reinterpret_cast<(?:const )?device uint\*>\(\(as_type<ulong>\(uint2\(uint\(\w+\),\s*uint\(\w+\)\)\)\s*\+\s*ulong\(uint\(\1\)\)\)\s*&\s*(?:18446744073709551612ul|~3ul)\)\);'
+    r'(?:[^;]*;\s*)*?'
+    r'int\s+\w+\s*=\s*\w+\s*&\s*3;\s*'
+    r'int\s+\w+\s*=\s*(?:\w+\s*<<\s*3|int\(uint\(\w+\)\s*<<\s*uint\(3\)\));\s*'
+    r'(?:uint|int)\s+\w+\s*=\s*[^;]*>>\s*(?:uint\()?\w+\)?\)*;\s*'
+    r'((?:int|uint)\s+\w+\s*=\s*[^;]+;\s*(?:int\s+\w+\s*=\s*[^;]+;\s*)?)'
+    r'return\s+(?:(?:int|as_type<int>)\(\w+\)|\w+);',
     re.S,
 )
 _UMA_RAW_STORE = re.compile(r'\*\(reinterpret_cast<[^>]+>\([^)]*\)\)\s*=(?!=)')
@@ -2486,27 +2505,31 @@ def _uma_classify_raw_load(body, lo):
             return None
         if not re.fullmatch(rf'int\s+\w+\s*=\s*{re.escape(lo)}\s*&\s*3', pre_stmts[idx]):
             return None
-        if not re.fullmatch(r'int\s+\w+\s*=\s*\w+\s*<<\s*3', pre_stmts[idx + 1]):
+        if not re.fullmatch(r'int\s+\w+\s*=\s*(?:\w+\s*<<\s*3|int\(uint\(\w+\)\s*<<\s*uint\(3\)\))', pre_stmts[idx + 1]):
             return None
         if not re.fullmatch(r'(?:uint|int)\s+\w+\s*=\s*[^;]*>>\s*(?:uint\()?\w+\)?\)*', pre_stmts[idx + 2]):
             return None
         rem = pre_stmts[idx + 3:]
         sub = None
+        shl16 = r'(?:(?:int\()?\w+\)?\s*<<\s*16|int\(uint\((?:int\()?\w+\)?\)\s*<<\s*uint\(16\)\))'
+        shl24 = r'(?:(?:int\()?\w+\)?\s*<<\s*24|int\(uint\((?:int\()?\w+\)?\)\s*<<\s*uint\(24\)\))'
+        shr16 = r'(?:(?:int\()?\w+\)?\s*>>\s*(?:uint\(16\)|16)|int\((?:int\()?\w+\)?\s*>>\s*(?:uint\(16\)|16)\))'
+        shr24 = r'(?:(?:int\()?\w+\)?\s*>>\s*(?:uint\(24\)|24)|int\((?:int\()?\w+\)?\s*>>\s*(?:uint\(24\)|24)\))'
         if len(rem) == 1:
             if re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:65535|0xffff)u?', rem[0]):
                 sub = 'u16'
             elif re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:255|0xff)u?', rem[0]):
                 sub = 'u8'
-            elif re.fullmatch(r'int\s+\w+\s*=\s*\((?:int\()?\w+\)?\s*<<\s*16\)\s*>>\s*16', rem[0]):
+            elif re.fullmatch(rf'int\s+\w+\s*=\s*(?:int\()?\(?{shl16}\)?\s*>>\s*(?:uint\(16\)|16)\)?', rem[0]):
                 sub = 's16'
-            elif re.fullmatch(r'int\s+\w+\s*=\s*\((?:int\()?\w+\)?\s*<<\s*24\)\s*>>\s*24', rem[0]):
+            elif re.fullmatch(rf'int\s+\w+\s*=\s*(?:int\()?\(?{shl24}\)?\s*>>\s*(?:uint\(24\)|24)\)?', rem[0]):
                 sub = 's8'
         elif len(rem) == 2:
-            if (re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*<<\s*16', rem[0]) and
-                    re.fullmatch(r'int\s+\w+\s*=\s*(?:int\()?\w+\)?\s*>>\s*16', rem[1])):
+            if (re.fullmatch(rf'(?:int|uint)\s+\w+\s*=\s*{shl16}', rem[0]) and
+                    re.fullmatch(rf'int\s+\w+\s*=\s*{shr16}', rem[1])):
                 sub = 's16'
-            elif (re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*<<\s*24', rem[0]) and
-                    re.fullmatch(r'int\s+\w+\s*=\s*(?:int\()?\w+\)?\s*>>\s*24', rem[1])):
+            elif (re.fullmatch(rf'(?:int|uint)\s+\w+\s*=\s*{shl24}', rem[0]) and
+                    re.fullmatch(rf'int\s+\w+\s*=\s*{shr24}', rem[1])):
                 sub = 's8'
         if not sub or not re.fullmatch(r'return\s+(?:(?:int|as_type<int>)\(\w+\)|\w+)', ret_stmt):
             return None
@@ -2595,9 +2618,17 @@ def _uma_expr_uses_only_params(expr, pnames_set):
     return bool(ids) and all(ident in pnames_set or ident in _UMA_ALLOWED_VAL_IDS for ident in ids)
 
 
-def _uma_arg_matches_param(arg, pname):
+def _uma_arg_matches_param(arg, pname, prefix=None):
     a = arg.strip()
-    return a in (pname, f'uint({pname})', f'int({pname})', f'as_type<uint>({pname})', f'as_type<int>({pname})')
+    if a in (pname, f'uint({pname})', f'int({pname})', f'as_type<uint>({pname})', f'as_type<int>({pname})'):
+        return True
+    if prefix is not None and re.fullmatch(r'\w+', a):
+        defs = list(re.finditer(rf'(?m)^\s*(?:int|uint)\s+{re.escape(a)}\s*=\s*([^;]+);', prefix))
+        if len(defs) == 1:
+            after = prefix[defs[0].end():]
+            if not re.search(rf'(?m)^\s*{re.escape(a)}\s*=(?!=)', after):
+                return _uma_arg_matches_param(defs[0].group(1), pname)
+    return False
 
 
 def _uma_find_table_and_glog(body, params, pnames):
@@ -2617,7 +2648,8 @@ def _uma_find_table_and_glog(body, params, pnames):
     fargs, _ = _uma_parse_call_args(body, fm.end() - 1)
     if not fargs or len(fargs) != 3:
         return None, None
-    if not (_uma_arg_matches_param(fargs[0], pnames[0]) and _uma_arg_matches_param(fargs[1], pnames[1])):
+    prefix = body[:fm.start()]
+    if not (_uma_arg_matches_param(fargs[0], pnames[0], prefix) and _uma_arg_matches_param(fargs[1], pnames[1], prefix)):
         return None, None
     table = fargs[2].strip()
     if table not in dev_params:
@@ -2709,6 +2741,9 @@ def _uma_classify_raw_atomic(body, params, pnames):
     if not pm:
         return None
     inner_ptr = (pm.group(1) or pm.group(2)).strip()
+    nested = re.fullmatch(r'reinterpret_cast<(?:const )?device uint\*>\((.+)\)', inner_ptr)
+    if nested:
+        inner_ptr = nested.group(1).strip()
     if not _UMA_RAW_PTR_EXPR.fullmatch(inner_ptr):
         return None
     if not _uma_expr_uses_only_params(val_expr, set(pnames)):
@@ -2833,7 +2868,26 @@ def uma_mode_rewrite(msl):
                     lo, hi, width_var, table = pnames[0], pnames[1], pnames[2], pnames[3]
                     a, b, c, d, e, f = [pnames[i] for i in uint_ref_indices[-6:]]
                     fast = (
-                        '    if (dm_uma_mode_val != 0u)\n'
+                        '    if (dm_uma_mode_val == 1u)\n'
+                        '    {\n'
+                        f'        const device ulong* _dm_hdr = reinterpret_cast<const device ulong*>(&{table}) + {hdr_ulongs};\n'
+                        f'        ulong _dm_g = as_type<ulong>(uint2(uint({lo}), uint({hi})));\n'
+                        '        ulong2 _dm_s0 = dm_uma_lookup(_dm_g, _dm_hdr);\n'
+                        '        if (_dm_g < _dm_s0.y)\n'
+                        '        {\n'
+                        '            ulong _dm_p0 = _dm_g + _dm_s0.x;\n'
+                        f'            {a} = uint(_dm_p0); {b} = uint(_dm_p0 >> 32);\n'
+                        '            ulong _dm_rem0 = _dm_s0.y - _dm_g;\n'
+                        f'            uint _dm_cap0 = (_dm_rem0 >= ulong(uint({width_var}))) ? uint({width_var}) : uint(_dm_rem0);\n'
+                        f'            {c} = 0u; {d} = 0u; {e} = 0u; {f} = 0u;\n'
+                        '            return int(_dm_cap0);\n'
+                        '        }\n'
+                        '        ulong _dm_z = _dm_hdr[3];\n'
+                        f'        {a} = uint(_dm_z); {b} = uint(_dm_z >> 32);\n'
+                        f'        {c} = 0u; {d} = 0u; {e} = 0u; {f} = 0u;\n'
+                        '        return 0;\n'
+                        '    }\n'
+                        '    else if (dm_uma_mode_val != 0u)\n'
                         '    {\n'
                         f'        const device ulong* _dm_hdr = reinterpret_cast<const device ulong*>(&{table}) + {hdr_ulongs};\n'
                         f'        ulong _dm_g = as_type<ulong>(uint2(uint({lo}), uint({hi})));\n'
@@ -2909,8 +2963,8 @@ def uma_mode_rewrite(msl):
         else:
             m2 = _UMA_TWO_SPAN_LOAD.search(body)
             if m2:
-                off_v, elem_b, cap0_v = m2.group(1), int(m2.group(2)), m2.group(4)
-                base0_lo, base0_hi, typ = m2.group(7), m2.group(9), m2.group(11)
+                off_v, elem_b, cap0_v, end1_v = m2.group(1), int(m2.group(2)), m2.group(4), m2.group(6)
+                base0_lo, base1_lo, base0_hi, base1_hi, typ = m2.group(7), m2.group(8), m2.group(9), m2.group(10), m2.group(11)
                 pnames = [re.findall(r'\w+', p)[-1] for p in _uma_split_params(params_str)]
                 out_arr = pnames[-1]
                 ptr_expr = f'as_type<ulong>(uint2(uint({base0_lo}), uint({base0_hi}))) + ulong(uint({off_v}))'
@@ -2926,7 +2980,65 @@ def uma_mode_rewrite(msl):
                     '        }\n'
                     + zero_ret +
                     '    }\n'
+                    '    else if (dm_uma_mode_val == 2u)\n'
+                    '    {\n'
+                    f'        bool _dm_in0 = (uint({cap0_v}) >= {elem_b}u) && (uint({off_v}) <= uint({cap0_v}) - {elem_b}u);\n'
+                    f'        bool _dm_in1 = (uint({end1_v}) >= {elem_b}u) && (uint({off_v}) >= uint({cap0_v})) && (uint({off_v}) <= uint({end1_v}) - {elem_b}u);\n'
+                    '        if (_dm_in0 || _dm_in1)\n'
+                    '        {\n'
+                    f'            uint _dm_lo = _dm_in0 ? uint({base0_lo}) : uint({base1_lo});\n'
+                    f'            uint _dm_hi = _dm_in0 ? uint({base0_hi}) : uint({base1_hi});\n'
+                    f'            {typ} _dm_v = *(reinterpret_cast<{dev_rd} {typ}*>(as_type<ulong>(uint2(_dm_lo, _dm_hi)) + ulong(uint({off_v}))));\n'
+                    + _uma_unpack(typ, out_arr, '            ') +
+                    '        }\n'
+                    + zero_ret +
+                    '    }\n'
                 )
+                want_inline = True
+            elif (m2s := _UMA_TWO_SPAN_SUBWORD_LOAD.search(body)):
+                off_v, elem_b, cap0_v, end1_v = m2s.group(1), int(m2s.group(2)), m2s.group(4), m2s.group(6)
+                base0_lo, base1_lo, base0_hi, base1_hi = m2s.group(7), m2s.group(8), m2s.group(9), m2s.group(10)
+                tail_stmts = [s.strip() for s in m2s.group(11).split(';') if s.strip()]
+                sub_ret = None
+                if len(tail_stmts) == 1:
+                    if re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:65535|0xffff)u?', tail_stmts[0]):
+                        sub_ret = '            return int((_dm_v >> _dm_sh) & 0xffffu);\n'
+                    elif re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:255|0xff)u?', tail_stmts[0]):
+                        sub_ret = '            return int((_dm_v >> _dm_sh) & 0xffu);\n'
+                elif len(tail_stmts) == 2:
+                    if '16' in tail_stmts[0] and '>>' in tail_stmts[1] and '16' in tail_stmts[1]:
+                        sub_ret = '            return int(short(_dm_v >> _dm_sh));\n'
+                    elif '24' in tail_stmts[0] and '>>' in tail_stmts[1] and '24' in tail_stmts[1]:
+                        sub_ret = '            return int(char(_dm_v >> _dm_sh));\n'
+                if sub_ret:
+                    fast = (
+                        '    if (dm_uma_mode_val == 1u)\n'
+                        '    {\n'
+                        f'        if (uint({cap0_v}) >= {elem_b}u && uint({off_v}) <= uint({cap0_v}) - {elem_b}u)\n'
+                        '        {\n'
+                        f'            ulong _dm_a = as_type<ulong>(uint2(uint({base0_lo}), uint({base0_hi}))) + ulong(uint({off_v}));\n'
+                        f'            uint _dm_v = *(reinterpret_cast<{dev_rd} uint*>(_dm_a & ~3ul));\n'
+                        '            uint _dm_sh = uint(_dm_a & 3ul) << 3u;\n'
+                        + sub_ret +
+                        '        }\n'
+                        '        return 0;\n'
+                        '    }\n'
+                        '    else if (dm_uma_mode_val == 2u)\n'
+                        '    {\n'
+                        f'        bool _dm_in0 = (uint({cap0_v}) >= {elem_b}u) && (uint({off_v}) <= uint({cap0_v}) - {elem_b}u);\n'
+                        f'        bool _dm_in1 = (uint({end1_v}) >= {elem_b}u) && (uint({off_v}) >= uint({cap0_v})) && (uint({off_v}) <= uint({end1_v}) - {elem_b}u);\n'
+                        '        if (_dm_in0 || _dm_in1)\n'
+                        '        {\n'
+                        f'            uint _dm_lo = _dm_in0 ? uint({base0_lo}) : uint({base1_lo});\n'
+                        f'            uint _dm_hi = _dm_in0 ? uint({base0_hi}) : uint({base1_hi});\n'
+                        f'            ulong _dm_a = as_type<ulong>(uint2(_dm_lo, _dm_hi)) + ulong(uint({off_v}));\n'
+                        f'            uint _dm_v = *(reinterpret_cast<{dev_rd} uint*>(_dm_a & ~3ul));\n'
+                        '            uint _dm_sh = uint(_dm_a & 3ul) << 3u;\n'
+                        + sub_ret +
+                        '        }\n'
+                        '        return 0;\n'
+                        '    }\n'
+                    )
                 want_inline = True
             elif has_raw_base and 'reinterpret_cast<' in body and not name.startswith(('dmsh_sparse_', 'dm_')):
                 want_inline = True

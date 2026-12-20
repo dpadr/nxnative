@@ -143,12 +143,28 @@ class UmaModeRewriteTests(unittest.TestCase):
 
     def test_2span_mode2_preserves_span1_branch(self):
         out = dmsh_rewrite.uma_mode_rewrite(STOCK_RAW_BASE_PS)
-        # Under Mode 2 (dm_uma_mode_val == 2u), the `== 1u` guard is false and execution falls through
-        # to the original 2-span check covering both span 0 and span 1 (base1/lo1/hi1).
+        # Mode 1 early return in dmsh_raw_base skips 2nd lookup and zeroes c/d/e/f
+        rb_start = out.index('int dmsh_raw_base(')
+        rb_body = out[rb_start:out.index('\n}\n', rb_start)]
+        self.assertIn('if (dm_uma_mode_val == 1u)', rb_body)
+        self.assertIn('else if (dm_uma_mode_val != 0u)', rb_body)
+        m1_rb = rb_body[rb_body.index('if (dm_uma_mode_val == 1u)'):rb_body.index('else if (dm_uma_mode_val != 0u)')]
+        self.assertEqual(m1_rb.count('dm_uma_lookup('), 1)
+        self.assertIn('_79 = 0u; _81 = 0u; _83 = 0u; _85 = 0u;', m1_rb)
+
+        # Under Mode 2 (dm_uma_mode_val == 2u), span-1 reads are preserved while start1 (_13063) is replaced by cap0 (_13060)
         f146_start = out.index('int _146(')
         f146_body = out[f146_start:out.index('\n}\n', f146_start)]
-        guard_end = f146_body.index('    }\n') + len('    }\n')
-        after_guard = f146_body[guard_end:]
+        m2_start = f146_body.index('    else if (dm_uma_mode_val == 2u)\n')
+        m2_end = f146_body.index('    }\n', m2_start) + len('    }\n')
+        m2_block = f146_body[m2_start:m2_end]
+        self.assertIn('uint(_13065) >= uint(_13060)', m2_block)
+        self.assertIn('uint(_13065) <= uint(_13064) - 16u', m2_block)
+        self.assertIn('_dm_in0 ? uint(_13058) : uint(_13061)', m2_block)
+        self.assertIn('_dm_in0 ? uint(_13059) : uint(_13062)', m2_block)
+        self.assertNotIn('_13063', m2_block)
+        # Mode 0 still falls through to original 2-span check
+        after_guard = f146_body[m2_end:]
         self.assertIn('bool _13072 = uint(_13065) >= uint(_13063);', after_guard)
         self.assertIn('bool _13074 = uint(_13068) <= uint(_13064);', after_guard)
         self.assertIn('int _13080 = _13070 ? _13058 : _13061;', after_guard)
@@ -506,6 +522,132 @@ fragment main0_out main0(""",
         am = out[out.index('int atomic_mismatch('):out.index('\n}\n', out.index('int atomic_mismatch('))]
         self.assertNotIn('dm_uma_mode_val', am)
         self.assertNotIn('dm_uma_resolve_rw', am)
+
+    def test_local_alias_raw_store_and_reassigned_alias_rejected(self):
+        msl = STOCK_RAW_BASE_PS.replace(
+            'fragment main0_out main0(',
+            """static inline __attribute__((always_inline))
+void store_alias_ok(thread const int& _10, thread const int& _11, thread const int& _12, device _44& cp_s1, device _44& cp_s4)
+{
+    int _lo = _10;
+    int _hi = _11;
+    int _idx = dmsh_raw_find(_lo, _hi, cp_s1);
+    if (_idx != 0)
+    {
+        uint _old = atomic_fetch_or_explicit((device atomic_uint*)&cp_s4._m0[0], 1u, memory_order_relaxed);
+        *(reinterpret_cast<device uint*>(as_type<ulong>(uint2(uint(_10), uint(_11))))) = uint(_12);
+    }
+}
+
+static inline __attribute__((always_inline))
+void store_alias_reassigned(thread const int& _10, thread const int& _11, thread const int& _12, device _44& cp_s1)
+{
+    int _lo = _10;
+    _lo = _12;
+    int _idx = dmsh_raw_find(_lo, _11, cp_s1);
+    if (_idx != 0)
+    {
+        *(reinterpret_cast<device uint*>(as_type<ulong>(uint2(uint(_lo), uint(_11))))) = uint(_12);
+    }
+}
+
+fragment main0_out main0(""",
+        )
+        out = dmsh_rewrite.uma_mode_rewrite(msl)
+        ok = out[out.index('void store_alias_ok('):out.index('\n}\n', out.index('void store_alias_ok('))]
+        self.assertIn('dm_uma_resolve_rw(_dm_g, 4ul, _dm_hdr, _dm_k)', ok)
+        self.assertIn('&cp_s4._m0[_dm_w]', ok)
+        bad = out[out.index('void store_alias_reassigned('):out.index('\n}\n', out.index('void store_alias_reassigned('))]
+        self.assertNotIn('dm_uma_resolve_rw', bad)
+
+    def test_wrap_safe_subword_loads(self):
+        msl = self._make_subword_ps('        int _26062 = int(_26060) & 65535;').replace(
+            'int _26058 = _26056 << 3;',
+            'int _26058 = int(uint(_26056) << uint(3));',
+        )
+        out = dmsh_rewrite.uma_mode_rewrite(msl)
+        fn_body = out[out.index('int _142('):out.index('\n}\n', out.index('int _142('))]
+        self.assertIn('ulong _dm_ga = _dm_g & ~3ul;', fn_body)
+        self.assertIn('return int((_dm_v >> _dm_sh) & 0xffffu);', fn_body)
+
+        msl_s16 = self._make_subword_ps(
+            '        int _26061 = int(uint(_26060) << uint(16));\n'
+            '        int _26062 = int(_26061 >> 16);'
+        ).replace('int _26058 = _26056 << 3;', 'int _26058 = int(uint(_26056) << uint(3));')
+        out_s16 = dmsh_rewrite.uma_mode_rewrite(msl_s16)
+        fn_s16 = out_s16[out_s16.index('int _142('):out_s16.index('\n}\n', out_s16.index('int _142('))]
+        self.assertIn('return int(short(_dm_v >> _dm_sh));', fn_s16)
+
+    def test_nested_cast_raw_atomic_with_local_alias(self):
+        msl = STOCK_RAW_BASE_PS.replace(
+            'fragment main0_out main0(',
+            """static inline __attribute__((always_inline))
+int atomic_nested_cast(thread const int& _10, thread const int& _11, thread const int& _12, device _44& cp_s2, device _44& cp_s5)
+{
+    int _lo = _10;
+    int _hi = _11;
+    int _idx = dmsh_raw_find(_lo, _hi, cp_s2);
+    if (_idx != 0)
+    {
+        uint _old = atomic_fetch_or_explicit((device atomic_uint*)&cp_s5._m0[0], 1u, memory_order_relaxed);
+        uint _res = atomic_fetch_add_explicit((device atomic_uint*)(reinterpret_cast<device uint*>(as_type<ulong>(uint2(uint(_10), uint(_11))))), uint(_12), memory_order_relaxed);
+        return int(_res);
+    }
+    return 0;
+}
+
+fragment main0_out main0(""",
+        )
+        out = dmsh_rewrite.uma_mode_rewrite(msl)
+        ab = out[out.index('int atomic_nested_cast('):out.index('\n}\n', out.index('int atomic_nested_cast('))]
+        self.assertIn('dm_uma_resolve_rw(_dm_g, 4ul, _dm_hdr, _dm_k)', ab)
+        self.assertIn('&cp_s5._m0[_dm_w]', ab)
+        self.assertIn('return int(atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint*>(_dm_gpu), uint(_12), memory_order_relaxed));', ab)
+
+    def test_wrap_safe_2span_and_subword_2span(self):
+        msl = STOCK_RAW_BASE_PS.replace(
+            'int _13068 = _13065 + 16;',
+            'int _13068 = int(uint(_13065) + uint(16));',
+        ).replace(
+            'fragment main0_out main0(',
+            """static inline __attribute__((always_inline))
+int _148(thread const int& _14938, thread const int& _14939, thread const int& _14940, thread const int& _14941, thread const int& _14942, thread const int& _14943, thread const int& _14944, thread const int& _14945)
+{
+    int _14948 = int(uint(_14945) + uint(2));
+    bool _14950 = uint(_14948) <= uint(_14940);
+    bool _14952 = uint(_14945) >= uint(_14943);
+    bool _14954 = uint(_14948) <= uint(_14944);
+    bool _14956 = _14952 && _14954;
+    bool _14958 = _14950 || _14956;
+    if (_14958)
+    {
+        int _14960 = _14950 ? _14938 : _14941;
+        int _14962 = _14950 ? _14939 : _14942;
+        uint _15021 = *(reinterpret_cast<const device uint*>((as_type<ulong>(uint2(uint(_14960), uint(_14962))) + ulong(uint(_14945))) & 18446744073709551612ul));
+        float _14964 = as_type<float>(_15021);
+        int _14966 = int(uint(_14960) + uint(_14945));
+        int _14968 = _14966 & 3;
+        int _14970 = int(uint(_14968) << uint(3));
+        uint _14972 = uint(int(uint(as_type<int>(_14964)) >> uint(_14970)));
+        int _14974 = int(_14972) & 65535;
+        return _14974;
+    }
+    return 0;
+}
+
+fragment main0_out main0(""",
+        )
+        out = dmsh_rewrite.uma_mode_rewrite(msl)
+        f146 = out[out.index('int _146('):out.index('\n}\n', out.index('int _146('))]
+        self.assertIn('if (dm_uma_mode_val == 1u)', f146)
+        self.assertIn('else if (dm_uma_mode_val == 2u)', f146)
+        f148 = out[out.index('int _148('):out.index('\n}\n', out.index('int _148('))]
+        self.assertIn('if (dm_uma_mode_val == 1u)', f148)
+        self.assertIn('else if (dm_uma_mode_val == 2u)', f148)
+        m2_148 = f148[f148.index('else if (dm_uma_mode_val == 2u)'):f148.index('    }\n', f148.index('else if (dm_uma_mode_val == 2u)'))]
+        self.assertIn('uint(_14945) >= uint(_14940)', m2_148)
+        self.assertIn('return int((_dm_v >> _dm_sh) & 0xffffu);', m2_148)
+        self.assertNotIn('_14943', m2_148)
 
 
 SPARSE_HELPERS_MSL = """#include <metal_stdlib>
