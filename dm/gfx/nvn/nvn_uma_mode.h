@@ -62,7 +62,7 @@ typedef struct {
 _Static_assert(sizeof(nvn_uma_leaf_t) == 16, "nvn_uma_leaf_t must match MSL ulong2 (16 B)");
 _Static_assert(sizeof(nvn_uma_hdr_t) == DMSH_UMA_HDR_BYTES, "nvn_uma_hdr_t must match DMSH_UMA_HDR_BYTES");
 _Static_assert(DMSH_UMA_ZERO_BYTES >= 16384, "zero_bank must be at least 16 KiB");
-_Static_assert(DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY <= DMSH_UMA_HDR_OFF, "gmem_map overlaps UMA header");
+_Static_assert((DMSH_GMEM_RADIX_WORD + 512) * 4 <= DMSH_UMA_HDR_OFF, "gmem_map/radix L0 overlaps UMA header");
 
 static inline int nvn_uma_parse_env(const char *s) {
     if (!s || !*s) return NVN_UMA_CFG_OFF;

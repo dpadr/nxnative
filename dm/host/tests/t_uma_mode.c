@@ -443,7 +443,7 @@ static void test_mode2_packed_k_and_rw(void) {
 
 int main(void) {
     assert(DMSH_UMA_ZERO_BYTES == 16384);
-    assert(DMSH_UMA_HDR_OFF == DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY);
+    assert(DMSH_UMA_HDR_OFF == (DMSH_GMEM_RADIX_WORD + 512) * 4);
     assert(NVN_UMA_MAX_L1_CELLS == 1048576u);
     assert(NVN_UMA_MAX_L2_BLOCKS == 16384u);
     test_env_parse();

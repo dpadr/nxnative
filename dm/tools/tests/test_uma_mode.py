@@ -649,6 +649,68 @@ fragment main0_out main0(""",
         self.assertIn('return int((_dm_v >> _dm_sh) & 0xffffu);', m2_148)
         self.assertNotIn('_14943', m2_148)
 
+    def test_subword_ssa_name_and_logical_shr_not_misclassified(self):
+        # (a) SSA name _16012 must not be misclassified as s16 in 2-span subword load or raw load
+        msl_ssa = STOCK_RAW_BASE_PS.replace(
+            'fragment main0_out main0(',
+            """static inline __attribute__((always_inline))
+int _149(thread const int& _14938, thread const int& _14939, thread const int& _14940, thread const int& _14941, thread const int& _14942, thread const int& _14943, thread const int& _14944, thread const int& _14945)
+{
+    int _14948 = int(uint(_14945) + uint(2));
+    bool _14950 = uint(_14948) <= uint(_14940);
+    bool _14952 = uint(_14945) >= uint(_14943);
+    bool _14954 = uint(_14948) <= uint(_14944);
+    bool _14956 = _14952 && _14954;
+    bool _14958 = _14950 || _14956;
+    if (_14958)
+    {
+        int _14960 = _14950 ? _14938 : _14941;
+        int _14962 = _14950 ? _14939 : _14942;
+        uint _15021 = *(reinterpret_cast<const device uint*>((as_type<ulong>(uint2(uint(_14960), uint(_14962))) + ulong(uint(_14945))) & 18446744073709551612ul));
+        int _14968 = _14960 & 3;
+        int _14970 = _14968 << 3;
+        uint _14972 = _15021 >> uint(_14970);
+        int _16012 = int(_14972) + 1;
+        int _14974 = _16012 >> 8;
+        return _14974;
+    }
+    return 0;
+}
+
+fragment main0_out main0(""",
+        )
+        out_ssa = dmsh_rewrite.uma_mode_rewrite(msl_ssa)
+        f149 = out_ssa[out_ssa.index('int _149('):out_ssa.index('\n}\n', out_ssa.index('int _149('))]
+        self.assertNotIn('short(_dm_v', f149)
+        self.assertNotIn('dm_uma_mode_val', f149)
+
+        # (b) uint logical right shift >> 16 must not be misclassified as s16 (2-stmt and 1-stmt)
+        for bad_post in (
+            '        uint _26061 = uint(_26060) << uint(16);\n        int _26062 = int(_26061 >> 16);',
+            '        uint _26061 = _26060 << 16;\n        int _26062 = _26061 >> 16;',
+            '        int _26062 = int((_26060 << 16) >> 16);',
+            '        int _26062 = (_26060 << 16) >> 16;',
+        ):
+            out_log = dmsh_rewrite.uma_mode_rewrite(self._make_subword_ps(bad_post))
+            fn_log = out_log[out_log.index('int _142('):out_log.index('\n}\n', out_log.index('int _142('))]
+            self.assertNotIn('dm_uma_resolve', fn_log)
+            self.assertNotIn('short(_dm_v', fn_log)
+
+        # Signed cast on LHS of >> after uint shift IS valid s16
+        ok_post = '        uint _26061 = uint(_26060) << uint(16);\n        int _26062 = int(_26061) >> 16;'
+        out_ok = dmsh_rewrite.uma_mode_rewrite(self._make_subword_ps(ok_post))
+        fn_ok = out_ok[out_ok.index('int _142('):out_ok.index('\n}\n', out_ok.index('int _142('))]
+        self.assertIn('return int(short(_dm_v >> _dm_sh));', fn_ok)
+
+    def test_compound_assigned_and_scoped_alias_rejected(self):
+        self.assertTrue(dmsh_rewrite._uma_arg_matches_param('_lo', '_10', '    int _lo = _10;\n'))
+        self.assertFalse(dmsh_rewrite._uma_arg_matches_param('_lo', '_10', '    int _lo = _10;\n    _lo += 1;\n'))
+        self.assertFalse(dmsh_rewrite._uma_arg_matches_param('_lo', '_10', '    int _lo = _10;\n    _lo <<= 2;\n'))
+        self.assertFalse(dmsh_rewrite._uma_arg_matches_param('_lo', '_10', '    int _lo = _10;\n    ++_lo;\n'))
+        self.assertFalse(dmsh_rewrite._uma_arg_matches_param('_lo', '_10', '    int _lo = _10;\n    _lo--;\n'))
+        self.assertFalse(dmsh_rewrite._uma_arg_matches_param('_lo', '_10', '    if (cond) {\n        int _lo = _10;\n    }\n'))
+        self.assertTrue(dmsh_rewrite._uma_arg_matches_param('_lo', '_10', '    if (cond) {\n        int _lo = _10;\n'))
+
 
 SPARSE_HELPERS_MSL = """#include <metal_stdlib>
 using namespace metal;

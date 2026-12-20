@@ -2438,7 +2438,7 @@ _UMA_TWO_SPAN_SUBWORD_LOAD = re.compile(
     r'int\s+\w+\s*=\s*\3\s*\?\s*(\w+)\s*:\s*(\w+);\s*'
     r'int\s+\w+\s*=\s*\3\s*\?\s*(\w+)\s*:\s*(\w+);\s*'
     r'uint\s+\w+\s*=\s*\*\(reinterpret_cast<(?:const )?device uint\*>\(\(as_type<ulong>\(uint2\(uint\(\w+\),\s*uint\(\w+\)\)\)\s*\+\s*ulong\(uint\(\1\)\)\)\s*&\s*(?:18446744073709551612ul|~3ul)\)\);'
-    r'(?:[^;]*;\s*)*?'
+    r'(?:[^;{}]*;\s*)*?'
     r'int\s+\w+\s*=\s*\w+\s*&\s*3;\s*'
     r'int\s+\w+\s*=\s*(?:\w+\s*<<\s*3|int\(uint\(\w+\)\s*<<\s*uint\(3\)\));\s*'
     r'(?:uint|int)\s+\w+\s*=\s*[^;]*>>\s*(?:uint\()?\w+\)?\)*;\s*'
@@ -2450,6 +2450,42 @@ _UMA_RAW_STORE = re.compile(r'\*\(reinterpret_cast<[^>]+>\([^)]*\)\)\s*=(?!=)')
 _UMA_RAW_DEREF = re.compile(r'\*\(\s*reinterpret_cast<(?:const )?device (uint4|uint2|uint)\*>\(')
 _UMA_ANY_DEREF = re.compile(r'\*\(\s*reinterpret_cast<')
 _UMA_CACHE_WB = re.compile(r'^p_\d+\s*=\s*_\d+$')
+
+
+def _uma_classify_subword_tail(stmts):
+    """Classify the final 1-2 sub-word mask/sign-extension statements into 'u16'|'u8'|'s16'|'s8' or None."""
+    if len(stmts) == 1:
+        s0 = stmts[0]
+        if re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:65535|0xffff)u?', s0):
+            return 'u16'
+        if re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:255|0xff)u?', s0):
+            return 'u8'
+        for bits, kind in ((16, 's16'), (24, 's8')):
+            signed_shl = (
+                rf'(?:int\(uint\((?:int\()?\w+\)?\)\s*<<\s*uint\({bits}\)\)'
+                rf'|int\(\s*(?:int\()?\w+\)?\s*<<\s*(?:uint\({bits}\)|{bits})\s*\)'
+                rf'|\(?\s*int\(\w+\)\s*<<\s*{bits}\s*\)?)'
+            )
+            if re.fullmatch(rf'int\s+\w+\s*=\s*(?:int\()?\(?{signed_shl}\)?\s*>>\s*(?:uint\({bits}\)|{bits})\)?', s0):
+                return kind
+    elif len(stmts) == 2:
+        s0, s1 = stmts
+        for bits, kind in ((16, 's16'), (24, 's8')):
+            shl = (
+                rf'(?:(?:int\()?\w+\)?\s*<<\s*{bits}'
+                rf'|(?:int|uint)\(uint\((?:int\()?\w+\)?\)\s*<<\s*uint\({bits}\)\)'
+                rf'|uint\((?:int\()?\w+\)?\)\s*<<\s*uint\({bits}\))'
+            )
+            m0 = re.fullmatch(rf'(int|uint)\s+(\w+)\s*=\s*{shl}', s0)
+            if m0:
+                lhs_ty, var = m0.group(1), re.escape(m0.group(2))
+                if lhs_ty == 'int':
+                    shr = rf'(?:(?:int\()?{var}\)?\s*>>\s*(?:uint\({bits}\)|{bits})|int\((?:int\()?{var}\)?\s*>>\s*(?:uint\({bits}\)|{bits})\))'
+                else:
+                    shr = rf'(?:int\({var}\)\s*>>\s*(?:uint\({bits}\)|{bits})|int\(int\({var}\)\s*>>\s*(?:uint\({bits}\)|{bits})\))'
+                if re.fullmatch(rf'int\s+\w+\s*=\s*{shr}', s1):
+                    return kind
+    return None
 
 
 def _uma_classify_raw_load(body, lo):
@@ -2510,27 +2546,7 @@ def _uma_classify_raw_load(body, lo):
         if not re.fullmatch(r'(?:uint|int)\s+\w+\s*=\s*[^;]*>>\s*(?:uint\()?\w+\)?\)*', pre_stmts[idx + 2]):
             return None
         rem = pre_stmts[idx + 3:]
-        sub = None
-        shl16 = r'(?:(?:int\()?\w+\)?\s*<<\s*16|int\(uint\((?:int\()?\w+\)?\)\s*<<\s*uint\(16\)\))'
-        shl24 = r'(?:(?:int\()?\w+\)?\s*<<\s*24|int\(uint\((?:int\()?\w+\)?\)\s*<<\s*uint\(24\)\))'
-        shr16 = r'(?:(?:int\()?\w+\)?\s*>>\s*(?:uint\(16\)|16)|int\((?:int\()?\w+\)?\s*>>\s*(?:uint\(16\)|16)\))'
-        shr24 = r'(?:(?:int\()?\w+\)?\s*>>\s*(?:uint\(24\)|24)|int\((?:int\()?\w+\)?\s*>>\s*(?:uint\(24\)|24)\))'
-        if len(rem) == 1:
-            if re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:65535|0xffff)u?', rem[0]):
-                sub = 'u16'
-            elif re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:255|0xff)u?', rem[0]):
-                sub = 'u8'
-            elif re.fullmatch(rf'int\s+\w+\s*=\s*(?:int\()?\(?{shl16}\)?\s*>>\s*(?:uint\(16\)|16)\)?', rem[0]):
-                sub = 's16'
-            elif re.fullmatch(rf'int\s+\w+\s*=\s*(?:int\()?\(?{shl24}\)?\s*>>\s*(?:uint\(24\)|24)\)?', rem[0]):
-                sub = 's8'
-        elif len(rem) == 2:
-            if (re.fullmatch(rf'(?:int|uint)\s+\w+\s*=\s*{shl16}', rem[0]) and
-                    re.fullmatch(rf'int\s+\w+\s*=\s*{shr16}', rem[1])):
-                sub = 's16'
-            elif (re.fullmatch(rf'(?:int|uint)\s+\w+\s*=\s*{shl24}', rem[0]) and
-                    re.fullmatch(rf'int\s+\w+\s*=\s*{shr24}', rem[1])):
-                sub = 's8'
+        sub = _uma_classify_subword_tail(rem)
         if not sub or not re.fullmatch(r'return\s+(?:(?:int|as_type<int>)\(\w+\)|\w+)', ret_stmt):
             return None
         return (typ, width_bytes, sub)
@@ -2626,7 +2642,20 @@ def _uma_arg_matches_param(arg, pname, prefix=None):
         defs = list(re.finditer(rf'(?m)^\s*(?:int|uint)\s+{re.escape(a)}\s*=\s*([^;]+);', prefix))
         if len(defs) == 1:
             after = prefix[defs[0].end():]
-            if not re.search(rf'(?m)^\s*{re.escape(a)}\s*=(?!=)', after):
+            depth, dominates = 0, True
+            for ch in after:
+                if ch == '{':
+                    depth += 1
+                elif ch == '}':
+                    depth -= 1
+                    if depth < 0:
+                        dominates = False
+                        break
+            mut_re = (
+                rf'(?:\b{re.escape(a)}\s*(?:(?:[+\-*/%&|^]|<<|>>)?=(?!=)|\+\+|--)'
+                rf'|(?:\+\+|--)\s*{re.escape(a)}\b)'
+            )
+            if dominates and not re.search(mut_re, after):
                 return _uma_arg_matches_param(defs[0].group(1), pname)
     return False
 
@@ -2982,6 +3011,7 @@ def uma_mode_rewrite(msl):
                     '    }\n'
                     '    else if (dm_uma_mode_val == 2u)\n'
                     '    {\n'
+                    # start1 == cap0 holds only because Mode 2 does not emit the unmapped-start next-page probe; if ever added, revert to start1_v
                     f'        bool _dm_in0 = (uint({cap0_v}) >= {elem_b}u) && (uint({off_v}) <= uint({cap0_v}) - {elem_b}u);\n'
                     f'        bool _dm_in1 = (uint({end1_v}) >= {elem_b}u) && (uint({off_v}) >= uint({cap0_v})) && (uint({off_v}) <= uint({end1_v}) - {elem_b}u);\n'
                     '        if (_dm_in0 || _dm_in1)\n'
@@ -2999,17 +3029,13 @@ def uma_mode_rewrite(msl):
                 off_v, elem_b, cap0_v, end1_v = m2s.group(1), int(m2s.group(2)), m2s.group(4), m2s.group(6)
                 base0_lo, base1_lo, base0_hi, base1_hi = m2s.group(7), m2s.group(8), m2s.group(9), m2s.group(10)
                 tail_stmts = [s.strip() for s in m2s.group(11).split(';') if s.strip()]
-                sub_ret = None
-                if len(tail_stmts) == 1:
-                    if re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:65535|0xffff)u?', tail_stmts[0]):
-                        sub_ret = '            return int((_dm_v >> _dm_sh) & 0xffffu);\n'
-                    elif re.fullmatch(r'(?:int|uint)\s+\w+\s*=\s*(?:int\()?\w+\)?\s*&\s*(?:255|0xff)u?', tail_stmts[0]):
-                        sub_ret = '            return int((_dm_v >> _dm_sh) & 0xffu);\n'
-                elif len(tail_stmts) == 2:
-                    if '16' in tail_stmts[0] and '>>' in tail_stmts[1] and '16' in tail_stmts[1]:
-                        sub_ret = '            return int(short(_dm_v >> _dm_sh));\n'
-                    elif '24' in tail_stmts[0] and '>>' in tail_stmts[1] and '24' in tail_stmts[1]:
-                        sub_ret = '            return int(char(_dm_v >> _dm_sh));\n'
+                sub = _uma_classify_subword_tail(tail_stmts)
+                sub_ret = {
+                    'u16': '            return int((_dm_v >> _dm_sh) & 0xffffu);\n',
+                    'u8':  '            return int((_dm_v >> _dm_sh) & 0xffu);\n',
+                    's16': '            return int(short(_dm_v >> _dm_sh));\n',
+                    's8':  '            return int(char(_dm_v >> _dm_sh));\n',
+                }.get(sub)
                 if sub_ret:
                     fast = (
                         '    if (dm_uma_mode_val == 1u)\n'
@@ -3025,6 +3051,7 @@ def uma_mode_rewrite(msl):
                         '    }\n'
                         '    else if (dm_uma_mode_val == 2u)\n'
                         '    {\n'
+                        # start1 == cap0 holds only because Mode 2 does not emit the unmapped-start next-page probe; if ever added, revert to start1_v
                         f'        bool _dm_in0 = (uint({cap0_v}) >= {elem_b}u) && (uint({off_v}) <= uint({cap0_v}) - {elem_b}u);\n'
                         f'        bool _dm_in1 = (uint({end1_v}) >= {elem_b}u) && (uint({off_v}) >= uint({cap0_v})) && (uint({off_v}) <= uint({end1_v}) - {elem_b}u);\n'
                         '        if (_dm_in0 || _dm_in1)\n'
