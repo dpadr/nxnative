@@ -9,7 +9,7 @@ static id<MTLResidencySet> residency;
 static NSMutableArray<dispatch_block_t> *g_commit_blocks;
 #define VIS_SLOTS 8192
 static id<MTLBuffer> g_vis;
-static int g_vis_on, g_enc_vis, g_enc_has_vis;
+static int g_vis_cur = -1, g_vis_on, g_enc_vis, g_enc_has_vis;
 static uint64_t g_stat_pass, g_stat_draw;
 static _Atomic uint64_t g_cur_frame;
 static FILE *gw_file;
@@ -64,6 +64,9 @@ int main(void) {
         id<MTLBuffer> guest = [g_dev newBufferWithLength:(VIS_SLOTS+8192)*8 options:MTLResourceStorageModeShared];
         g_vis = guest;
         res_add(guest);
+        MTLDrawIndexedPrimitivesIndirectArguments indirect = {.indexCount=3, .instanceCount=1};
+        id<MTLBuffer> args = [g_dev newBufferWithBytes:&indirect length:sizeof(indirect) options:MTLResourceStorageModeShared];
+        res_add(args);
         indices = [g_dev newBufferWithBytes:(uint16_t[]){0,1,2} length:6 options:MTLResourceStorageModeShared];
         res_add(indices);
         id<MTL4CommandQueue> queue = [g_dev newMTL4CommandQueue];
@@ -72,7 +75,7 @@ int main(void) {
         id<MTL4CommandBuffer> cb = [g_dev newCommandBuffer];
         [cb beginCommandBufferWithAllocator:allocator];
         g_commit_blocks = [NSMutableArray array];
-        for (int pass=0; pass<3; pass++) {
+        for (int pass=0; pass<4; pass++) {
             g_stat_pass++;
             MTL4RenderPassDescriptor *pd = [MTL4RenderPassDescriptor new];
             pd.colorAttachments[0].texture = target;
@@ -86,21 +89,40 @@ int main(void) {
             [residency commit];
             id<MTL4RenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:pd];
             [en setRenderPipelineState:pipeline];
-            g_enc_vis = pass == 1 ? 2 : 0;
-            if (g_enc_vis) enc_r_visibility(en, MTLVisibilityResultModeCounting, 8);
+            g_enc_vis = 0;
             Shader v = {"vs"}, f = {"fs"};
             NvProg prog = {{&v,&f}}, *pr = &prog;
             p_draw_idx draw = {.itype=1, .count=3, .instances=1}, *di = &draw, *dw = NULL;
-            for (int i=0; i<2; i++) {
-                g_stat_draw++;
-                if (pass == 1 && i == 1) {
+            if (pass == 3) {
+                // Reference guest query. Same two visible triangles and one clipped.
+                enc_r_visibility(en, MTLVisibilityResultModeCounting, 0);
+                for (int i=0; i<3; i++) {
+                    [en drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:3 indexType:MTLIndexTypeUInt16
+                        indexBuffer:indices.gpuAddress indexBufferLength:6 instanceCount:1 baseVertex:(i%2)*3 baseInstance:0];
+                }
+            } else for (int i=0; i<(pass==1 ? 4 : 2); i++) {
+                if (pass == 1 && i < 3) {
+                    gw_split_guest();
+                    assert(g_vis_cur == -1);
+                    g_vis_cur = i+1;
+                    g_enc_vis = g_vis_cur+1;
+                    enc_r_visibility(en, MTLVisibilityResultModeCounting, g_vis_cur*8);
+                } else if (g_enc_vis) {
                     enc_r_visibility(en, MTLVisibilityResultModeDisabled, 0);
                     g_enc_vis = 0;
                 }
-                draw.base_vertex = i*3;
+                g_stat_draw++;
+                draw.base_vertex = (i%2)*3;
                 int prim = 4;
-                GW_DRAW([en drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:3 indexType:MTLIndexTypeUInt16
-                     indexBuffer:indices.gpuAddress indexBufferLength:6 instanceCount:1 baseVertex:draw.base_vertex baseInstance:0]);
+                if (pass == 1 && i == 2) {
+                    draw.ind = 1;
+                    GW_DRAW([en drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt16
+                        indexBuffer:indices.gpuAddress indexBufferLength:6 indirectBuffer:args.gpuAddress]);
+                    draw.ind = 0;
+                } else {
+                    GW_DRAW([en drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:3 indexType:MTLIndexTypeUInt16
+                        indexBuffer:indices.gpuAddress indexBufferLength:6 instanceCount:1 baseVertex:draw.base_vertex baseInstance:0]);
+                }
             }
             [en endEncoding];
         }
@@ -119,7 +141,9 @@ int main(void) {
         g_cur_frame = 1;
         assert(!gw_active());
         for (dispatch_block_t block in g_commit_blocks) block();
-        assert(((uint64_t *)guest.contents)[1] == 256);
+        const uint64_t *counts = guest.contents;
+        assert(counts[0] == 512 && counts[1]+counts[2]+counts[3] == counts[0]);
+        printf("Guest aggregate %llu, split %llu + %llu + %llu\n", counts[0],counts[1],counts[2],counts[3]);
     }
     return 0;
 }

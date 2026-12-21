@@ -38,6 +38,15 @@ def instrument(source):
                     "FILE *gw_feedback = gw_submission ? gw_file : NULL; gw_submission = 0;")
     source = insert(source, "for (dispatch_block_t block in commit_blocks) block();",
                     r'if (gw_feedback && f.error) { fprintf(gw_feedback, "failed\n"); }')
+    # Force the existing allocator to append one guest slot per physical draw.
+    # Its normal post/reset/fold paths still own all guest accounting.
+    source = insert(source, "            if (g_vis_cur < 0 || g_vis_cur_pass != g_pass.serial) {",
+                    "            gw_split_guest();")
+    mdx = "static int mdx_next(const p_draw *dw, const p_draw_idx *di) {"
+    if source.count(mdx) != 1:
+        raise ValueError("unknown chained indirect path")
+    # The fast path would issue more draws into the first draw's slot.
+    source = source.replace(mdx, mdx + '\n    if (getenv("DM_WORK_VIS") && gw_active()) return 0;')
     if split:
         # The marking replay uses the same draw ID. Exclude this synthetic draw.
         source = source.replace("static void draw_issue(", "static void draw_issue(NvProg *pr, ")

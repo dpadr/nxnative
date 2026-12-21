@@ -24,17 +24,18 @@ Run beyond the selected frame and let GPU completion handlers drain. Check the h
 
 ```bash
 python3 "$TOOL/geometry.py" "$DM_WORK_OUT"
-python3 "$TOOL/visibility.py" "$DM_WORK_OUT"
+python3 "$TOOL/visibility.py" "$DM_WORK_OUT" --require-complete --target 9b1e86f3
 python3 "$TOOL/bandwidth.py" "$DM_WORK_OUT"
 ```
 
 * Geometry reports requested direct indexed work before primitive conversion. A prior draw means identical index bytes, width, primitive, base vertex and instance range in another pass. The distinct count sums unique indices per instance. Use --restart only when all selected draws use the all-ones restart sentinel. Private, unmapped, known pending-write and over-8-MiB streams show as missing. GPU-written data can be stale. Verify vertex bindings, transforms and buffer versions before attributing reuse. Neither column measures hardware invocations.
-* Visibility reports samples passing Metal visibility tests. Zero can include an indirect draw with no work. A zero alone cannot justify deleting a draw. Depth, stencil, side effects and later uses still matter. The probe skips actively counted guest draws. Where the host keeps its visibility buffer attached, 8192 extra slots after the guest range are reserved for the captured frame. Other passes have 4096 slots per encoder. Unavailable rows are explicit. Unmatched pending queries fail analysis. Only ordinary direct and indirect draw sites are hooked. Mesh, geometry, chained indirect fast paths and internal draws can bypass them.
+* Visibility reports samples passing Metal visibility tests. Zero can include an indirect draw with no work. A zero alone cannot justify deleting a draw. Depth, stencil, side effects and later uses still matter. On the selected frame, each actively counted draw gets a fresh host slot. The probe reads that slot at completion and leaves guest aggregation to the host. This consumes guest slots faster and can change pass boundaries. Chained indirect draws use the ordinary path during capture. Inactive draws use 8192 reserved slots after the guest range or 4096 private slots per encoder. Mesh, geometry and internal draws can bypass the hooks. Use these captures for sample counts only, without inferring timings or fragment shader invocations.
+* Replace the example shader prefix with a VS or FS prefix from your capture, repeat `--target` for multiple shaders or omit it for overall coverage. The summary reports measured draws and known index references separately. `--require-complete` rejects empty reports, absent targets and any unavailable query across all hooked draws. Missing index streams are reported separately. Unmatched pending queries always fail analysis.
 * Bandwidth estimates uncompressed load, store and resolve payloads from render descriptors at encoder creation, before any late store overrides. It reports unknown actions and formats separately. Packed depth/stencil uses logical aspect sizes. The store list matches the same texture ID, aspect, mip, layer range and plane when the next recorded use clears or discards. Sampling, compute, aliases and intervening writes may invalidate any candidate. Repeated buffer copies match both addresses, offsets and size through enc_b_copy_buffer. Texture copies and other copy paths are outside that count. No physical traffic or savings are implied.
 
 ## Validation
 
-From this directory run the offline tests with Python 3.9 or newer. Use the shared quick lane for both shell checks on a Metal 4 Mac. The syntax check generates a temporary profile header from the selected host tree. The synthetic GPU test exercises the probe includes on three passes, including an active guest query and inactive draws sharing the same buffer.
+From this directory run the offline tests with Python 3.9 or newer. Use the shared quick lane for both shell checks on a Metal 4 Mac. The syntax check generates a temporary profile header from the selected host tree. The synthetic GPU test exercises the probe includes on four passes. It compares an unsplit guest query against the sum of visible, clipped and indirect draws and checks private and shared buffers.
 
 ```bash
 python3 -B -m unittest discover tests

@@ -74,3 +74,28 @@ samples 1 2 256
         self.assertEqual(bandwidth.analyze(capture.records(lines))["bytes"]["store"], 1024)
         self.assertEqual(list(geometry.analyze(capture.records(lines)))[0][4:6], (3, 3))
         self.assertEqual(list(visibility.analyze(capture.records(lines)))[0][-1], 256)
+
+    def test_visibility_coverage(self):
+        import visibility
+        rows = list(visibility.analyze(["query 1 2 v f 1 pending", "samples 1 2 0",
+                                       "query 2 3 a b 0 unavailable"]))
+        counts = visibility.coverage(rows, [("2", "3", "a", "b", 200)])
+        self.assertEqual((counts["draws"], counts["measured"], counts["zero"]), (2, 1, 1))
+        self.assertEqual((counts["refs"], counts["measured_refs"]), (200, 0))
+        with self.assertRaises(ValueError):
+            visibility.coverage(rows, [("2", "3", "wrong", "b", 200)])
+        for invalid in ("-1", "18446744073709551616"):
+            with self.assertRaises(ValueError):
+                list(visibility.analyze(["query 1 2 v f 0 pending", "samples 1 2 "+invalid]))
+
+    def test_visibility_targets(self):
+        import contextlib
+        import io
+        import visibility
+        complete = [("1", "2", "abcd", "1234", "1", 0)]
+        partial = complete + [("1", "3", "other", "other", "0", "unavailable")]
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(visibility.report(complete, [], ["ab", "12"]))
+            self.assertFalse(visibility.report(complete, [], ["ab", "missing"]))
+            self.assertFalse(visibility.report(partial, [], ["ab"]))
+            self.assertFalse(visibility.report([], [], []))
