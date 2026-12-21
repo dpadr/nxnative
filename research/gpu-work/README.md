@@ -1,0 +1,45 @@
+# Per-frame GPU work probes
+
+See [the four phases and acceptance gates](SPEC.md). These are experimental Mac diagnostics. Capture one frame at a time. The three readers share the same pass and draw numbers.
+
+## Capture
+
+Set TOOL to this folder and HOST to a **disposable** nxnative checkout with the desired game profile. Run from that checkout. The generator checks the host's draw sites and fails on an unfamiliar layout. It supports the inline draw path and the toolkit's split draw_issue path. Never redirect its output into its input file.
+
+```bash
+cd "$HOST"
+src=dm/gfx/nvn/nvn_mtl.m
+python3 "$TOOL/instrument.py" "$src" > "$src.new" && mv "$src.new" "$src"
+make -C dm/host GAME="$GAME"
+```
+
+Use the built host in the game's regular queued diagnostic route. Pass the following environment to the host. WORK is the game's external work directory. Choose a fresh file for each run. Omit any unwanted feature variable entirely. The presence of a variable enables it.
+
+```bash
+export DM_WORK_OUT="$WORK/frame-1900.work" DM_WORK_FRAME=1900
+export DM_WORK_INDEX=1 DM_WORK_VIS=1 DM_WORK_BYTES=1
+```
+
+Run beyond the selected frame and let GPU completion handlers drain. Check the host log for command buffer errors. Reject any failed submissions. Only analyze a finished file. The end marker is emitted at the next instrumented call in a later frame. Samples may arrive later. Keep raw dumps outside git, including index data and resource addresses. Hex encoding and GPU queries perturb timing.
+
+```bash
+python3 "$TOOL/geometry.py" "$DM_WORK_OUT"
+python3 "$TOOL/visibility.py" "$DM_WORK_OUT"
+python3 "$TOOL/bandwidth.py" "$DM_WORK_OUT"
+```
+
+* Geometry reports requested direct indexed work before primitive conversion. A prior draw means identical index bytes, width, primitive, base vertex and instance range in another pass. The distinct count sums unique indices per instance. Use --restart only when all selected draws use the all-ones restart sentinel. Private, unmapped and over-8-MiB streams show as missing. GPU-written data can be stale. Verify vertex bindings, transforms and buffer versions before attributing reuse. Neither column measures hardware invocations.
+* Visibility reports samples passing Metal visibility tests. Zero can include an indirect draw with no work. A zero alone cannot justify deleting a draw. Depth, stencil, side effects and later uses still matter. The probe skips passes with guest visibility enabled, including after a latched guest reset, and slots beyond 4096 per encoder. Unavailable rows are explicit. Unmatched pending queries fail analysis. Only ordinary direct and indirect draw sites are hooked. Mesh, geometry, chained indirect fast paths and internal draws can bypass them.
+* Bandwidth estimates uncompressed load, store and resolve payloads from render descriptors at encoder creation, before any late store overrides. It reports unknown actions and formats separately. Packed depth/stencil uses logical aspect sizes. The store list matches the same texture ID, aspect, mip, layer range and plane when the next recorded use clears or discards. Sampling, compute, aliases and intervening writes may invalidate any candidate. Repeated buffer copies match both addresses, offsets and size through enc_b_copy_buffer. Texture copies and other copy paths are outside that count. No physical traffic or savings are implied.
+
+## Validation
+
+From this directory run the offline tests with Python 3.9 or newer. Use the shared quick lane for both shell checks on a Metal 4 Mac. The syntax check needs a previously generated game_profile.h under dm/host/gen/$GAME. The synthetic GPU test exercises the probe includes on two passes, including a guest query at a nonzero offset.
+
+```bash
+python3 -B -m unittest discover tests
+bash tests/check.sh "$HOST" "$GAME"
+bash tests/metal.sh
+```
+
+The generated source is for a disposable build only. Use a clean host for timing, and compare against the capture-off build before interpreting a game's results.
