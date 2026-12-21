@@ -16,6 +16,12 @@ def instrument(source):
     split = "static void draw_issue(" in source
     anchor = ("static void *rp_begin_ex_ref(int clear_only);" if split else
               "static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only);")
+    # Guest slots [0,VIS_SLOTS) retain their original allocation and overflow rules.
+    allocation = "newBufferWithLength:VIS_SLOTS * 8"
+    if source.count(allocation) != 2:
+        raise ValueError("unknown visibility ring or overflow allocation")
+    source = source.replace(allocation,
+        'newBufferWithLength:(VIS_SLOTS + (getenv("DM_WORK_VIS") ? 8192 : 0)) * 8')
     includes = ("capture.inc", "visibility.inc", "bandwidth.inc")
     source = insert(source, anchor, "\n".join((HERE / name).read_text() for name in includes))
     source = insert(source, "    g_enc = enc_r_begin_pass(pd);",
