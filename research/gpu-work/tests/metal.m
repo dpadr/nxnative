@@ -11,11 +11,16 @@ static int g_vis_on, g_enc_vis, g_enc_has_vis;
 static uint64_t g_stat_pass, g_stat_draw;
 static _Atomic uint64_t g_cur_frame;
 static FILE *gw_file;
+static int gw_submission;
 static id<MTLBuffer> indices;
-typedef struct { unsigned itype, count, base_instance, instances, ind; int base_vertex; uint64_t ibuf; } p_draw_idx;
+typedef struct { unsigned itype, count, base_instance, instances, ind; int base_vertex; uint64_t ibuf, mdi_cnt; } p_draw_idx;
 typedef struct { const char *key; } Shader;
 typedef struct { Shader *sh[2]; } NvProg;
 
+static int g_sbw_over, pending;
+static int pend_hits(uint64_t addr, uint64_t len) { return pending == 1; }
+static int sbw_hits(uint64_t lo, uint64_t hi) { return pending == 2; }
+static int gw_live(uint64_t lo, uint64_t hi) { return pending == 3; }
 static int mtl_addr(uint64_t addr, uint64_t size, void **obj, uint64_t *off) {
     *obj = (__bridge void *)indices;
     *off = addr;
@@ -85,7 +90,7 @@ int main(void) {
             for (int i=0; i<2; i++) {
                 g_stat_draw++;
                 draw.base_vertex = i*3;
-                gw_geometry(di, 4, pr);
+                int prim = 4;
                 GW_DRAW([en drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:3 indexType:MTLIndexTypeUInt16
                      indexBuffer:indices.gpuAddress indexBufferLength:6 instanceCount:1 baseVertex:draw.base_vertex baseInstance:0]);
             }
@@ -97,6 +102,12 @@ int main(void) {
         [queue commit:list count:1];
         [queue signalEvent:event value:1];
         assert([event waitUntilSignaledValue:1 timeoutMS:5000]);
+        p_draw_idx stale = {.itype=1, .count=3, .instances=1};
+        for (pending=1; pending<=4; pending++) {
+            g_stat_draw++;
+            g_sbw_over = pending == 4;
+            gw_geometry(&stale, 4, "vs", "fs");
+        }
         g_cur_frame = 1;
         assert(!gw_active());
         for (dispatch_block_t block in g_commit_blocks) block();

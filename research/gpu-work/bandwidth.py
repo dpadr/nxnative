@@ -44,4 +44,4 @@ def analyze(lines):
 if __name__ == "__main__":
     from capture import records
     with open(sys.argv[1]) as capture:
-        print(json.dumps(analyze(records(capture)), indent=2))
+        print(json.dumps(analyze(records(capture, {"copy", "attachment"})), indent=2))

@@ -36,5 +36,5 @@ if __name__ == "__main__":
     parser.add_argument("--restart", action="store_true", help="exclude all-ones restart indices")
     args = parser.parse_args()
     print("pass draw vs fs references distinct_per_instance_sum prior_draw".replace(" ", "\t"))
-    for row in analyze(records(args.capture), args.restart):
+    for row in analyze(records(args.capture, {"index"}), args.restart):
         print(*row, sep="\t")

@@ -2,8 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$1
-profile="$root/dm/host/gen/$2"
-test -s "$profile/game_profile.h"
+profile=$(mktemp -d)
+trap 'rm -f "$profile/game_profile.h"; rmdir "$profile"' EXIT
+python3 -B "$root/dm/games/game.py" header "$2" "$profile/game_profile.h"
 python3 -B -m unittest discover tests
 nvn="$root/dm/gfx/nvn"
 python3 instrument.py "$nvn/nvn_mtl.m" | xcrun clang -x objective-c -fsyntax-only -fobjc-arc \

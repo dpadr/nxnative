@@ -45,3 +45,32 @@ class Work(unittest.TestCase):
         for bad in (data[:1], data[1:], data+["index 1\n"], data+["samples 4"]):
             with self.assertRaises(ValueError):
                 list(records(bad))
+
+    def test_reject_untrustworthy_captures(self):
+        import capture
+        first = ["frame 7\n"]
+        last = ["end 7\n"]
+        valid = first + ["copy 1 0 2 0 4\n"] + last
+        for case in (first + valid, valid + ["failed\n"], first + last,
+                     first + ["copy 1\n"] + last, first + ["bogus\n"] + last):
+            with self.assertRaises(ValueError):
+                list(capture.records(case))
+        with self.assertRaises(ValueError):
+            list(capture.records(valid, {"index"}))
+        self.assertEqual(list(capture.records(valid, {"copy"})), valid[1:2])
+
+    def test_combined_capture(self):
+        import capture
+        import bandwidth
+        import geometry
+        import visibility
+        lines = """frame 17
+attachment 1 42 c 0 0 0 16 16 1 1 70 4 0 2 1
+index 1 2 vs fs 4 0 0 1 2 3 000001000200
+query 1 2 vs fs 0 pending
+end 17
+samples 1 2 256
+""".splitlines(keepends=True)
+        self.assertEqual(bandwidth.analyze(capture.records(lines))["bytes"]["store"], 1024)
+        self.assertEqual(list(geometry.analyze(capture.records(lines)))[0][4:6], (3, 3))
+        self.assertEqual(list(visibility.analyze(capture.records(lines)))[0][-1], 256)
