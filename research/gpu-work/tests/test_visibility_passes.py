@@ -37,3 +37,15 @@ class VisibilityTests(unittest.TestCase):
         for log in ([noise], [noise, late], [late, noise, early],
                     ['[RED] GPU fault', early]):
             self.assertTrue(warnings(log, 120)[1])
+
+    def test_internal_draw_gap(self):
+        rows = [('3', '8', 'v', 'f', '0', 0), ('3', '10', 'a', 'b', '0', 0)]
+        dump = {'3': [('P', 'd ser=9'), ('d', 'vs=v fs=f dt=1'),
+                      ('d', 'vs=- fs=x dt=0'), ('d', 'vs=a fs=b dt=1')]}
+        result, = summarize(rows, [], dump)
+        self.assertEqual(result['unmeasured_draws'], [dict(draw=9, vs='-', fs='x')])
+        self.assertEqual(result['state_values']['dt'], ['1'])
+        self.assertEqual(result['counts']['zero'], 2)
+        dump['3'][-1] = ('d', 'vs=a fs=wrong')
+        with self.assertRaises(ValueError):
+            summarize(rows, [], dump)

@@ -42,6 +42,17 @@ def summarize(rows, indices, dump=None):
                       for k, v in events if k == "d"]
             if not attachments or not states:
                 raise ValueError(f"missing attachment or draw records for pass {p}")
+            # PASSDUMP records logical draws before issue. Anchor both ends
+            # and require every measured shader pair at its exact ID offset.
+            base = int(draws[0][1])
+            offsets = [int(r[1]) - base for r in draws]
+            if offsets != sorted(set(offsets)) or offsets[-1] + 1 != len(states):
+                raise ValueError(f"draw span differs in pass {p}, inspect raw dump")
+            measured = set(offsets)
+            out["unmeasured_draws"] = [
+                dict(draw=base+i, vs=s["vs"], fs=s["fs"])
+                for i, s in enumerate(states) if i not in measured]
+            states = [states[i] for i in offsets]
             if [(s["vs"], s["fs"]) for s in states] != [(r[2], r[3]) for r in draws]:
                 raise ValueError(f"draw sequence differs in pass {p}, inspect raw dump")
             serials = set(re.findall(r'\bser=(\d+)', ' '.join(attachments)))
