@@ -13,7 +13,7 @@
 # Final summary: success / failure counts and the distribution of reasons; distribution of driver segment read offsets (those outside the range the replay layer can fill are listed separately);
 # a [RED] line per shader that built but lost something (shader_regressions.report_losses), which does not change the exit status
 import atexit, errno, inspect, multiprocessing, os, re, sys, json, mmap, struct, hashlib, shutil, subprocess, tempfile, time, collections, threading, concurrent.futures as cf
-import c1_guard, dmsh_alpha, dmsh_logic, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_agx, dmsh_idioms, dmsh_loop, dmsh_meshstage, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, dmsh_abi as abi   # abi: the driver segment layout and the binding kinds the host shares (dm/gfx/nvn/dmsh_abi.h)
+import c1_guard, dmsh_alpha, dmsh_logic, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_agx, dmsh_idioms, dmsh_loop, dmsh_half_storage, dmsh_meshstage, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, dmsh_abi as abi   # abi: the driver segment layout and the binding kinds the host shares (dm/gfx/nvn/dmsh_abi.h)
 DM_ROOT = os.environ.get('DM_ROOT') or os.path.expanduser('~/dm-work')   # Workspace root (game files, build outputs and run artifacts are all under it)
 HOME = os.path.expanduser('~')
 dm_dir, out = sys.argv[1:3]; want = set(sys.argv[3:]); cache_root = out
@@ -730,7 +730,7 @@ RULES = []   # MSL rewrite rules attached by shader name (function, applicabilit
 # It covers what runs only when a shader misses the cache, since a hit restores the output and skips it: the MSL rewrites (dmsh_rewrite.py), the reflection (dmsh_reflect.py) and the entry points (dmsh_entry.py) too.
 # fs_uint embeds dmsh_side's shared body and the alpha and logic helpers in the cached MSL. The cached reflection includes
 # screen_varyings and depends on its helpers in dmsh_fetch too. A hit can come from an older chain (test_dmsh_code_fp.py).
-CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(open(m.__file__, 'r').read()) for m in (dmsh_chain, c1_guard, dmsh_alpha, dmsh_logic, dmsh_fetch, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_agx, dmsh_idioms, dmsh_loop, dmsh_meshstage, dmsh_pvm, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, abi) + ((ios_metal,) if IOSOUT else ()))
+CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(open(m.__file__, 'r').read()) for m in (dmsh_chain, c1_guard, dmsh_alpha, dmsh_logic, dmsh_fetch, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_agx, dmsh_idioms, dmsh_loop, dmsh_half_storage, dmsh_meshstage, dmsh_pvm, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, abi) + ((ios_metal,) if IOSOUT else ()))
                          + b'\0abi\0' + repr(sorted(abi.VALUES.items())).encode()).hexdigest()
 TOOL_FP = tool_fingerprint().encode()
 
@@ -1033,6 +1033,8 @@ def finish(key, w, j, c1):
         try: src = dmsh_rewrite.sb_fits(src)   # length-table tests behind dm_sb_fits, which the host sets while every bounded binding fits (see sb_fits)
         except ValueError as e: return 'storage bounds specialization failed', str(e)[:160], None
     src = dmsh_agx.bounds_spec_ssbo_cb(src, stage=j['stage'])   # high-SSBO dm_sb_fits_on gate for VS/CS (after sb_fits)
+    if j['stage'] == 'ps' and os.environ.get('DMSH_HALF_STORAGE', '1') != '0':
+        src, _hs_st = dmsh_half_storage.apply_storage_half(src)   # storage-only half register compression for loop-heavy PS (dmsh_half_storage.py; DMSH_HALF_STORAGE=0 to disable)
     blend0 = 0
     if j['stage'] == 'ps': src, blend0 = dmsh_rewrite.blend_zero(src)   # a zero blend weight makes 0 of a NaN colour, as NVIDIA's blender does; before the entry points that share main0's body (see blend_zero)
     if j['stage'] == 'ps': src = dmsh_rewrite.discard_outputs(src)[0]   # a return on an already-discarded path writes no outputs; after blend_zero, whose guard on those returns goes with them (see discard_outputs)
