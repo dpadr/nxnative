@@ -38257,6 +38257,7 @@ int mtl_sub_can_coalesce_ex(int has_write, int with_barrier) {
 }
 void mtl_sub_coalesce_step(void) {
     g_ubs_gen++;
+    g_mdx_epoch++; g_mdx_stop = NULL;
 }
 void mtl_sub_coalesce_barrier(void) {
     if (g_tf_enc) tf_pass_end();
