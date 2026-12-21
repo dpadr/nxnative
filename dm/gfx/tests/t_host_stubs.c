@@ -1,4 +1,5 @@
 // What the tests that link (or #include) hle_nvn.c and hle_bigstack.c without the host need of it: weak definitions, so a test that defines its own keeps it. Every such test links this file, so a new host symbol is stubbed here once
+#include <stddef.h>
 #include <stdint.h>
 #ifdef DM_TEST_NVN_SDK
 int dm_test_sdk_ounce;
@@ -18,3 +19,5 @@ __attribute__((weak)) void dm_vi_frame_ticket(uint64_t frame, uint64_t ticket) {
 __attribute__((weak)) int dm_native_window_offscreen(const void *native) { (void)native; return 0; }   // no off-screen native window (hle_misc.c), read by hle_nvn WindowInitialize
 __attribute__((weak)) int vk_spirv_translate(const void *code, unsigned long code_size, const char *key, void *out) { (void)code; (void)code_size; (void)key; (void)out; return 0; }   // no C++ SPIRV-Cross runtime fallback in standalone C tests
 __attribute__((weak)) void vk_spirv_free(void *out) { (void)out; }
+__attribute__((weak)) int dm_guest_heap_uma_claim(uint64_t *base, size_t *size) { if (base) *base = 0; if (size) *size = 0; return 0; }   // no SVC guest heap (hle_svc.c), read by nvn_mtl UMA Mode 1
+__attribute__((weak)) void dm_guest_heap_uma_release(void) {}
