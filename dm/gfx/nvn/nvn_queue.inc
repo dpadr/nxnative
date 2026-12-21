@@ -265,6 +265,45 @@ static void nq_cost_end(nq_cost c) {
     atomic_fetch_add(&g_sub_instr,ins-c.instr); atomic_fetch_add(&g_cum_sub_instr,ins-c.instr);
     atomic_fetch_add(&g_cum_sub_cyc,cyc-c.cycles); atomic_fetch_add(&g_cum_sub_sys_ns,thr_sys_ns()-c.sys);
 }
+static _Atomic uint64_t g_nq_ce_events, g_nq_ce_syncs, g_nq_ce_cbs_saved, g_nq_ce_bails;
+static void nq_ce_atexit(void) {
+    uint64_t ev = atomic_load_explicit(&g_nq_ce_events, memory_order_relaxed);
+    uint64_t sy = atomic_load_explicit(&g_nq_ce_syncs, memory_order_relaxed);
+    uint64_t cb = atomic_load_explicit(&g_nq_ce_cbs_saved, memory_order_relaxed);
+    uint64_t bl = atomic_load_explicit(&g_nq_ce_bails, memory_order_relaxed);
+    if (ev || sy || cb || bl)
+        LOG("coalesce_events: coalesced_events=%llu coalesced_syncs=%llu cbs_saved=%llu bails=%llu",
+            (unsigned long long)ev, (unsigned long long)sy, (unsigned long long)cb, (unsigned long long)bl);
+}
+static inline int nq_drain_empty_jobs(nq_queue *q, nq_job **j_head, nq_job **j_tail) {
+    int fenced = 0;
+    while (q->first && !q->first->first && !q->first->open) {
+        nq_job *ej = q->first; q->first = ej->next; if (!q->first) q->last = NULL;
+        if (ej->receipt->fenced) fenced = 1;
+        ej->next = NULL; if (*j_tail) (*j_tail)->next = ej; else *j_head = ej; *j_tail = ej;
+    }
+    return fenced;
+}
+static int nq_event_coalesce_ready(nq_node *ev, nq_node *b_head, uint64_t *wait_fence) {
+    *wait_fence = ev->wait_fence;
+    if (!ev->event) return 1;
+    int in_batch = 0, batch_ok = 0;
+    for (nq_node *bn = b_head; bn; bn = bn->next) {
+        for (unsigned i = 0; i < bn->signal_count; i++) {
+            if (bn->signals[i].event == ev->event) {
+                in_batch = 1;
+                batch_ok = (bn->signals[i].mode == 0 && nq_predicate(bn->signals[i].value, ev->mode, ev->value));
+            }
+        }
+    }
+    if (in_batch) return batch_ok;
+    uint64_t pred = nq_event_pending(ev->event);
+    uint64_t done = mtl_completed_fence();
+    nq_event_write *queued = pred > done ? nq_event_write_of(ev->event) : NULL;
+    if (queued && queued->exact && nq_predicate(queued->value, ev->mode, ev->value)) { *wait_fence = queued->fence; return 1; }
+    if (pred <= done && nq_predicate(atomic_load_explicit((_Atomic uint32_t *)ev->event, memory_order_acquire), ev->mode, ev->value)) return 1;
+    return 0;
+}
 static void *nq_worker(void *unused) {
     (void)unused; pthread_setname_np("NVN queue replay"); { void mtl_pc_claim(void); mtl_pc_claim(); }   // its address-to-pool cache needs no thread-local lookup (nvn_mtl.m pc_tab)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
@@ -379,28 +418,92 @@ static void *nq_worker(void *unused) {
                 { uint64_t pre[2]={q->q2_need[0],q->q2_need[1]}; if(q->lf[1] && (mtl_q2_strict() || q->pend[1] || n->bar_any) && q->lf[1]>pre[1]) pre[1]=q->lf[1]; mtl_sub_preneed(pre); }
                 mtl_exec_rest(NULL,0);
                 unsigned sub_cls=n->cls_any, sub_bar_any=n->bar_any, sub_bar_tail=n->bar_tail;
+                enum { CE_MAX_NODES = 8, CE_MAX_LOOKAHEAD = 8 };
+                int ce_on = mtl_coalesce_events_on();
+                if (ce_on) { static int ce_reg; if (!ce_reg) { ce_reg = 1; atexit(nq_ce_atexit); } }
+                int ce_nodes = 0;
                 for (nq_node *cur = n; ; ) {
                     mtl_ubq_set(cur->ubq); mtl_b2tq_set(cur->b2tq, cur->bytes); mtl_sbq_set(cur->sbq);
                     mtl_exec(cur->bytes);
                     mtl_sbq_set(NULL); mtl_b2tq_set(NULL, NULL); mtl_ubq_set(NULL);
-                    if (cap_on || cur->signal_count || !mtl_sub_can_coalesce(cur->wreceipt != NULL)) break;
+                    if (cap_on) break;
+                    // Never coalesce past OP_SIGNAL_EVENT (cur->signal_count > 0): event writes execute in
+                    // mtl_sub_commit()'s completion handler and must publish promptly in order.
+                    if (cur->signal_count) break;
+                    int can_plain = mtl_sub_can_coalesce_ex(cur->wreceipt != NULL, 0);
+                    int can_bar = ce_on && ce_nodes < CE_MAX_NODES && mtl_sub_can_coalesce_ex(cur->wreceipt != NULL, 1);
+                    if (!can_plain && !can_bar) break;
                     nq_node *nx = NULL;
+                    int need_bar = 0;
                     pthread_mutex_lock(&nq_mu);
-                    int fenced = 0;
-                    while (q->first && !q->first->first && !q->first->open) {
-                        nq_job *ej = q->first; q->first = ej->next; if (!q->first) q->last = NULL;
-                        if (ej->receipt->fenced) fenced = 1;
-                        ej->next = NULL; if (j_tail) j_tail->next = ej; else j_head = ej; j_tail = ej;
-                    }
+                    int fenced = nq_drain_empty_jobs(q, &j_head, &j_tail);
                     int other_ready = 0;
                     for (nq_queue *oq = nq_queues; oq; oq = oq->next) if (oq != q && oq->first && oq->first->first) { other_ready = 1; break; }
-                    if (!fenced && !nq_test_held && !other_ready && q->first && q->first->first && q->first->first->kind == NQ_COMMANDS && q->first->frame == frame) {
-                        nx = q->first->first; q->first->first = nx->next; if (!q->first->first) q->first->last = NULL;
-                        nx->next = NULL; b_tail->next = nx; b_tail = nx;
+                    if (!fenced && !nq_test_held && !other_ready && q->first && q->first->first && q->first->frame == frame) {
+                        nq_node *head = q->first->first;
+                        if (head->kind == NQ_COMMANDS && can_plain) {
+                            nx = head; q->first->first = nx->next; if (!q->first->first) q->first->last = NULL;
+                            nx->next = NULL; b_tail->next = nx; b_tail = nx;
+                        } else if (can_bar && (head->kind == NQ_EVENT || head->kind == NQ_SYNC)) {
+                            nq_job *sj = q->first; nq_node *sn = head;
+                            int scan_fenced = 0, ev_cnt = 0, sy_cnt = 0, scan_n = 0;
+                            uint64_t scan_wf[CE_MAX_LOOKAHEAD];
+                            nq_node *target = NULL;
+                            while (sj) {
+                                if (!sn) {
+                                    if (sj->open) break;
+                                    if (sj->receipt->fenced) { scan_fenced = 1; break; }
+                                    sj = sj->next; sn = sj ? sj->first : NULL; continue;
+                                }
+                                if (sj->frame != frame) break;
+                                if (sn->kind == NQ_EVENT) {
+                                    if (scan_n >= CE_MAX_LOOKAHEAD) break;
+                                    uint64_t wf = 0;
+                                    if (!nq_event_coalesce_ready(sn, b_head, &wf)) break;
+                                    scan_wf[scan_n++] = wf; ev_cnt++; sn = sn->next; continue;
+                                }
+                                if (sn->kind == NQ_SYNC) {
+                                    if (scan_n >= CE_MAX_LOOKAHEAD) break;
+                                    if (sn->wait_kind == NVN_SYNC_GL || sn->wait_present) break;
+                                    if ((sn->receipt && !sn->receipt->published) || (sn->next_receipt && !sn->next_receipt->published)) break;
+                                    scan_wf[scan_n++] = sn->wait_fence; sy_cnt++; sn = sn->next; continue;
+                                }
+                                if (sn->kind == NQ_COMMANDS) { target = sn; break; }
+                                break;
+                            }
+                            // Re-verify CPU->GPU sync gates AFTER acquire-observing event/sync readiness (closes CPU-write-then-signal TOCTOU).
+                            if (target && !scan_fenced && mtl_sub_can_coalesce_ex(cur->wreceipt != NULL, 1)) {
+                                int pop_i = 0;
+                                while (q->first) {
+                                    if (!q->first->first) { nq_drain_empty_jobs(q, &j_head, &j_tail); continue; }
+                                    nq_node *pn = q->first->first; q->first->first = pn->next; if (!q->first->first) q->first->last = NULL;
+                                    pn->next = NULL; b_tail->next = pn; b_tail = pn;
+                                    if (pn == target) { nx = pn; break; }
+                                    uint64_t wf = scan_wf[pop_i++];
+                                    if (pn->kind == NQ_EVENT) pn->wait_fence = wf;
+                                    uint64_t f = wf;
+                                    if (pn->receipt && pn->receipt->fence > f) f = pn->receipt->fence;
+                                    if (pn->next_receipt && pn->next_receipt->fence > f) f = pn->next_receipt->fence;
+                                    if (f > q->physical) q->physical = f;
+                                    if (pn->wait_since) q->wait_passed = guest_ns();
+                                }
+                                need_bar = 1;
+                                ce_nodes++;
+                                if (ev_cnt) atomic_fetch_add_explicit(&g_nq_ce_events, (uint64_t)ev_cnt, memory_order_relaxed);
+                                if (sy_cnt) atomic_fetch_add_explicit(&g_nq_ce_syncs, (uint64_t)sy_cnt, memory_order_relaxed);
+                                atomic_fetch_add_explicit(&g_nq_ce_cbs_saved, 1, memory_order_relaxed);
+                            } else {
+                                atomic_fetch_add_explicit(&g_nq_ce_bails, 1, memory_order_relaxed);
+                            }
+                        } else if (ce_on && (head->kind == NQ_EVENT || head->kind == NQ_SYNC)) {
+                            atomic_fetch_add_explicit(&g_nq_ce_bails, 1, memory_order_relaxed);
+                        }
+                    } else if (ce_on && q->first && q->first->first && q->first->frame == frame && (q->first->first->kind == NQ_EVENT || q->first->first->kind == NQ_SYNC)) {
+                        atomic_fetch_add_explicit(&g_nq_ce_bails, 1, memory_order_relaxed);
                     }
                     pthread_mutex_unlock(&nq_mu);
                     if (!nx) break;
-                    mtl_sub_coalesce_step();
+                    if (need_bar) mtl_sub_coalesce_barrier(); else mtl_sub_coalesce_step();
                     if (nx->submit_rg > sub_rg) { sub_rg = mtl_reg_gen_now(); mtl_sub_set_reg_gen(sub_rg); }
                     sub_cls |= nx->cls_any; sub_bar_any |= nx->bar_any;
                     if (nx->worked) sub_bar_tail = nx->bar_tail; else if (nx->bar_any) sub_bar_tail = 1;
@@ -444,10 +547,7 @@ static void *nq_worker(void *unused) {
             if(cur->next_receipt) nq_put(cur->next_receipt);
             free(cur->signals); nq_buf_give_locked(cur->bytes, cur->capacity); free(cur);
         }
-        while (q->first && !q->first->first && !q->first->open) {
-            nq_job *ej = q->first; q->first = ej->next; if (!q->first) q->last = NULL;
-            ej->next = NULL; if (j_tail) j_tail->next = ej; else j_head = ej; j_tail = ej;
-        }
+        nq_drain_empty_jobs(q, &j_head, &j_tail);
         for (nq_job *ej = j_head; ej; ej = ej->next) { ej->receipt->fence2 = nq_fence2(q); nq_publish(ej->receipt, q->physical); nq_put(ej->receipt); }
         pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
         if (j_head) {

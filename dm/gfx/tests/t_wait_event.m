@@ -17,10 +17,18 @@ static int copy_fields(uint32_t op,uint8_t *payload,uint32_t size,const cap_ops 
     }
     return cap_rec_fields(op,payload,size,ops,ctx);
 }
+static _Atomic int test_inject_wt_on_ready;
+static uint64_t test_completed_fence_wrap(void) {
+    if (atomic_exchange_explicit(&test_inject_wt_on_ready, 0, memory_order_acq_rel))
+        atomic_store_explicit(&g_wt_pending, 1, memory_order_release);
+    return mtl_completed_fence();
+}
 #define cap_rec_fields copy_fields
+#define mtl_completed_fence test_completed_fence_wrap
 #define g_ft g_ft_hle
 #include "../nvn/hle_nvn.c"
 #undef g_ft
+#undef mtl_completed_fence
 #undef cap_rec_fields
 #define P(name) ((NVNT_##name)nvn_lookup(#name))
 void *front_metal_layer(void) { return NULL; }
@@ -451,6 +459,198 @@ static void streamed_queue_order(void) {
     CHECK(landed(&tail,5000000000ull) && *source==after,"later submission sees the first job's suffix");
     P(nvnSyncFinalize)(&prefix); P(nvnSyncFinalize)(&tail); P(nvnSyncFinalize)(&independent);
 }
+static void coalesce_events_tests(void) {
+    printf("CASE DM_NVN_COALESCE_EVENTS soundness (ce_on=%d)\n", mtl_coalesce_events_on());
+    const int ce = mtl_coalesce_events_on();
+    // 1. P0-2 & P1-1 direct state checks under g_sub_mu: barrier epochs/caches and g_npost/wreceipt/g_wt_pending gates
+    pthread_mutex_lock(&g_sub_mu);
+    uint64_t fb0 = g_fb_bar, mdx0 = g_mdx_epoch;
+    g_fb_tiled_bar = 1; g_dsp_game_bar = 0; g_last_end_relaxed = 1;
+    g_ixc_n = 3; g_ixc_wr = 1; g_wide_n = 2; g_wide_wr = 1; g_trst_n = 4; g_trst_wr = 1;
+    g_mdi_epoch = 7; g_mdi_wr = 1;
+    mtl_sub_coalesce_barrier();
+    CHECK(g_fb_bar == fb0 + 1 && g_fb_tiled_bar == 0 && g_dsp_game_bar == 1 && g_last_end_relaxed == 0,
+          "coalesce_barrier advances g_fb_bar and resets tiled/relaxed/dsp flags");
+    CHECK(g_mdx_epoch == mdx0 + 1 && g_ixc_n == 0 && g_wide_n == 0 && g_trst_n == 0 && g_mdi_epoch == ~0ull,
+          "coalesce_barrier invalidates indirect and index-conversion caches");
+    size_t saved_npost = g_npost;
+    g_npost = 1;
+    CHECK(!mtl_sub_can_coalesce_ex(0, 1), "barrier coalesce bails when g_npost > 0");
+    g_npost = saved_npost;
+    CHECK(!mtl_sub_can_coalesce_ex(1, 1), "barrier coalesce bails when wreceipt/has_write is set");
+    int saved_wt = atomic_exchange_explicit(&g_wt_pending, 1, memory_order_acq_rel);
+    CHECK(!mtl_sub_can_coalesce_ex(0, 1), "barrier coalesce bails when g_wt_pending is non-zero (P0-1 gate)");
+    atomic_store_explicit(&g_wt_pending, saved_wt, memory_order_release);
+    pthread_mutex_unlock(&g_sub_mu);
+
+    // Set up a plain RGBA8 render target for Node A (opens a real render pass without setting cur->wreceipt).
+    NVNtextureBuilder ce_tb; NVNtexture ce_rt;
+    P(nvnTextureBuilderSetDefaults)(&ce_tb); P(nvnTextureBuilderSetDevice)(&ce_tb, &device);
+    P(nvnTextureBuilderSetWidth)(&ce_tb, 8); P(nvnTextureBuilderSetHeight)(&ce_tb, 4);
+    P(nvnTextureBuilderSetFormat)(&ce_tb, NVN_FORMAT_RGBA8); P(nvnTextureBuilderSetStorage)(&ce_tb, &pool, 98304);
+    CHECK(P(nvnTextureInitialize)(&ce_rt, &ce_tb), "coalesce test render target initializes");
+    const NVNtexture *ce_colors[] = { &ce_rt };
+    float ce_rgba[] = { 0.25f, 0.5f, 0.75f, 1.f };
+
+    // 2. Happy-path event seam coalescing (RT clear -> WAIT(E==1) -> copy)
+    *source = before; *result = sentinel;
+    P(nvnEventSignal)(&event, NVN_EVENT_SIGNAL_MODE_WRITE, 1);
+    P(nvnQueueFinish)(&queues[0]);
+    NVNsync f_done; P(nvnSyncInitialize)(&f_done, &device);
+    begin_cmd(0);
+    P(nvnCommandBufferSetRenderTargets)(&commands[0], 1, ce_colors, NULL, NULL, NULL);
+    P(nvnCommandBufferClearColor)(&commands[0], 0, ce_rgba, 15);
+    P(nvnCommandBufferWaitEvent)(&commands[0], &event, NVN_EVENT_WAIT_MODE_EQUAL, 1);
+    P(nvnCommandBufferCopyBufferToBuffer)(&commands[0], source_addr, result_addr, 4, 0);
+    P(nvnCommandBufferFenceSync)(&commands[0], &f_done, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    NVNcommandHandle h_seam = P(nvnCommandBufferEndRecording)(&commands[0]);
+    uint64_t ev0 = atomic_load_explicit(&g_nq_ce_events, memory_order_relaxed);
+    pthread_mutex_lock(&g_sub_mu); uint64_t f0 = mtl_last_fence(); uint64_t fbar0 = g_fb_bar; pthread_mutex_unlock(&g_sub_mu);
+    pthread_mutex_lock(&nq_mu); nq_test_held = 1; pthread_mutex_unlock(&nq_mu);
+    job j1; enqueue(&j1, &queues[0], h_seam); require_returned(&j1, 0);
+    pthread_mutex_lock(&nq_mu); nq_test_held = 0; pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
+    CHECK(landed(&f_done, 5000000000ull) && *result == before, "satisfied event seam runs and preserves data");
+    pthread_mutex_lock(&g_sub_mu); uint64_t subs1 = mtl_last_fence() - f0; uint64_t fbar1 = g_fb_bar; pthread_mutex_unlock(&g_sub_mu);
+    uint64_t ev1 = atomic_load_explicit(&g_nq_ce_events, memory_order_relaxed);
+    if (ce) CHECK(subs1 == 1 && ev1 > ev0 && fbar1 > fbar0, "event seam coalesces into 1 CB and bumps g_fb_bar when CE=1");
+    else CHECK(subs1 >= 2, "event seam stays split when CE=0");
+    P(nvnSyncFinalize)(&f_done);
+
+    // 3. P0-1 TOCTOU + P1-1 wreceipt bail: g_wt_pending or tracked buffer write before seam must force a split
+    if (ce) {
+        *source = after; *result = sentinel;
+        P(nvnEventSignal)(&event, NVN_EVENT_SIGNAL_MODE_WRITE, 1);
+        P(nvnQueueFinish)(&queues[0]);
+        NVNsync f_wt; P(nvnSyncInitialize)(&f_wt, &device);
+        begin_cmd(0);
+        P(nvnCommandBufferSetRenderTargets)(&commands[0], 1, ce_colors, NULL, NULL, NULL);
+        P(nvnCommandBufferClearColor)(&commands[0], 0, ce_rgba, 15);
+        P(nvnCommandBufferWaitEvent)(&commands[0], &event, NVN_EVENT_WAIT_MODE_EQUAL, 1);
+        P(nvnCommandBufferCopyBufferToBuffer)(&commands[0], source_addr, result_addr, 4, 0);
+        P(nvnCommandBufferFenceSync)(&commands[0], &f_wt, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+        NVNcommandHandle h_wt = P(nvnCommandBufferEndRecording)(&commands[0]);
+        pthread_mutex_lock(&g_sub_mu); uint64_t fw0 = mtl_last_fence(); pthread_mutex_unlock(&g_sub_mu);
+        uint64_t bl0 = atomic_load_explicit(&g_nq_ce_bails, memory_order_relaxed);
+        pthread_mutex_lock(&nq_mu); nq_test_held = 1; pthread_mutex_unlock(&nq_mu);
+        job jwt; enqueue(&jwt, &queues[0], h_wt); require_returned(&jwt, 0);
+        // Arm injection so g_wt_pending flips to 1 inside nq_event_coalesce_ready() — AFTER mtl_sub_begin()
+        // and AFTER the pre-lock can_bar check, exercising the exact P0-1 post-readiness re-check.
+        atomic_store_explicit(&test_inject_wt_on_ready, 1, memory_order_release);
+        pthread_mutex_lock(&nq_mu); nq_test_held = 0; pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
+        CHECK(landed(&f_wt, 5000000000ull) && *result == after, "TOCTOU g_wt_pending event seam completes");
+        atomic_store_explicit(&test_inject_wt_on_ready, 0, memory_order_release);
+        atomic_store_explicit(&g_wt_pending, 0, memory_order_release);
+        pthread_mutex_lock(&g_sub_mu); uint64_t subsw = mtl_last_fence() - fw0; pthread_mutex_unlock(&g_sub_mu);
+        uint64_t bl1 = atomic_load_explicit(&g_nq_ce_bails, memory_order_relaxed);
+        CHECK(subsw >= 2 && bl1 > bl0, "g_wt_pending prevents coalescing across event seam (P0-1)");
+        P(nvnSyncFinalize)(&f_wt);
+
+        // P1-1: tracked buffer write (cur->wreceipt != NULL) before seam must bail out of barrier coalescing
+        *source = before; *result = sentinel;
+        NVNsync f_wr; P(nvnSyncInitialize)(&f_wr, &device);
+        begin_cmd(0);
+        P(nvnCommandBufferCopyBufferToBuffer)(&commands[0], source_addr, result_addr, 4, 0);
+        P(nvnCommandBufferWaitEvent)(&commands[0], &event, NVN_EVENT_WAIT_MODE_EQUAL, 1);
+        P(nvnCommandBufferCopyBufferToBuffer)(&commands[0], result_addr, source_addr, 4, 0);
+        P(nvnCommandBufferFenceSync)(&commands[0], &f_wr, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+        NVNcommandHandle h_wr = P(nvnCommandBufferEndRecording)(&commands[0]);
+        pthread_mutex_lock(&g_sub_mu); uint64_t fwr_s0 = mtl_last_fence(); pthread_mutex_unlock(&g_sub_mu);
+        pthread_mutex_lock(&nq_mu); nq_test_held = 1; pthread_mutex_unlock(&nq_mu);
+        job jwr; enqueue(&jwr, &queues[0], h_wr); require_returned(&jwr, 0);
+        pthread_mutex_lock(&nq_mu); nq_test_held = 0; pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
+        CHECK(landed(&f_wr, 5000000000ull) && *result == before, "wreceipt event seam completes");
+        pthread_mutex_lock(&g_sub_mu); uint64_t subswr_b = mtl_last_fence() - fwr_s0; pthread_mutex_unlock(&g_sub_mu);
+        CHECK(subswr_b >= 2, "cur->wreceipt != NULL prevents coalescing across event seam (P1-1)");
+        P(nvnSyncFinalize)(&f_wr);
+    }
+
+    // 4. P0-3: signal_count > 0 must break coalescing so E=1 publishes before E=0
+    *source = before; *result = sentinel;
+    P(nvnEventSignal)(&event, NVN_EVENT_SIGNAL_MODE_WRITE, 0);
+    P(nvnQueueFinish)(&queues[0]);
+    NVNsync f_sig; P(nvnSyncInitialize)(&f_sig, &device);
+    begin_cmd(0);
+    P(nvnCommandBufferSetRenderTargets)(&commands[0], 1, ce_colors, NULL, NULL, NULL);
+    P(nvnCommandBufferClearColor)(&commands[0], 0, ce_rgba, 15);
+    P(nvnCommandBufferSignalEvent)(&commands[0], &event, NVN_EVENT_SIGNAL_MODE_WRITE, NVN_EVENT_SIGNAL_LOCATION_BOTTOM, 0, 1);
+    P(nvnCommandBufferWaitEvent)(&commands[0], &event, NVN_EVENT_WAIT_MODE_EQUAL, 1);
+    P(nvnCommandBufferCopyBufferToBuffer)(&commands[0], source_addr, result_addr, 4, 0);
+    P(nvnCommandBufferSignalEvent)(&commands[0], &event, NVN_EVENT_SIGNAL_MODE_WRITE, NVN_EVENT_SIGNAL_LOCATION_BOTTOM, 0, 0);
+    P(nvnCommandBufferFenceSync)(&commands[0], &f_sig, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    NVNcommandHandle h_sig = P(nvnCommandBufferEndRecording)(&commands[0]);
+    pthread_mutex_lock(&g_sub_mu); uint64_t fs0 = mtl_last_fence(); pthread_mutex_unlock(&g_sub_mu);
+    pthread_mutex_lock(&nq_mu); nq_test_held = 1; pthread_mutex_unlock(&nq_mu);
+    job jsig; enqueue(&jsig, &queues[0], h_sig); require_returned(&jsig, 0);
+    pthread_mutex_lock(&nq_mu); nq_test_held = 0; pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
+    CHECK(landed(&f_sig, 5000000000ull) && P(nvnEventGetValue)(&event) == 0 && *result == before,
+          "signal(1) -> wait(1) -> signal(0) completes cleanly");
+    pthread_mutex_lock(&g_sub_mu); uint64_t subss = mtl_last_fence() - fs0; pthread_mutex_unlock(&g_sub_mu);
+    CHECK(subss >= 2, "signal_count > 0 breaks coalescing into separate submissions (P0-3)");
+    P(nvnSyncFinalize)(&f_sig);
+
+    // 5. 32-bit wraparound on WAIT_GE across a coalesced seam (0x00000001 >= 0xFFFFFFFF)
+    *source = after; *result = sentinel;
+    P(nvnEventSignal)(&event, NVN_EVENT_SIGNAL_MODE_WRITE, 1u);
+    P(nvnQueueFinish)(&queues[0]);
+    NVNsync f_wrap; P(nvnSyncInitialize)(&f_wrap, &device);
+    begin_cmd(0);
+    P(nvnCommandBufferSetRenderTargets)(&commands[0], 1, ce_colors, NULL, NULL, NULL);
+    P(nvnCommandBufferClearColor)(&commands[0], 0, ce_rgba, 15);
+    P(nvnCommandBufferWaitEvent)(&commands[0], &event, NVN_EVENT_WAIT_MODE_GEQUAL_WRAP, 0xffffffffu);
+    P(nvnCommandBufferCopyBufferToBuffer)(&commands[0], source_addr, result_addr, 4, 0);
+    P(nvnCommandBufferFenceSync)(&commands[0], &f_wrap, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    NVNcommandHandle h_wrap = P(nvnCommandBufferEndRecording)(&commands[0]);
+    pthread_mutex_lock(&g_sub_mu); uint64_t fwr0 = mtl_last_fence(); pthread_mutex_unlock(&g_sub_mu);
+    pthread_mutex_lock(&nq_mu); nq_test_held = 1; pthread_mutex_unlock(&nq_mu);
+    job jwrap; enqueue(&jwrap, &queues[0], h_wrap); require_returned(&jwrap, 0);
+    pthread_mutex_lock(&nq_mu); nq_test_held = 0; pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
+    CHECK(landed(&f_wrap, 5000000000ull) && *result == after, "32-bit GEQUAL_WRAP seam completes");
+    pthread_mutex_lock(&g_sub_mu); uint64_t subswr = mtl_last_fence() - fwr0; pthread_mutex_unlock(&g_sub_mu);
+    if (ce) CHECK(subswr == 1, "32-bit GEQUAL_WRAP satisfied seam coalesces into 1 CB");
+    P(nvnSyncFinalize)(&f_wrap);
+
+    // 6. NQ_SYNC published seam coalescing and OP_FENCE_SYNC boundary break
+    NVNsync pub_sync, f_sy, f_mid;
+    P(nvnSyncInitialize)(&pub_sync, &device); P(nvnSyncInitialize)(&f_sy, &device); P(nvnSyncInitialize)(&f_mid, &device);
+    P(nvnQueueFenceSync)(&queues[1], &pub_sync, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    CHECK(landed(&pub_sync, 5000000000ull), "published NQ_SYNC target ready");
+    *source = before; *result = sentinel;
+    P(nvnQueueFinish)(&queues[0]);
+    begin_cmd(0);
+    P(nvnCommandBufferSetRenderTargets)(&commands[0], 1, ce_colors, NULL, NULL, NULL);
+    P(nvnCommandBufferClearColor)(&commands[0], 0, ce_rgba, 15);
+    P(nvnCommandBufferWaitSync)(&commands[0], &pub_sync);
+    P(nvnCommandBufferCopyBufferToBuffer)(&commands[0], source_addr, result_addr, 4, 0);
+    P(nvnCommandBufferFenceSync)(&commands[0], &f_sy, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    NVNcommandHandle h_sy = P(nvnCommandBufferEndRecording)(&commands[0]);
+    uint64_t sy0 = atomic_load_explicit(&g_nq_ce_syncs, memory_order_relaxed);
+    pthread_mutex_lock(&g_sub_mu); uint64_t fsy0 = mtl_last_fence(); pthread_mutex_unlock(&g_sub_mu);
+    pthread_mutex_lock(&nq_mu); nq_test_held = 1; pthread_mutex_unlock(&nq_mu);
+    job jsy; enqueue(&jsy, &queues[0], h_sy); require_returned(&jsy, 0);
+    pthread_mutex_lock(&nq_mu); nq_test_held = 0; pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
+    CHECK(landed(&f_sy, 5000000000ull) && *result == before, "published NQ_SYNC seam completes");
+    pthread_mutex_lock(&g_sub_mu); uint64_t subssy = mtl_last_fence() - fsy0; pthread_mutex_unlock(&g_sub_mu);
+    uint64_t sy1 = atomic_load_explicit(&g_nq_ce_syncs, memory_order_relaxed);
+    if (ce) CHECK(subssy == 1 && sy1 > sy0, "published NQ_SYNC seam coalesces into 1 CB when CE=1");
+    // Now with an intervening OP_FENCE_SYNC: must break coalescing
+    begin_cmd(0);
+    P(nvnCommandBufferSetRenderTargets)(&commands[0], 1, ce_colors, NULL, NULL, NULL);
+    P(nvnCommandBufferClearColor)(&commands[0], 0, ce_rgba, 15);
+    P(nvnCommandBufferFenceSync)(&commands[0], &f_mid, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    P(nvnCommandBufferWaitSync)(&commands[0], &pub_sync);
+    P(nvnCommandBufferCopyBufferToBuffer)(&commands[0], source_addr, result_addr, 4, 0);
+    P(nvnCommandBufferFenceSync)(&commands[0], &f_sy, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    NVNcommandHandle h_fmid = P(nvnCommandBufferEndRecording)(&commands[0]);
+    pthread_mutex_lock(&g_sub_mu); uint64_t ffm0 = mtl_last_fence(); pthread_mutex_unlock(&g_sub_mu);
+    pthread_mutex_lock(&nq_mu); nq_test_held = 1; pthread_mutex_unlock(&nq_mu);
+    job jfmid; enqueue(&jfmid, &queues[0], h_fmid); require_returned(&jfmid, 0);
+    pthread_mutex_lock(&nq_mu); nq_test_held = 0; pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
+    CHECK(landed(&f_mid, 5000000000ull) && landed(&f_sy, 5000000000ull), "OP_FENCE_SYNC before NQ_SYNC completes promptly");
+    pthread_mutex_lock(&g_sub_mu); uint64_t subsfm = mtl_last_fence() - ffm0; pthread_mutex_unlock(&g_sub_mu);
+    CHECK(subsfm >= 2, "OP_FENCE_SYNC breaks coalescing across NQ_SYNC seam");
+    P(nvnSyncFinalize)(&pub_sync); P(nvnSyncFinalize)(&f_sy); P(nvnSyncFinalize)(&f_mid);
+    P(nvnTextureFinalize)(&ce_rt);
+}
 int main(void) { @autoreleasepool {
     if (setvbuf(stdout, NULL, _IONBF, 0)) abort(); setenv("DM_PSO_PREPARE","0",1);
     mtl_init();
@@ -484,6 +684,7 @@ int main(void) { @autoreleasepool {
     vis_ring_grows();
     receipt_tests();
     event_mirror_publication();
+    coalesce_events_tests();
     pthread_mutex_lock(&jobs_mu); jobs_stop=1; pthread_cond_signal(&jobs_cv); pthread_mutex_unlock(&jobs_mu); pthread_join(worker,NULL);
     printf("wait-event fixture: %d checks, %d failed\n",checks,fails);
     // The process owns the fixture pool until all callbacks have retired.

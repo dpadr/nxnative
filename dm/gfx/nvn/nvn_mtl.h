@@ -95,8 +95,10 @@ void mtl_sub_event(volatile uint32_t *val, uint32_t mode, uint32_t v);   // Writ
 void mtl_sub_counter(uint64_t addr, uint32_t type);                       // Write the counter record after completion
 void mtl_sub_report_value(uint64_t addr, uint32_t v);                     // Write a 16-byte NVNcounterData { (uint64_t)v, timestamp } after completion
 uint64_t mtl_sub_commit(void);
-int mtl_sub_can_coalesce(int has_write);               // whether another queued NQ_COMMANDS node can continue the open Metal submission without breaking ordering or submission-start syncs
+int mtl_sub_can_coalesce_ex(int has_write, int with_barrier); // whether another queued NQ_COMMANDS node can continue the open Metal submission; with_barrier=1 allows open blit/TF/b2b/in-pass shader writes that mtl_sub_coalesce_barrier() flushes, bailing on g_npost or has_write
 void mtl_sub_coalesce_step(void);                      // advance per-submit encode caches before executing a coalesced NQ_COMMANDS node
+void mtl_sub_coalesce_barrier(void);                   // flush open encoders/deferred writes, invalidate barrier/indirect caches, force full queue barrier on next encoder, and advance per-submit caches
+int mtl_coalesce_events_on(void);                      // DM_NVN_COALESCE_EVENTS (default 0; supports 0|1|ab via sw_mode)
 uint64_t mtl_reg_gen_now(void);                        // current descriptor/pool registration generation (g_reg_gen)
 void mtl_sub_set_reg_gen(uint64_t rg);                 // freeze submission registration floor during nq_worker replay (0 = live)
 

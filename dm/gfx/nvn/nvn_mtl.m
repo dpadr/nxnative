@@ -38145,12 +38145,18 @@ void mtl_exec(const uint8_t *p) {
     }
 }
 
-int mtl_sub_can_coalesce(int has_write) {
-    // Only coalesce consecutive NQ_COMMANDS nodes when no compute/blit/TF encoder, tracked GPU write
-    // outside an open render pass, shader write, dirty bindless alias, or pending mtl_sub_begin()
-    // CPU->GPU sync requires a submission boundary.
-    if (g_blit || g_tf_enc || g_b2b_n || g_pass_swrite || g_nua_bdirty || g_pkg_kept || g_nmovie_kept) return 0;
-    if (has_write && !g_enc) return 0;
+int mtl_sub_can_coalesce_ex(int has_write, int with_barrier) {
+    // Plain coalescing (with_barrier=0) requires no open compute/blit/TF/b2b/shader writes.
+    // Barrier coalescing (with_barrier=1) allows those because mtl_sub_coalesce_barrier() flushes
+    // them and forces a full queue barrier, but bails when g_npost > 0 or has_write (wreceipt) is
+    // pending so completion-handler writebacks and event/query receipts are never delayed.
+    if (g_nua_bdirty || g_pkg_kept || g_nmovie_kept) return 0;
+    if (with_barrier) {
+        if (g_npost || has_write) return 0;
+    } else {
+        if (g_blit || g_tf_enc || g_b2b_n || g_pass_swrite) return 0;
+        if (has_write && !g_enc) return 0;
+    }
     if (atomic_load_explicit(&g_wt_pending, memory_order_acquire)) return 0;
     if (atomic_load_explicit(&g_big_retire_n, memory_order_acquire)) return 0;
     if (nvn_sparse_gen() != g_sp_noted || atomic_load_explicit(&g_prun_gen, memory_order_acquire) != g_prun_noted) return 0;
@@ -38159,6 +38165,36 @@ int mtl_sub_can_coalesce(int has_write) {
 }
 void mtl_sub_coalesce_step(void) {
     g_ubs_gen++;
+}
+void mtl_sub_coalesce_barrier(void) {
+    if (g_tf_enc) tf_pass_end();
+    lc_land();
+    rp_flush();
+    ubd_land();
+    if (g_nrtmd) rt_mirror_drain();
+    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    if (g_b2b_n) b2b_flush();
+    g_last_end_relaxed = 0;
+    g_fb_bar++;
+    g_fb_tiled_bar = 0;
+    g_dsp_game_bar = 1;
+    g_mdx_epoch++;
+    g_ixc_n = 0; g_ixc_wr = ~0ull;
+    g_wide_n = 0; g_wide_wr = ~0ull;
+    g_trst_n = 0; g_trst_wr = ~0ull;
+    g_mdi_epoch = ~0ull; g_mdi_wr = ~0ull;
+    mtl_sub_coalesce_step();
+}
+int mtl_coalesce_events_on(void) {
+    static int m = -1;
+    if (m < 0) {
+        m = sw_mode("DM_NVN_COALESCE_EVENTS", 0);
+        if (m) {
+            const char *e = getenv("DM_NVN_COALESCE_EVENTS");
+            MLOG("DM_NVN_COALESCE_EVENTS=%s: coalesce immediately-satisfied event/sync seams within one command buffer", e ? e : "1");
+        }
+    }
+    return sw_on(m);
 }
 
 // ---------- Present: draw the swapchain texture to the CAMetalLayer; optional screenshot ----------
