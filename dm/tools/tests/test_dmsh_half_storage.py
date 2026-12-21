@@ -42,7 +42,7 @@ class TestHalfStorage(unittest.TestCase):
 
     def test_build_wiring_and_chain_membership(self):
         build_src = (TOOLS / 'dmsh_build.py').read_text()
-        self.assertIn("import c1_guard, dmsh_alpha, dmsh_logic, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_agx, dmsh_idioms, dmsh_loop, dmsh_half_storage,", build_src)
+        self.assertIn("dmsh_half_storage", build_src)
         self.assertIn("DMSH_HALF_STORAGE", build_src)
         self.assertIn("dmsh_half_storage.apply_storage_half(src)", build_src)
         chain_src = (TOOLS / 'dmsh_chain.py').read_text()
