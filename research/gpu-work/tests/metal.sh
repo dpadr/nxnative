@@ -9,10 +9,12 @@ python3 -B - "$work/capture" <<'PY'
 import sys
 import geometry, visibility, bandwidth, capture
 lines = list(capture.records(open(sys.argv[1])))
-assert [r[-1] for r in visibility.analyze(lines)] == [256, 0, 'unavailable', 0, 256, 0], lines
+rows = list(visibility.analyze(lines))
+assert [r[-1] for r in rows] == [256, 0, 256, 0, 256, 0, 256, 0], lines
+assert rows[4][4] == "1"
 indices = list(geometry.analyze(lines))
-assert [r[4] for r in indices[6:]] == ["missing"]*4, lines
-assert [r[-1] for r in indices[:6]] == ['-', '-', '1', '2', '1', '2'], lines
-assert bandwidth.analyze(lines)['bytes']['store'] == 3072, lines
+assert [r[4] for r in indices[7:]] == ["missing"]*4, lines
+assert [r[-1] for r in indices[:7]] == ['-', '-', '1', '2', '2', '1', '2'], lines
+assert bandwidth.analyze(lines)['bytes']['store'] == 4096, lines
 print("Metal fixture passed")
 PY
