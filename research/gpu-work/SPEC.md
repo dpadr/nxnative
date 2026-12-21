@@ -1,0 +1,19 @@
+# GPU work measurement plan
+
+Question: after shader and UMA changes, which work can disappear while preserving output? Separate observation from optimization. Use a disposable Mac host build and a short, explicit frame window. Keep captures in each game's work directory. Never time an instrumented run as a production baseline.
+
+## Phase 1 — geometry
+
+Record direct index bytes from CPU-visible shared buffers at encode time, with pass, draw, shader pair, primitive, base vertex and instance range. Reject invalid ranges. Report references, distinct indices per instance and exact cross-pass stream matches. CPU snapshots are provisional for GPU-written buffers. Equal indices alone cannot establish identical transforms or vertex inputs. Check repeated shapes with different content, restart markers and instance boundaries.
+
+## Phase 2 — visibility
+
+Add independent counting slots to render passes without guest queries. Skip conflicting passes and unsupported draws, preserve guest offsets, disable counting after each draw and read only on GPU completion. Join results by pass and draw, including indirect work. Distinguish missing samples from zero. Verify zero and nonzero counts on Metal and unchanged guest queries before trusting game results. Counts cannot establish shader invocations, discard rates or safe removal.
+
+## Phase 3 — bandwidth
+
+Inventory render attachment load, store and resolve requests by subresource, plus explicit copy traffic where observed. Account for mip sizes, sample count, memoryless storage and unknown formats. Flag repeated stores followed by clear or discard as candidates only. Consumers, aliases and compression prevent inferring dead stores or physical DRAM traffic. Check units and unknowns against synthetic cases.
+
+## Phase 4 — validation and recapture
+
+Run offline fixtures per phase. Queue compile and GPU checks through rq. Keep unverified paths experimental. First live target is Castle Town, then Kokiri and PRAGMATA for indirect draws. Compare draw totals, errors, pictures and guest query results against the same build with capture off. Reject incomplete windows. For follow-up optimizations use uninstrumented A/A and A/B on the updated chain, recording stage busy, MAIN to next encoder, frame percentiles, clocks and thermals separately. Historical T-326 timings are hypotheses only.
