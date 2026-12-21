@@ -1,7 +1,7 @@
 """Emit an instrumented nvn_mtl.m on stdout. Never edit the input."""
 from pathlib import Path
-import sys
 import re
+import sys
 
 HERE = Path(__file__).parent
 
@@ -13,30 +13,37 @@ def insert(source, anchor, code):
 
 
 def instrument(source):
-    source = insert(source, "static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only);",
-                    (HERE / "capture.inc").read_text())
-    source = insert(source, "    g_enc = enc_r_begin_pass(pd);", "    gw_prepare(pd);")
-    source = insert(source, "static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only);",
-                    (HERE / "visibility.inc").read_text())
-    source = insert(source, "    gw_prepare(pd);", "    gw_bandwidth(pd);")
-    source = insert(source, "static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only);",
-                    (HERE / "bandwidth.inc").read_text())
+    split = "static void draw_issue(" in source
+    anchor = ("static void *rp_begin_ex_ref(int clear_only);" if split else
+              "static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only);")
+    includes = ("capture.inc", "visibility.inc", "bandwidth.inc")
+    source = insert(source, anchor, "\n".join((HERE / name).read_text() for name in includes))
+    source = insert(source, "    g_enc = enc_r_begin_pass(pd);",
+                    "    gw_bandwidth(pd);\n    gw_prepare(pd);")
     source = insert(source, "static inline void enc_b_copy_buffer(",
-                    "static int gw_active(void);")
-    source = insert(source, "[e copyFromBuffer:s sourceOffset:so toBuffer:d destinationOffset:doff size:n];",
-                    r"""if (gw_active() && getenv("DM_WORK_BYTES"))
-        fprintf(gw_file, "copy %llu %lu %llu %lu %lu\\n", (unsigned long long)s.gpuAddress, so,
-                (unsigned long long)d.gpuAddress, doff, n);""")
-    start = source.index("    // A draw with 0 primitives")
+                    "static int gw_active(void); static FILE *gw_file;")
+    copy = "[e copyFromBuffer:s sourceOffset:so toBuffer:d destinationOffset:doff size:n];"
+    source = insert(source, copy, r"""
+    if (gw_active() && getenv("DM_WORK_BYTES")) {
+        fprintf(gw_file, "copy %llu %lu %llu %lu %lu\n", (unsigned long long)s.gpuAddress, so,
+                (unsigned long long)d.gpuAddress, doff, n);
+    }""")
+    if split:
+        # The marking replay uses the same draw ID. Exclude this synthetic draw.
+        source = source.replace("static void draw_issue(", "static void draw_issue(NvProg *pr, ")
+        for tail, arg in (("0", "NULL"), ("!pm_split", "pr")):
+            call = f"draw_issue(en, mp, prim, dw, di, tr, mdx, {tail});"
+            if source.count(call) != 1:
+                raise ValueError("unexpected draw_issue caller")
+            source = source.replace(call, call.replace("draw_issue(", f"draw_issue({arg}, "))
+    anchor = "    // A draw with 0 primitives"
+    start = source.index(anchor)
     end = source.index("\n}", start)
     body, count = re.subn(r"(enc_r_draw\w*\(en,[^;]+\));", r"GW_DRAW(\1);", source[start:end])
-    if count != 11:
+    if count != (13 if split else 11):
         raise ValueError(f"unexpected draw site count {count}")
     source = source[:start] + body + source[end:]
-    return insert(source, "    // A draw with 0 primitives", """
-    if (gw_active()) {
-        gw_geometry(di, prim, pr);
-    }""")
+    return insert(source, anchor, "    if (pr && gw_active()) gw_geometry(di, prim, pr);")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,4 @@
 // Replay thread only. Completion handlers write one complete line under stdio's lock.
-static FILE *gw_file;
 static uint64_t gw_frame;
 static int gw_active(void) {
     static dispatch_once_t once;
@@ -15,7 +14,13 @@ static int gw_active(void) {
         setvbuf(gw_file, NULL, _IOLBF, 0);
         fprintf(gw_file, "frame %llu\n", (unsigned long long)gw_frame);
     });
-    return gw_file && atomic_load(&g_cur_frame) == gw_frame;
+    if (!gw_file) return 0;
+    uint64_t current = atomic_load(&g_cur_frame);
+    if (current > gw_frame) {
+        static dispatch_once_t closed;
+        dispatch_once(&closed, ^{ fprintf(gw_file, "end %llu\n", (unsigned long long)gw_frame); });
+    }
+    return current == gw_frame;
 }
 static void gw_geometry(const p_draw_idx *di, int prim, NvProg *pr) {
     if (!di || di->ind || !di->count || !getenv("DM_WORK_INDEX")) return;

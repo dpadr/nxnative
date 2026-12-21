@@ -29,11 +29,12 @@ def analyze(lines, restart=False):
 
 
 if __name__ == "__main__":
+    from capture import records
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("capture", type=argparse.FileType())
     parser.add_argument("--restart", action="store_true", help="exclude all-ones restart indices")
     args = parser.parse_args()
     print("pass draw vs fs references distinct_per_instance_sum prior_draw".replace(" ", "\t"))
-    for row in analyze(args.capture, args.restart):
+    for row in analyze(records(args.capture), args.restart):
         print(*row, sep="\t")

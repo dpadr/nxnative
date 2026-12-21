@@ -29,7 +29,7 @@ static int gw_begin(id<MTL4RenderCommandEncoder> en, const char *vs, const char 
 }
 
 #define GW_DRAW(call) do { \
-    int gw_counting = gw_begin(en, pr->sh[0] ? pr->sh[0]->key : "-", \
+    int gw_counting = pr && gw_begin(en, pr->sh[0] ? pr->sh[0]->key : "-", \
         pr->sh[1] ? pr->sh[1]->key : "-", dw ? !!dw->ind : !!di->ind); \
     call; \
     if (gw_counting) enc_r_visibility(en, MTLVisibilityResultModeDisabled, 0); \

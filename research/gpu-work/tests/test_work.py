@@ -37,3 +37,11 @@ class Work(unittest.TestCase):
                          buffer_read=128, buffer_write=128, repeat_copy_payload=64))
         self.assertEqual(result["unknown"], [c])
         self.assertEqual(result["store_candidates"][0]["bytes"], 1024)
+
+    def test_window(self):
+        from capture import records
+        data = ["frame 17\n", "end 17\n", "samples 1 2 3\n"]
+        self.assertEqual(list(records(data)), data[2:])
+        for bad in (data[:1], data[1:], data+["index 1\n"], data+["samples 4"]):
+            with self.assertRaises(ValueError):
+                list(records(bad))
