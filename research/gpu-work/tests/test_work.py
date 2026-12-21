@@ -17,3 +17,12 @@ class Work(unittest.TestCase):
         self.assertEqual([r[-1] for r in result], ["-", "1", "-", "-"])
         with self.assertRaises(ValueError):
             list(geometry.analyze([row.format(1, 2, 0, "ff")]))
+
+    def test_visibility(self):
+        import visibility
+        lines = ["query 1 2 v f 1 pending", "query 1 3 v f 0 unavailable",
+                 "query 2 4 v f 0 pending", "samples 2 4 22", "samples 1 2 0"]
+        self.assertEqual([r[-1] for r in visibility.analyze(lines)], [0, "unavailable", 22])
+        for bad in (lines[:-1], lines[1:], lines + lines):
+            with self.assertRaises(ValueError):
+                list(visibility.analyze(bad))
