@@ -26,3 +26,14 @@ class Work(unittest.TestCase):
         for bad in (lines[:-1], lines[1:], lines + lines):
             with self.assertRaises(ValueError):
                 list(visibility.analyze(bad))
+
+    def test_bytes(self):
+        import bandwidth
+        a = "attachment 1 42 c 1 0 0 16 8 2 4 70 4 0 1 3"
+        b = "attachment 2 42 c 1 0 0 16 8 2 4 70 4 1 2 2"
+        c = "attachment 3 45 d 0 0 0 1 1 1 1 999 0 0 1 1"
+        result = bandwidth.analyze([a, b, c] + ["copy 1 0 2 8 64"]*2)
+        self.assertEqual(result["bytes"], dict(load=1024, store=1024, resolve=512,
+                         buffer_read=128, buffer_write=128, repeat_copy_payload=64))
+        self.assertEqual(result["unknown"], [c])
+        self.assertEqual(result["store_candidates"][0]["bytes"], 1024)
