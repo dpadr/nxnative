@@ -17,3 +17,9 @@ Inventory render attachment load, store and resolve requests by subresource, plu
 ## Phase 4 — validation and recapture
 
 Run offline fixtures per phase. Queue compile and GPU checks through rq. Keep unverified paths experimental. First live target is Castle Town, then Kokiri and PRAGMATA for indirect draws. Compare draw totals, errors, pictures and guest query results against the same build with capture off. Reject incomplete windows. For follow-up optimizations use uninstrumented A/A and A/B on the updated chain, recording stage busy, MAIN to next encoder, frame percentiles, clocks and thermals separately. Historical T-326 timings are hypotheses only.
+
+### Visibility follow-up
+
+1. Rank passes by known indexed references in zero-sample draws. Require complete query coverage and separate indirect draws. Join the same run's pass dump by frame and pass to inspect attachments, initial state, state changes and later sampled reads.
+2. Repeat at different frames. Compare attachment layouts and shader mix across captures because absolute pass numbers change.
+3. Measure normal execution separately with encoder labels and Metal System Trace. Treat matching encoder intervals as inclusive costs. A zero query cannot establish that clears, stores, stencil changes, side effects or guest counters can be removed.
