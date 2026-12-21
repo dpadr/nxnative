@@ -61,7 +61,6 @@ def classify(m):
         return "tex_changed"
     if m & (BIT_DIFF_IB_BUF | BIT_DIFF_VB_BUF):
         return "buf_changed"
-    # No mid_upd, no state, no tex, no buf switch:
     has_vs = bool(m & BIT_DIFF_VS_UBO)
     has_fs = bool(m & BIT_DIFF_FS_UBO)
     if not has_vs and not has_fs:
@@ -71,13 +70,14 @@ def classify(m):
     return "offset_plus_vs_fs_ubo"
 
 
-def summarize(path, label=None):
-    label = label or path
+def summarize(cmdlog_path, label=None, quiet=False):
+    """Summarize draw state deltas for the primary (or label-matched) render pass."""
+    disp_label = label or cmdlog_path
     enc_info = {}
     draws_by_eid = collections.defaultdict(list)
     total_draw_rows = 0
 
-    with open(path, errors="replace") as f:
+    with open(cmdlog_path, errors="replace") as f:
         for line in f:
             if not line or line[0] == "#":
                 continue
@@ -110,11 +110,24 @@ def summarize(path, label=None):
                 prog = cols[7]
                 draws_by_eid[eid].append((vtx, inst, indexed, indirect, prog, delta))
 
-    print(f"=== T-364 draw state-delta summary: {label} ===")
-    print(f"render encoders (gpu_enc R): {len(enc_info)}, total draw rows: {total_draw_rows}")
+    if not quiet:
+        print(f"=== T-364 draw state-delta summary: {disp_label} ===")
+        print(f"render encoders (gpu_enc R): {len(enc_info)}, total draw rows: {total_draw_rows}")
+
+    empty = {
+        "pass_label": None,
+        "total_draws": 0,
+        "same_pso_pct": 0.0,
+        "bit_rates": {},
+        "buckets": {},
+        "tiers": {},
+        "top_masks": [],
+        "top_progs": [],
+    }
     if total_draw_rows == 0:
-        print("NO draw rows found.")
-        return
+        if not quiet:
+            print("NO draw rows found.")
+        return empty
 
     ck_draws = collections.Counter()
     ck_vtx = collections.Counter()
@@ -127,18 +140,22 @@ def summarize(path, label=None):
         ck_vtx[ck] += sum(v * i for v, i, _, ind, _, _ in dl if not ind)
         ck_eids[ck].append(eid)
 
+    if not ck_eids:
+        if not quiet:
+            print("NO render-pass draw rows found.")
+        return empty
+
+    # Match explicit label if it matches a ckey, else auto-detect highest draw count pass
     main_ck = None
-    for known in ("1440x810 a1a56cf6", "1440x810 c7727299"):
-        if known in ck_eids:
-            main_ck = known
-            break
+    if label:
+        if label in ck_eids:
+            main_ck = label
+        else:
+            matches = [ck for ck in ck_eids if label in ck]
+            if matches:
+                main_ck = max(matches, key=lambda c: (ck_draws[c], ck_vtx[c]))
     if main_ck is None:
-        for ck, _ in ck_vtx.most_common():
-            if ck.startswith("1440x810 ") and "00ce4088" not in ck:
-                main_ck = ck
-                break
-    if main_ck is None:
-        main_ck = ck_vtx.most_common(1)[0][0]
+        main_ck = max(ck_eids, key=lambda c: (ck_draws[c], ck_vtx[c]))
 
     main_eids = ck_eids[main_ck]
     main_frames = len({enc_info[e][0] for e in main_eids}) or 1
@@ -148,24 +165,43 @@ def summarize(path, label=None):
     same_draws = [d for d in main_draws if d[5] & BIT_SAME_PSO]
     n_same = len(same_draws)
     n_diff_pso = n_tot - n_same
+    same_pso_pct = n_same / max(1, n_tot)
 
-    print(f"\nMAIN pass: {main_ck} ({main_frames} frames, {len(main_eids)} encoders)")
-    print(f"  total draws: {n_tot} ({n_tot/main_frames:.1f}/f)")
-    print(f"  consecutive same-PSO draws: {n_same} ({n_same/max(1,n_tot):.1%} of all draws, {n_same/main_frames:.1f}/f)")
-    print(f"  PSO transitions (first/changed): {n_diff_pso} ({n_diff_pso/max(1,n_tot):.1%}, {n_diff_pso/main_frames:.1f}/f)")
+    if not quiet:
+        print(f"\nPrimary pass: {main_ck} ({main_frames} frames, {len(main_eids)} encoders)")
+        print(f"  total draws: {n_tot} ({n_tot/main_frames:.1f}/f)")
+        print(f"  consecutive same-PSO draws: {n_same} ({same_pso_pct:.1%} of all draws, {n_same/main_frames:.1f}/f)")
+        print(f"  PSO transitions (first/changed): {n_diff_pso} ({n_diff_pso/max(1,n_tot):.1%}, {n_diff_pso/main_frames:.1f}/f)")
 
     if n_same == 0:
-        print("  No same-PSO consecutive draws recorded.")
-        return
+        if not quiet:
+            print("  No same-PSO consecutive draws recorded.")
+        return {
+            "pass_label": main_ck,
+            "frames": main_frames,
+            "encoders": len(main_eids),
+            "total_draws": n_tot,
+            "same_pso_draws": 0,
+            "same_pso_pct": 0.0,
+            "bit_rates": {},
+            "buckets": {},
+            "tiers": {},
+            "top_masks": [],
+            "top_progs": [],
+        }
 
     # Individual bit frequencies among same-PSO draws
-    print("\nPer-bit delta rates (among consecutive same-PSO draws):")
+    bit_rates = {}
+    if not quiet:
+        print("\nPer-bit delta rates (among consecutive same-PSO draws):")
     for bit, name in BIT_NAMES:
         c = sum(1 for d in same_draws if d[5] & bit)
-        print(f"  {name:10s}: {c:7d} / {n_same} ({c/n_same:6.1%})")
+        bit_rates[name] = c / n_same
+        if not quiet:
+            print(f"  {name:10s}: {c:7d} / {n_same} ({bit_rates[name]:6.1%})")
 
     # Mutually exclusive coalescing buckets
-    buckets = collections.Counter(classify(d[5]) for d in same_draws)
+    buckets_ctr = collections.Counter(classify(d[5]) for d in same_draws)
     order = [
         ("offset_only",           "pure offset-only (or identical) [coalesce w/o UBO table]"),
         ("offset_plus_vs_ubo",    "offset + VS_UBO only            [coalesce w/ VS_UBO index]"),
@@ -175,32 +211,50 @@ def summarize(path, label=None):
         ("state_changed",         "render state changed (no mid_upd)"),
         ("mid_upd",               "mid_upd (UpdateUB/copy/clear between draws)"),
     ]
-    print("\nMutually exclusive breakdown of consecutive same-PSO draws:")
+    buckets = {}
+    if not quiet:
+        print("\nMutually exclusive breakdown of consecutive same-PSO draws:")
     for key, desc in order:
-        c = buckets[key]
-        print(f"  {c:7d} ({c/n_same:6.1%} of same-PSO | {c/n_tot:5.1%} of MAIN)  {desc}")
+        c = buckets_ctr[key]
+        buckets[key] = {"count": c, "pct_same_pso": c / n_same, "pct_total": c / n_tot}
+        if not quiet:
+            print(f"  {c:7d} ({c/n_same:6.1%} of same-PSO | {c/n_tot:5.1%} of pass)  {desc}")
 
     # Coalescable draw reduction estimates (draws eliminated per frame)
-    c_off   = buckets["offset_only"]
-    c_vsubo = c_off + buckets["offset_plus_vs_ubo"]
-    c_allubo = c_vsubo + buckets["offset_plus_vs_fs_ubo"]
-    # Also check allowing IB/VB buf changes (e.g. if merged into ring/vertex-pulling)
-    c_allubo_buf = c_allubo + buckets["buf_changed"]
-    print("\nCoalescable draw reduction in MAIN (draws eliminated / remaining):")
-    for name, elim in [
-        ("Tier 1 (pure offset-only)",                  c_off),
-        ("Tier 2 (offset + VS_UBO)",                   c_vsubo),
-        ("Tier 3 (offset + VS/FS_UBO)",                c_allubo),
-        ("Tier 4 (+ IB/VB buffer switch, no tex/st)",  c_allubo_buf),
-    ]:
+    c_off = buckets_ctr["offset_only"]
+    c_vsubo = c_off + buckets_ctr["offset_plus_vs_ubo"]
+    c_allubo = c_vsubo + buckets_ctr["offset_plus_vs_fs_ubo"]
+    c_allubo_buf = c_allubo + buckets_ctr["buf_changed"]
+    tier_defs = [
+        ("tier1_offset_only", "Tier 1 (pure offset-only)",                 c_off),
+        ("tier2_vs_ubo",      "Tier 2 (offset + VS_UBO)",                  c_vsubo),
+        ("tier3_all_ubo",     "Tier 3 (offset + VS/FS_UBO)",               c_allubo),
+        ("tier4_buf_switch",  "Tier 4 (+ IB/VB buffer switch, no tex/st)", c_allubo_buf),
+    ]
+    tiers = {}
+    if not quiet:
+        print("\nCoalescable draw reduction in primary pass (draws eliminated / remaining):")
+    for tkey, name, elim in tier_defs:
         rem = n_tot - elim
-        print(f"  {name:44s}: -{elim/main_frames:6.1f}/f  ({n_tot/main_frames:6.1f} -> {rem/main_frames:6.1f}/f, -{elim/n_tot:5.1%})")
+        tiers[tkey] = {
+            "eliminated": elim,
+            "eliminated_per_frame": elim / main_frames,
+            "remaining_per_frame": rem / main_frames,
+            "pct_reduction": elim / n_tot,
+        }
+        if not quiet:
+            print(f"  {name:44s}: -{elim/main_frames:6.1f}/f  ({n_tot/main_frames:6.1f} -> {rem/main_frames:6.1f}/f, -{elim/n_tot:5.1%})")
 
     # Top exact delta bitmask combinations
     mask_counts = collections.Counter(d[5] & ~BIT_SAME_PSO for d in same_draws)
-    print("\nTop 12 exact delta bitmasks (among same-PSO draws):")
-    for m, c in mask_counts.most_common(12):
-        print(f"  0x{m:03x}  {c:7d} ({c/n_same:5.1%})  {fmt_mask(m)}")
+    top_masks = [
+        {"mask": f"0x{m:03x}", "count": c, "pct": c / n_same, "names": fmt_mask(m)}
+        for m, c in mask_counts.most_common(12)
+    ]
+    if not quiet:
+        print("\nTop 12 exact delta bitmasks (among same-PSO draws):")
+        for item in top_masks:
+            print(f"  {item['mask']}  {item['count']:7d} ({item['pct']:5.1%})  {item['names']}")
 
     # Top programs by consecutive same-PSO draws
     prog_same = collections.Counter()
@@ -221,10 +275,36 @@ def summarize(path, label=None):
         elif cls == "mid_upd":
             prog_mid[p] += 1
 
-    print("\nTop 10 programs by consecutive same-PSO draws:")
-    print(f"  {'program':20s} {'same/f':>7s} {'off%':>6s} {'ubo%':>6s} {'tex%':>6s} {'mid%':>6s}")
-    for p, c in prog_same.most_common(10):
-        print(f"  {p:20s} {c/main_frames:7.1f} {prog_off[p]/c:6.1%} {prog_ubo[p]/c:6.1%} {prog_tex[p]/c:6.1%} {prog_mid[p]/c:6.1%}")
+    top_progs = [
+        {
+            "program": p,
+            "same_per_frame": c / main_frames,
+            "off_pct": prog_off[p] / c,
+            "ubo_pct": prog_ubo[p] / c,
+            "tex_pct": prog_tex[p] / c,
+            "mid_pct": prog_mid[p] / c,
+        }
+        for p, c in prog_same.most_common(10)
+    ]
+    if not quiet:
+        print("\nTop 10 programs by consecutive same-PSO draws:")
+        print(f"  {'program':20s} {'same/f':>7s} {'off%':>6s} {'ubo%':>6s} {'tex%':>6s} {'mid%':>6s}")
+        for item in top_progs:
+            print(f"  {item['program']:20s} {item['same_per_frame']:7.1f} {item['off_pct']:6.1%} {item['ubo_pct']:6.1%} {item['tex_pct']:6.1%} {item['mid_pct']:6.1%}")
+
+    return {
+        "pass_label": main_ck,
+        "frames": main_frames,
+        "encoders": len(main_eids),
+        "total_draws": n_tot,
+        "same_pso_draws": n_same,
+        "same_pso_pct": same_pso_pct,
+        "bit_rates": bit_rates,
+        "buckets": buckets,
+        "tiers": tiers,
+        "top_masks": top_masks,
+        "top_progs": top_progs,
+    }
 
 
 def main():

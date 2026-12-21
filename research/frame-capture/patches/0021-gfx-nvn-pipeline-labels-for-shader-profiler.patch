@@ -1,0 +1,145 @@
+From 3a01916a16ac91e2e29c25cb70216f25fa6c35a5 Mon Sep 17 00:00:00 2001
+From: seedds <seedds@gmail.com>
+Date: Wed, 9 Dec 2026 01:20:20 -0800
+Subject: [PATCH] gfx/nvn: every Metal pipeline's label names its shader keys
+ (v:/f:, c:, mesh o:/m:/f:), set once at build on the descriptor that makes
+ the bound pipeline, so a GPU trace's shader profiler ties shader time to its
+ program (T-333, local test branch)
+
+---
+ dm/gfx/nvn/nvn_geometry.inc |  6 +++++-
+ dm/gfx/nvn/nvn_mtl.m        | 26 ++++++++++++++++++++------
+ 2 files changed, 25 insertions(+), 7 deletions(-)
+
+diff --git a/dm/gfx/nvn/nvn_geometry.inc b/dm/gfx/nvn/nvn_geometry.inc
+index eafc0d506..fe1b33425 100644
+--- a/dm/gfx/nvn/nvn_geometry.inc
++++ b/dm/gfx/nvn/nvn_geometry.inc
+@@ -661,6 +661,9 @@ static id<MTLFunction> mtk_nop_fragment(void) {
+ // firmware-detected GPU lockups across M3 Pro, M4 Pro, M5 Max and M6 on macOS 26.6 and 27.2.x (Ocarina of Time #3274 / #3275). Whole Metal 4 mesh
+ // pipelines (both compiled directly and reloaded from the archive via arch_lookup) keep full mesh state and run without hangs. Its depth / stencil
+ // formats are not named (Metal 4 pipelines serve any). nil when a function has no Metal 4 descriptor (fn4_of: the diagnostic fragment overrides)
++static NSString *mtk_lbl(NvShader *ts, NvShader *ms, MTLRenderPipelineDescriptor *d) {   // pso_lbl's convention: "o:<task key> m:<mesh key> f:<key>" (o: none with no task shader)
++    NSString *f = pso_lbl(d); return [NSString stringWithFormat:@"o:%s m:%s%s%@", ts ? ts->key : "-", ms->key, f ? " " : "", f ?: @""];
++}
+ static MTL4MeshRenderPipelineDescriptor *mtk_desc4(MTLRenderPipelineDescriptor *d, NvShader *ts, NvShader *ms, id<MTLFunction> ff, int off) {
+     MTL4FunctionDescriptor *mf = fn4_of_b(ms->fn, off), *of = ts ? fn4_of_b(ts->fn, off) : fn4_of(ms->mesh_obj), *f4 = fn4_of_b(ff, off);
+     if (!mf || !of || !f4) return nil;
+@@ -669,6 +672,7 @@ static MTL4MeshRenderPipelineDescriptor *mtk_desc4(MTLRenderPipelineDescriptor *
+     m.objectFunctionDescriptor = of; m.payloadMemoryLength = mtk_payload_len(ts); m.maxTotalThreadsPerObjectThreadgroup = ts ? ts->mesh_threads : 1;   // with no task: a block's first workgroup, one thread a block
+     m.rasterSampleCount = d.rasterSampleCount; m.alphaToCoverageState = d.alphaToCoverageEnabled ? MTL4AlphaToCoverageStateEnabled : MTL4AlphaToCoverageStateDisabled;
+     for (int i = 0; i < 8; i++) pso_col4(m.colorAttachments[i], d.colorAttachments[i]);
++    m.label = mtk_lbl(ts, ms, d);
+     return m;
+ }
+ // A native mesh pipeline for key k (mesh shader ms, optional task shader ts, optional pixel shader fs), on any thread, kept in the pipeline archive as compute pipelines are
+@@ -707,7 +711,7 @@ static id<MTLRenderPipelineState> mtk_build(const pso_key *k, NvShader *ts, NvSh
+     m.objectFunction = ts ? fn_dev_b(ts->fn, off) : fn_dev(ms->mesh_obj); m.payloadMemoryLength = mtk_payload_len(ts); m.maxTotalThreadsPerObjectThreadgroup = ts ? ts->mesh_threads : 1;
+     m.rasterSampleCount = d.rasterSampleCount; m.alphaToCoverageEnabled = d.alphaToCoverageEnabled;
+     for (int i = 0; i < 8; i++) m.colorAttachments[i] = d.colorAttachments[i];
+-    m.depthAttachmentPixelFormat = d.depthAttachmentPixelFormat; m.stencilAttachmentPixelFormat = d.stencilAttachmentPixelFormat;
++    m.depthAttachmentPixelFormat = d.depthAttachmentPixelFormat; m.stencilAttachmentPixelFormat = d.stencilAttachmentPixelFormat; m.label = mtk_lbl(ts, ms, d);
+     id<MTLRenderPipelineState> ps = dev_mps(m, error);
+     if (ps) { if (m4) { g_mtk_built++; arch_harvest(m4, 0); } else g_mtk_dev++; }
+     return ps;
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index ab59cb2d9..67147ff3d 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -127,6 +127,11 @@ static id<MTLComputePipelineState> dev_cps(id<MTLFunction> f, NSError **out) {
+     if (!f) return missing_pipeline_function(@"compute", out);
+     plain_compile_begin(); NSError *e = nil; id ps = [g_dev newComputePipelineStateWithFunction:f error:&e]; return compile_done(ps, e, out);
+ }
++static id<MTLComputePipelineState> dev_cps_l(id<MTLFunction> f, NSString *label, NSError **out) {   // dev_cps with a label (pso_lbl's convention): the same defaults as from the function alone
++    if (!f) return missing_pipeline_function(@"compute", out);
++    MTLComputePipelineDescriptor *d = [MTLComputePipelineDescriptor new]; d.computeFunction = f; d.label = label;
++    plain_compile_begin(); NSError *e = nil; id ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&e]; return compile_done(ps, e, out);
++}
+ static id<MTLRenderPipelineState> dev_rps(MTLRenderPipelineDescriptor *d, NSError **out) {
+     if (!d.vertexFunction) return missing_pipeline_function(@"vertex", out);
+     plain_compile_begin(); NSError *e = nil; id ps = [g_dev newRenderPipelineStateWithDescriptor:d error:&e]; return compile_done(ps, e, out);
+@@ -10220,6 +10225,7 @@ static NvShader *shader_load_z(NSString *pc, int stage, int layer, int zero, uin
+     o->fn = fn_load(lib, entry, &fe);
+     if (!o->fn && fe) { MLOG("[RED] shader %s: specializing its function constants failed: %s", pc.UTF8String, fe.localizedDescription.UTF8String); o->fn = [lib newFunctionWithName:entry]; }
+     o->stage = stage; strlcpy(o->key, pc.UTF8String, sizeof o->key); o->ventry = entry;
++    o->fn.label = pc;   // its key: a compute pipeline's label (cps_new_b, "c:<key>") comes from it, set once here
+     if (stage == 0 && !layer) {   // the same entry point in the side libraries <key>_bp and <key>_bv (pull_load, vin_fn), by the names the reflection gives them
+         o->pentry = side_entry(j[@"pull"], ez ? @"entry_z" : @"entry", entry);
+         o->wlentry = side_entry(j[@"pull"], ez ? @"entry_z_wl" : @"entry_wl", [entry stringByAppendingString:@"_wl"]);
+@@ -13506,8 +13512,15 @@ static void lo_bind(id<MTLCommandEncoder> en) {
+ #define PSO_WHOLE @"built whole"   // pso_desc's label for pso_build_ex: no base, see there
+ #define PSO_FACE @"built whole, colour map inherited"   // a face-split draw's pipeline (FSP_MARK): see pso_build_ex
+ static int pso4_on(void);
++// Every pipeline's Metal label names its shader keys ("v:<key> f:<key>", "c:<key>", mesh "o:<key> m:<key> f:<key>"), so that a GPU trace's shader profiler (pso-label) ties each
++// shader's time to its program (T-333). pso_desc's own label is a build flag (PSO_WHOLE, PSO_FACE), so the keys ride on the descriptor as an associated object and go to the label of
++// the descriptor that builds the pipeline the draw binds: a specialization, a whole build, a base with rasterization off, a device build. Set when the pipeline is built, never per draw;
++// a label is not part of any cache key here (pbase_key, pso_key, the archive's lookup by descriptor: an archive base is looked up unlabelled, and the label goes on its specialization)
++static char g_pso_lbl_key;
++static NSString *pso_lbl(id d) { return d ? objc_getAssociatedObject(d, &g_pso_lbl_key) : nil; }
+ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvShader *fs, id<MTLFunction> fsfn, int merged) {
+     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
++    if (vs || fs) objc_setAssociatedObject(d, &g_pso_lbl_key, vs && fs ? [NSString stringWithFormat:@"v:%s f:%s", vs->key, fs->key] : vs ? [NSString stringWithFormat:@"v:%s", vs->key] : [NSString stringWithFormat:@"f:%s", fs->key], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+     d.vertexFunction = vs && vs->mesh_kind != 2 ? vs->fn : nil; d.fragmentFunction = fsfn ? fsfn : fs ? fs->fn : nil;   // mtk_pso copies the raster state only: a mesh function is not a vertex function
+     // Diagnostic DM_NVN_HILITE=fragment shader key,...: these draws use a solid-color fragment instead (keys 1–6 in order magenta / green / cyan / yellow / blue / white), to see where the geometry lands
+     // Pipelines are built on several threads at once: the keys and the library are set up once (a lazy setup raced, and a thread used a library another had just replaced: Hades II, 6 keys)
+@@ -14760,7 +14773,7 @@ static id<MTLComputePipelineState> cps_new_b(id<MTLFunction> f, int off, NSError
+     pso4_init();
+     MTL4FunctionDescriptor *fd = fn4_of_b(f, off); MTL4ComputePipelineDescriptor *d = nil; id<MTLComputePipelineState> ps = nil; uint64_t t0 = bp_now();
+     if ([fd isKindOfClass:MTL4LibraryFunctionDescriptor.class] || fd_host_fc(fd)) {   // a specialized one: fn_spec's or fn_off's, of a function with only host-specialized constants (pso_offline.py HOST_CONSTANTS)
+-        d = [MTL4ComputePipelineDescriptor new]; d.computeFunctionDescriptor = fd;
++        d = [MTL4ComputePipelineDescriptor new]; d.computeFunctionDescriptor = fd; if (f.label) d.label = [@"c:" stringByAppendingString:f.label];   // pso_lbl's convention
+         if (g_arch_bundle && (ps = [g_arch_bundle newComputePipelineStateWithDescriptor:d error:nil])) atomic_fetch_add(&g_cps_arch, 1);
+         else { int from_run = 0; if ((ps = arch_lookup(d, 1, &from_run))) {   // arch_capture_cs writes them to plain files only
+             atomic_fetch_add(&g_cps_run, 1);
+@@ -14777,7 +14790,7 @@ static id<MTLComputePipelineState> cps_new_b(id<MTLFunction> f, int off, NSError
+         if (ps) { atomic_fetch_add(&g_cps_built, 1); atomic_fetch_add(&g_cps_build_ns, bp_now() - t1); }
+         return ps;
+     }
+-    ps = dev_cps(fn_dev_b(f, off), e);
++    ps = f.label ? dev_cps_l(fn_dev_b(f, off), [@"c:" stringByAppendingString:f.label], e) : dev_cps(fn_dev_b(f, off), e);
+     if (ps) { atomic_fetch_add(&g_cps_built, 1); atomic_fetch_add(&g_cps_build_ns, bp_now() - t1); arch_harvest(d, 0); }
+     return ps;
+ }
+@@ -15123,8 +15136,7 @@ static void pbase_key_of(MTLRenderPipelineDescriptor *d, int off, pbase_key *k)
+ // A pipeline with no Metal 4 descriptor, through the MTLDevice: from specialized functions (fn_dev_b)
+ static id<MTLRenderPipelineState> pso_build_dev(MTLRenderPipelineDescriptor *d, int off, NSError **e) {
+     id<MTLFunction> vf = fn_dev_b(d.vertexFunction, off), ff = fn_dev_b(d.fragmentFunction, off);
+-    if (vf == d.vertexFunction && ff == d.fragmentFunction) return dev_rps(d, e);
+-    MTLRenderPipelineDescriptor *dd = [d copy]; dd.vertexFunction = vf; dd.fragmentFunction = ff;
++    MTLRenderPipelineDescriptor *dd = [d copy]; dd.vertexFunction = vf; dd.fragmentFunction = ff; dd.label = pso_lbl(d);   // d's label is a build flag, read by now
+     return dev_rps(dd, e);
+ }
+ // newRenderPipelineDescriptorForSpecialization's descriptor, owned by the caller whatever the driver returns. Its new prefix promises a +1 object, and macOS 27.0 returns one. iOS 26.0
+@@ -15184,7 +15196,7 @@ static id<MTLRenderPipelineState> pso_build_ex(MTLRenderPipelineDescriptor *d, i
+         MTL4RenderPipelineDescriptor *whole = g_comp4 ? pso_desc4(d, 0, off) : nil;
+         if (!whole) { if (compile && e) *e = [NSError errorWithDomain:@"nxnative.NVN.Pipeline" code:2 userInfo:@{NSLocalizedDescriptionKey: @"a colour-mapped pipeline needs the Metal 4 compiler and function descriptors"}]; return nil; }
+         if (!compile) return nil;
+-        whole.colorAttachmentMappingState = MTL4LogicalToPhysicalColorAttachmentMappingStateInherited;
++        whole.colorAttachmentMappingState = MTL4LogicalToPhysicalColorAttachmentMappingStateInherited; whole.label = pso_lbl(d);
+         return [g_comp4 newRenderPipelineStateWithDescriptor:whole compilerTaskOptions:nil error:e];
+     }
+     // A pipeline specialized from a base with open colour state gives its fragment function 0 for [[primitive_id]], where one built whole gives the real IDs (macOS 27.2, Apple M6: 4 triangles of a draw
+@@ -15192,10 +15204,11 @@ static id<MTLRenderPipelineState> pso_build_ex(MTLRenderPipelineDescriptor *d, i
+     // ambient occlusion draws 4 triangles and writes the array layer of each one's primitive ID: every one wrote layer 0, so 3 pixels in 4 had no sun light. A platform limit: the ID has no other source
+     if (rast && g_comp4 && [d.label isEqualToString:PSO_WHOLE]) {
+         MTL4RenderPipelineDescriptor *whole = pso_desc4(d, 0, off);
+-        if (whole) { if (!compile) return nil; return plain_rps(whole, e); }
++        if (whole) { if (!compile) return nil; whole.label = pso_lbl(d); return plain_rps(whole, e); }
+     }
+     MTL4RenderPipelineDescriptor *b = g_comp4 ? pso_desc4(d, rast, off) : nil;   // with rasterization off there is no colour state to leave open: the base is the pipeline
+     if (!b) { if (!compile) return nil; g_pb_legacy++; return pso_build_dev(d, off, e); }
++    if (!rast) b.label = pso_lbl(d);   // with rasterization off the base is the pipeline the draw binds
+     pbase_key bk; pbase_key_of(d, off, &bk);
+     id<MTLRenderPipelineState> base = nil; PbaseBuild *job = nil; int owner = 0, known = 0;   // known: the archives have been searched for it and lack it
+     for (;;) {
+@@ -15260,6 +15273,7 @@ static id<MTLRenderPipelineState> pso_build_ex(MTLRenderPipelineDescriptor *d, i
+     MTL4RenderPipelineDescriptor *s = spec_desc(base, &g_spec_own);
+     pso_fixed4(s, d);   // the base's fixed state, which the specialization descriptor comes back without
+     for (int i = 0; i < 8; i++) pso_col4(s.colorAttachments[i], d.colorAttachments[i]);
++    s.label = pso_lbl(d);
+     id<MTLRenderPipelineState> ps = plain_spec(s, base, e);
+     if (ps) g_pb_spec++;
+     g_pt_spec_ns += bp_now() - ts;
+-- 
+2.56.0
+

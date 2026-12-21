@@ -178,28 +178,107 @@ def join(run, cnt=None):
     lines += prog_lines
     open(os.path.join(run, 'cnt_summary.txt'), 'w').write('\n'.join(lines) + '\n'); print('\n'.join(lines))
 
+_LABEL_KEY_RE = re.compile(r'(?:^|\s)([vfcmo]):([0-9a-f]{8})')
+_ENTRY_KEY_RE = re.compile(r'main0_([vfcmo])([0-9a-f]{8})(?:\b|_)')
+_TRAIL_ID_RE = re.compile(r'\((0x[0-9a-fA-F]+|\d+)\)')
+
+def _id_forms(raw):
+    """Return normalized lookup keys for an object/shader ID (raw, decimal, hex)."""
+    s = (raw or '').strip()
+    if not s: return []
+    out = [s]
+    try:
+        iv = int(s, 16) if s.lower().startswith('0x') else int(s)
+        ds = str(iv); hs = hex(iv).lower()
+        if ds not in out: out.append(ds)
+        if hs not in out: out.append(hs)
+    except ValueError:
+        pass
+    return out
+
+def _parse_label_keys(text, stage_hint=''):
+    """Extract ({stage: key8}, source) from a pipeline label or entry-point name."""
+    t = text or ''
+    if not t: return {}, None
+    dm = _LABEL_KEY_RE.findall(t)
+    if dm:
+        keys = {st: k for st, k in dm}
+        if not stage_hint or stage_hint in keys: return keys, 'direct'
+        return keys, 'direct'
+    em = _ENTRY_KEY_RE.findall(t)
+    if em:
+        keys = {st: k for st, k in em}
+        if not stage_hint or stage_hint in keys: return keys, 'entry'
+        return keys, 'entry'
+    return {}, None
+
+def _load_object_labels(cnt_dir):
+    """Read cnt/metal-object-label.tsv -> (id_to_label, total_rows, keyed_rows)."""
+    path = os.path.join(cnt_dir, 'metal-object-label.tsv')
+    if not os.path.exists(path): return {}, 0, 0
+    labels = {}; total = 0; keyed = 0
+    for r in rows(path):
+        total += 1
+        lk = {k.lower(): k for k in r}
+        id_col = next((lk[c] for c in ('object-id', 'id', 'object', 'handle', 'address', 'object_id') if c in lk), None)
+        lbl_col = next((lk[c] for c in ('label', 'name', 'object-label', 'object_label') if c in lk), None)
+        if not id_col or not lbl_col: continue
+        raw_id = (r.get(id_col) or '').strip()
+        lbl = (r.get(lbl_col) or '').strip()
+        if not raw_id or not lbl: continue
+        is_keyed = bool(_LABEL_KEY_RE.search(lbl))
+        if is_keyed: keyed += 1
+        for k in _id_forms(raw_id):
+            prev = labels.get(k)
+            if not prev or (is_keyed and not _LABEL_KEY_RE.search(prev)):
+                labels[k] = lbl
+    return labels, total, keyed
+
+def _extract_obj_id(r, label_text=''):
+    for c in ('object-id', 'pso-id', 'shader-id'):
+        v = (r.get(c) or '').strip()
+        if v: return v
+    for field in (r.get('pso-label', ''), r.get('pso-name', ''), r.get('name', ''), label_text):
+        m = _TRAIL_ID_RE.search(field or '')
+        if m: return m.group(1)
+    return ''
+
 def programs(run, cnt, off, tl, t0s, acc, grp, bw_names):
-    # samples: (t_capture, ns weight, shader id, type)
+    # samples: (t_capture, ns weight, shader id, type, label_text, obj_id)
     smp = []; src = '-'
+    obj_labels, ol_rows, ol_keyed = _load_object_labels(cnt)
     spi = os.path.join(cnt, 'metal-shader-profiler-intervals.tsv')
     if os.path.exists(spi):
         for r in rows(spi):
             if not r.get('process', '').startswith('dmhost'): continue
-            m = re.search(r'\((\d+)\)', r.get('name', ''))
-            # T-333: the host's pipeline label may land in 'label' or 'pso-label'; both carry it to the resolver (t333-ct 12-09: both are '<function> (<id>)' or empty)
-            if m: smp.append((int(num(r['start'])) + off, int(num(r['duration'])), m.group(1), r.get('shader-type', '-'), (r.get('label', '') + ' ' + r.get('pso-label', '')).strip())); src = 'metal-shader-profiler-intervals'
+            # T-333: check label, pso-label, pso-name, and name for direct pipeline keys or entry-point keys
+            lab = ' '.join(x for x in (r.get('label', ''), r.get('pso-label', ''), r.get('pso-name', ''), r.get('name', '')) if x).strip()
+            obj_id = _extract_obj_id(r, lab)
+            m = _TRAIL_ID_RE.search(r.get('name', '') or lab)
+            sid = m.group(1) if m else (obj_id or '')
+            if not sid and _parse_label_keys(lab)[0]: sid = '0'
+            if sid:
+                smp.append((int(num(r['start'])) + off, int(num(r['duration'])), sid, r.get('shader-type', '-'), lab, obj_id))
+                src = 'metal-shader-profiler-intervals'
     nsl = 0
     if not smp:   # Phase 4.2: the shader list is a snapshot ~1 s into a recording and can be empty; capture_e SHADER_PROF=1 takes a second one (cnt/sl/)
+        sl = []
         for d_ in (cnt, os.path.join(cnt, 'sl')):
             f_ = os.path.join(d_, 'metal-shader-profiler-shader-list.tsv')
-            sl = sorted((int(num(r['pc-start'])), int(num(r['pc-end'])), r['id'], r['shader-type']) for r in rows(f_) if r.get('process', '').startswith('dmhost')) if os.path.exists(f_) else []
+            if os.path.exists(f_):
+                for r in rows(f_):
+                    if not r.get('process', '').startswith('dmhost'): continue
+                    lab = ' '.join(x for x in (r.get('label', ''), r.get('pso-label', ''), r.get('pso-name', ''), r.get('name', '')) if x).strip()
+                    obj_id = _extract_obj_id(r, lab) or r.get('id', '')
+                    sl.append((int(num(r['pc-start'])), int(num(r['pc-end'])), r['id'], r['shader-type'], lab, obj_id))
+                sl.sort()
             if sl: nsl = len(sl); src_sl = os.path.relpath(f_, cnt); break
         starts = [x[0] for x in sl]; gs = os.path.join(cnt, 'gpu-shader-profiler-sample.tsv')
         if sl and os.path.exists(gs):
             for r in rows(gs):
                 for pc in re.findall(r'\d+', r.get('pcs', '')):
                     pc = int(pc); k = bisect.bisect_right(starts, pc) - 1
-                    if k >= 0 and pc < sl[k][1]: smp.append((int(num(r['timestamp'])) + off, 1, sl[k][2], sl[k][3], ''))
+                    if k >= 0 and pc < sl[k][1]: smp.append((int(num(r['timestamp'])) + off, 1, sl[k][2], sl[k][3], sl[k][4], sl[k][5]))
             src = f'gpu-shader-profiler-sample (sample counts; list {src_sl}, {nsl} dmhost rows)'
     if not smp and os.environ.get('SHADER_PROF_REQ', '0') == '1':
         open(os.path.join(run, 'programs.tsv'), 'w').write('program\tstage\n')
@@ -210,19 +289,31 @@ def programs(run, cnt, off, tl, t0s, acc, grp, bw_names):
         for part in r['program'].split('/'): progs[(r['frame'], r['eid'])][part] += int(r['count'] or 1)
     vote = C.defaultdict(C.Counter); sid_w = C.Counter(); sid_t = {}; sid_eids = C.defaultdict(set); unj = 0
     pre = {'Vertex': 'v', 'Fragment': 'f', 'Compute': 'c', 'Mesh': 'm', 'Object': 'o'}
-    labw = 0.0; nlab = sum(1 for x in smp if re.search(r'(?:^|\s)[vfcmo]:[0-9a-f]{8}', x[4] or '')); fn_form = sum(1 for x in smp if re.fullmatch(r'\S+ \(\d+\)', x[4] or ''))
+    labw = 0.0; nlab = sum(1 for x in smp if _LABEL_KEY_RE.search(x[4] or '')); fn_form = sum(1 for x in smp if re.fullmatch(r'\S+ \(\d+\)', x[4] or ''))
+    src_w = C.Counter()
     sid_fr = C.defaultdict(set); frs = set()
-    for t, w, sid, typ, lab in smp:
+    for t, w, sid, typ, lab, obj_id in smp:
         i = bisect.bisect_right(t0s, t) - 1
         if i < 0 or t >= tl[i][1] or tl[i][4] not in 'abcf': unj += w; continue
         fr, eid = tl[i][2], tl[i][3]
-        # T-333: the host labels each pipeline with its stage keys ("v:<key> f:<key>", "c:<key>", "o:<key> m:<key> f:<key>"): this stage's key names the program outright
-        # (progs.tsv's form, the key's first 8 hex), with no vote; an unlabelled pipeline (an older host, a host-internal one) goes to the eid vote as before
-        lm = re.search(r'(?:^|\s)' + pre.get(typ, '?') + r':([0-9a-f]{8})', lab or '')
-        if lm: sid = f"L{pre[typ]}{lm.group(1)}"; vote[sid][pre[typ] + lm.group(1)] += w; labw += w
+        st = pre.get(typ, '')
+        # T-333 3-tier resolution: (1) direct label or keyed entry point, (2) metal-object-label.tsv join, (3) eid vote in progs.tsv
+        rkey = None; rsrc = 'vote'
+        if st:
+            keys, ksrc = _parse_label_keys(lab, st)
+            if st in keys: rkey = keys[st]; rsrc = ksrc
+            elif obj_labels:
+                for cand_id in (obj_id, sid):
+                    ol = next((obj_labels[k] for k in _id_forms(cand_id) if k in obj_labels), None)
+                    if ol:
+                        okeys, _ = _parse_label_keys(ol, st)
+                        if st in okeys: rkey = okeys[st]; rsrc = 'objlabel'; break
+        if rkey:
+            sid = f"L{st}{rkey}"; vote[sid][st + rkey] += w; labw += w
+        src_w[rsrc] += w
         sid_w[sid] += w; sid_t[sid] = typ; sid_eids[sid].add((fr, eid)); frs.add(fr)
-        if lm: continue
-        cands = [p for p in progs.get((fr, eid), {}) if p[:1] == pre.get(typ, '?')]
+        if rkey: continue
+        cands = [p for p in progs.get((fr, eid), {}) if p[:1] == (st or '?')]
         for p in cands: vote[sid][p] += w / len(cands)
     # program rows: profiler weight, its eids' limiter means (time-weighted over the eids' busy slices)
     eidlim = C.defaultdict(lambda: C.defaultdict(lambda: [0.0, 0]))
@@ -259,9 +350,13 @@ def programs(run, cnt, off, tl, t0s, acc, grp, bw_names):
     ln = (f"RESOLVED_WEIGHT_PCT {resw:.1f} % of dmhost shader-profiler weight in busy slices on a named v/f/c key ({resc:.1f} % with id_conf >= 0.5; gate >= 80 %)"
           f"; by pipeline label {labp:.1f} %; by eid vote {votp:.1f} %")
     lab_ln = f"LABELS: {nlab} of {len(smp)} profiler rows carry a v:/f:/c:/m:/o: key; {fn_form} are Instruments' '<function> (<id>)' form (no pipeline label exported)"
-    if os.environ.get('SHADER_PROF_REQ', '0') == '1' and resw < 80: print(lab_ln); print('[RED] ' + ln); sys.exit(5)
+    tot_sw = sum(src_w.values()) or 1
+    ls_parts = [f"{k}={100 * src_w[k] / tot_sw:.1f}%" for k in ('direct', 'objlabel', 'entry', 'vote')]
+    ol_note = f" (metal-object-label: {ol_rows} rows, {ol_keyed} keyed)" if ol_rows else ""
+    ls_ln = f"LABEL_SOURCES {' '.join(ls_parts)}{ol_note}"
+    if os.environ.get('SHADER_PROF_REQ', '0') == '1' and resw < 80: print(lab_ln); print(ls_ln); print('[RED] ' + ln); sys.exit(5)
     if nlab == 0 and fn_form: ln += ' [labels absent: ' + lab_ln[8:] + ']'
-    return [ln, lab_ln, f"PROGRAMS from {src}: {len(sid_w)} shader ids -> {len(P)} programs; samples outside busy slices {unj}; ids resolved with vote share < 0.5: {lowc}"]
+    return [ln, lab_ln, ls_ln, f"PROGRAMS from {src}: {len(sid_w)} shader ids -> {len(P)} programs; samples outside busy slices {unj}; ids resolved with vote share < 0.5: {lowc}"]
 
 def pipeline_ms(run, P, progs, frs, src):   # T-333: per-pipeline shader ms a frame keyed by its FS / CS key with the VS keys beside it (T-323's input), and the real VS-FS pairs
     nf = max(len(frs), 1); ms = src.startswith('metal')
@@ -361,6 +456,273 @@ def ratio(rc, r2):
     q = st.quantiles(rs, n=10) if len(rs) > 10 else [float('nan')] * 9
     print(f"per-pass GPU ms counter run / step-2c ({len(rs)} passes >= 20 us): median {st.median(rs):.2f}, p10 {q[0]:.2f}, p90 {q[8]:.2f}; "
           f"frame sum {sum(cm.values()):.2f} vs {sum(sm.values()):.2f} ms")
+
+def _merge_intervals(ivs):
+    if not ivs:
+        return []
+    ivs = sorted(ivs)
+    out = [list(ivs[0])]
+    for s, e in ivs[1:]:
+        if s <= out[-1][1]:
+            if e > out[-1][1]:
+                out[-1][1] = e
+        else:
+            out.append([s, e])
+    return [(a, b) for a, b in out]
+
+
+def _in_intervals(t, starts, merged):
+    i = bisect.bisect_right(starts, t) - 1
+    return i >= 0 and t < merged[i][1]
+
+
+def standalone_summary(cnt_dir, frames_tsv=None, gpustate_tsv=None, thermlog_tsv=None,
+                       bw_peak=100.0, bw_scale=1.0, stall_th=30.0):
+    """Compute a hardware counter summary directly from cnt/gpu-counter-value.tsv and
+    cnt/metal-gpu-intervals.tsv when CMDLOG overlap is 0 (e.g. live captures)."""
+    import datetime as dt
+
+    info_path = os.path.join(cnt_dir, 'gpu-counter-info.tsv')
+    val_path = os.path.join(cnt_dir, 'gpu-counter-value.tsv')
+    iv_path = os.path.join(cnt_dir, 'metal-gpu-intervals.tsv')
+    if not os.path.exists(val_path):
+        raise FileNotFoundError(f'missing {val_path}')
+
+    id_to_name = {}
+    if os.path.exists(info_path):
+        for r in rows(info_path):
+            cid = r.get('counter-id', '').strip()
+            name = r.get('name', '').strip()
+            if cid and name:
+                id_to_name[cid] = name
+
+    raw_ivs = []
+    if os.path.exists(iv_path):
+        with open(iv_path, errors='replace') as f:
+            rd = csv.reader(f, delimiter='\t')
+            hdr = next(rd, [])
+            si = hdr.index('start') if 'start' in hdr else -1
+            di = hdr.index('duration') if 'duration' in hdr else -1
+            if si >= 0 and di >= 0:
+                for row in rd:
+                    if len(row) <= max(si, di):
+                        continue
+                    try:
+                        s = int(float(row[si]))
+                        d = int(float(row[di]))
+                    except ValueError:
+                        continue
+                    if d > 0:
+                        raw_ivs.append((s, s + d))
+    merged = _merge_intervals(raw_ivs)
+    iv_starts = [a for a, _ in merged]
+    active_gpu_ns = sum(b - a for a, b in merged)
+
+    # Stream gpu-counter-value.tsv quickly via csv.reader
+    c_sum = C.defaultdict(float)
+    c_cnt = C.defaultdict(int)
+    c_sum_all = C.defaultdict(float)
+    c_cnt_all = C.defaultdict(int)
+    partial_renders_sum = 0.0
+    has_partial = False
+
+    ts_min, ts_max = 1 << 62, 0
+    seen_cids = set()
+    cur_ts = None
+    cur_vals = {}
+    grp_cache = {}
+
+    n_active_ts = 0
+    n_stalled_ts = 0
+    alu_grp_sum = 0.0
+    tex_grp_sum = 0.0
+    bw_grp_sum = 0.0
+
+    def flush_ts(ts, vals):
+        nonlocal n_active_ts, n_stalled_ts, alu_grp_sum, tex_grp_sum, bw_grp_sum
+        if not vals:
+            return
+        is_act = _in_intervals(ts, iv_starts, merged) if merged else True
+        if not is_act:
+            return
+        n_active_ts += 1
+        alu_v = 0.0
+        tex_v = 0.0
+        bw_v = 0.0
+        rd_bw = 0.0
+        wr_bw = 0.0
+        has_grp = False
+        for name, v in vals.items():
+            c_sum[name] += v
+            c_cnt[name] += 1
+            g = grp_cache.get(name)
+            if g is None and name not in grp_cache:
+                g = group(name)
+                grp_cache[name] = g
+            if g == 'alu':
+                alu_v = max(alu_v, v); has_grp = True
+            elif g == 'texture':
+                tex_v = max(tex_v, v); has_grp = True
+            elif g == 'bandwidth':
+                bw_v = max(bw_v, v); has_grp = True
+            elif g == 'bw_gbps':
+                nl = name.lower()
+                if 'read' in nl:
+                    rd_bw += v * bw_scale
+                elif 'write' in nl:
+                    wr_bw += v * bw_scale
+                else:
+                    rd_bw += v * bw_scale
+                has_grp = True
+        if bw_peak > 0:
+            bw_v = max(bw_v, (rd_bw + wr_bw) / bw_peak * 100.0)
+        if has_grp:
+            alu_grp_sum += alu_v
+            tex_grp_sum += tex_v
+            bw_grp_sum += bw_v
+            if max(alu_v, tex_v, bw_v) < stall_th:
+                n_stalled_ts += 1
+
+    with open(val_path, errors='replace') as f:
+        rd = csv.reader(f, delimiter='\t')
+        hdr = next(rd, [])
+        ti = hdr.index('timestamp') if 'timestamp' in hdr else 0
+        ci = hdr.index('counter-id') if 'counter-id' in hdr else 1
+        vi = hdr.index('value') if 'value' in hdr else 2
+        need = max(ti, ci, vi) + 1
+        for row in rd:
+            if len(row) < need:
+                continue
+            try:
+                ts = int(row[ti])
+                v = float(row[vi])
+            except ValueError:
+                continue
+            cid = row[ci]
+            seen_cids.add(cid)
+            name = id_to_name.get(cid, cid)
+            if ts < ts_min:
+                ts_min = ts
+            if ts > ts_max:
+                ts_max = ts
+            c_sum_all[name] += v
+            c_cnt_all[name] += 1
+            if 'partial render' in name.lower():
+                partial_renders_sum += v
+                has_partial = True
+            if cur_ts is None:
+                cur_ts = ts
+            elif ts != cur_ts:
+                flush_ts(cur_ts, cur_vals)
+                cur_ts = ts
+                cur_vals = {}
+            cur_vals[name] = v
+        if cur_ts is not None:
+            flush_ts(cur_ts, cur_vals)
+
+    span_ns = max(0, ts_max - ts_min) if ts_max >= ts_min else 0
+    if merged:
+        iv_span_ns = merged[-1][1] - merged[0][0]
+        if span_ns == 0:
+            span_ns = iv_span_ns
+    span_s = span_ns / 1e9 if span_ns > 0 else None
+    active_gpu_ms_per_s = (active_gpu_ns / 1e6) / span_s if (merged and span_s and span_s > 0) else None
+
+    use_sum = c_sum if n_active_ts > 0 else c_sum_all
+    use_cnt = c_cnt if n_active_ts > 0 else c_cnt_all
+    counter_names = sorted(use_cnt.keys())
+    metrics = {n: use_sum[n] / use_cnt[n] for n in counter_names if use_cnt[n] > 0}
+
+    def pick_metric(predicate):
+        for n in counter_names:
+            if predicate(n.lower()):
+                return metrics.get(n)
+        return None
+
+    rd_val = pick_metric(lambda n: 'bandwidth' in n and 'read' in n)
+    wr_val = pick_metric(lambda n: 'bandwidth' in n and 'write' in n)
+    dram_read_gb_s = rd_val * bw_scale if rd_val is not None else None
+    dram_write_gb_s = wr_val * bw_scale if wr_val is not None else None
+    if dram_read_gb_s is not None or dram_write_gb_s is not None:
+        dram_total_gb_s = (dram_read_gb_s or 0.0) + (dram_write_gb_s or 0.0)
+    else:
+        dram_total_gb_s = None
+
+    alu_pct = (alu_grp_sum / n_active_ts) if n_active_ts > 0 else pick_metric(lambda n: 'alu limiter' in n)
+    tex_pct = (tex_grp_sum / n_active_ts) if n_active_ts > 0 else pick_metric(lambda n: 'texture sample limiter' in n)
+    bw_pct = (bw_grp_sum / n_active_ts) if n_active_ts > 0 else None
+    stalled_pct = (100.0 * n_stalled_ts / n_active_ts) if n_active_ts > 0 else None
+
+    occ_vals = [metrics[n] for n in counter_names if 'occupancy' in n.lower()]
+    occupancy_pct = st.mean(occ_vals) if occ_vals else None
+    f16_pct = pick_metric(lambda n: 'f16' in n and 'utilization' in n)
+    f32_pct = pick_metric(lambda n: 'f32' in n and 'utilization' in n)
+    partial_renders = partial_renders_sum if has_partial else None
+
+    # Optional recording window from toc.xml
+    t0 = t1 = None
+    toc_path = os.path.join(cnt_dir, 'toc.xml')
+    if os.path.exists(toc_path):
+        try:
+            toc = open(toc_path, errors='replace').read()
+            m0 = re.search(r'<start-date>([^<]+)', toc)
+            md = re.search(r'<duration>([^<]+)', toc)
+            if m0 and md:
+                t0 = dt.datetime.fromisoformat(m0.group(1)).timestamp()
+                t1 = t0 + float(md.group(1))
+        except (OSError, ValueError):
+            t0 = t1 = None
+
+    gpu_mhz = None
+    pwr_zone_pct = None
+    if gpustate_tsv and os.path.exists(gpustate_tsv):
+        gs = list(rows(gpustate_tsv))
+        if t0 is not None and t1 is not None:
+            gs_win = [r for r in gs if t0 - 0.5 <= num(r.get('epoch_s', 0)) <= t1 + 1.0]
+            if gs_win:
+                gs = gs_win
+        else:
+            gs_act = [r for r in gs if num(r.get('active', 0)) > 0.5]
+            if gs_act:
+                gs = gs_act
+        if gs:
+            if 'mhz' in gs[0]:
+                gpu_mhz = st.mean(num(r['mhz']) for r in gs)
+            if 'pwrctrl' in gs[0]:
+                pwr_zone_pct = 100.0 * sum(r['pwrctrl'] == 'PWR_ZONE' for r in gs) / len(gs)
+
+    die_max_c = None
+    if thermlog_tsv and os.path.exists(thermlog_tsv):
+        tl = list(rows(thermlog_tsv))
+        if t0 is not None and t1 is not None:
+            tl_win = [r for r in tl if t0 - 2.0 <= num(r.get('epoch_s', r.get('epoch', 0))) <= t1 + 2.0]
+            if tl_win:
+                tl = tl_win
+        if tl and 'tdie_max' in tl[0]:
+            die_max_c = max(num(r['tdie_max']) for r in tl)
+
+    return {
+        'mode': 'standalone',
+        'counter_names': counter_names,
+        'span_s': span_s,
+        'active_gpu_ms_per_s': active_gpu_ms_per_s,
+        'dram_read_gb_s': dram_read_gb_s,
+        'dram_write_gb_s': dram_write_gb_s,
+        'dram_total_gb_s': dram_total_gb_s,
+        'alu_pct': alu_pct,
+        'tex_pct': tex_pct,
+        'bw_pct': bw_pct,
+        'stalled_pct': stalled_pct,
+        'occupancy_pct': occupancy_pct,
+        'f16_pct': f16_pct,
+        'f32_pct': f32_pct,
+        'partial_renders': partial_renders,
+        'gpu_mhz': gpu_mhz,
+        'pwr_zone_pct': pwr_zone_pct,
+        'die_max_c': die_max_c,
+        'metrics': metrics,
+    }
+
 
 if __name__ == '__main__':
     a = sys.argv[1:]

@@ -1,30 +1,33 @@
 #!/usr/bin/env python3
-"""T-363: Summarize per-draw vertex/instance counts from DM_NVN_CMDLOG draw rows.
-Usage: summarize_draws.py <cmdlog.tsv> [label]
-Computes p10/p50/p90 vertices/draw (and vertices*instances/draw) in MAIN pass,
-indexed vs non-indexed vs indirect counts, and vertex share of vb1f06157 / ve9d9c742
-vs lean 20-reg VS (v9b1e86f3, v9b85ce2e, va48dba2d) and top VS by vertex share.
+"""Summarize per-draw vertex/instance counts from DM_NVN_CMDLOG draw rows.
+Usage: summarize_draws.py <cmdlog.tsv> [label] [--focus]
+Computes p10/p50/p90 vertices/draw (and vertices*instances/draw) in the primary
+draw-heavy render pass (or the pass matching [label]), indexed vs non-indexed
+vs indirect counts, and top VS by vertex share.
 """
-import sys, collections
+import sys
+import collections
+
+OOT_FOCUS_VS = ["vb1f06157", "ve9d9c742", "v9b1e86f3", "v9b85ce2e", "va48dba2d", "vdccc90ca"]
+OOT_SPILL_VS = ("vb1f06157", "ve9d9c742")
+OOT_LEAN_VS = ("v9b1e86f3", "v9b85ce2e", "va48dba2d")
+
 
 def pct(v, q):
-    if not v: return 0
+    if not v:
+        return 0
     v = sorted(v)
     return v[min(len(v) - 1, int(q * len(v)))]
 
-def main():
-    if len(sys.argv) < 2:
-        print("usage: summarize_draws.py <cmdlog.tsv> [label]", file=sys.stderr)
-        sys.exit(2)
-    path = sys.argv[1]
-    label = sys.argv[2] if len(sys.argv) > 2 else path
 
-    # Map eid -> (frame, label_ckey, full_label) from gpu_enc rows (kind == 'R')
+def summarize(cmdlog_path, label=None, top_n=10):
+    """Parse cmdlog draw rows and return a structured summary dict."""
     enc_info = {}
-    draws_by_eid = collections.defaultdict(list)  # eid -> [(vtx, inst, indexed, indirect, vs)]
+    draws_by_eid = collections.defaultdict(list)
     total_draw_rows = 0
+    has_deltas = False
 
-    with open(path, errors="replace") as f:
+    with open(cmdlog_path, errors="replace") as f:
         for line in f:
             if not line or line[0] == "#":
                 continue
@@ -38,7 +41,6 @@ def main():
                 eid = (arg >> 8) & ((1 << 40) - 1)
                 if kind == "R" and eid:
                     w = cols[7].split()
-                    # e.g. "p75 1440x810 a1a56cf6 d943"
                     ckey = " ".join(w[1:3]) if len(w) >= 3 else cols[7]
                     enc_info[eid] = (int(cols[3]), ckey, cols[7])
             elif op == "draw":
@@ -52,17 +54,27 @@ def main():
                 indexed = q & 1
                 indirect = (q >> 1) & 1
                 vtx = int(cols[6])
-                inst = int(cols[8])
+                fence = int(cols[8])
+                if (fence >> 32) != 0:
+                    has_deltas = True
+                inst = fence & 0xffffffff
                 vs = cols[7]
                 draws_by_eid[eid].append((vtx, inst, indexed, indirect, vs))
 
-    print(f"=== T-363 draw summary: {label} ===")
-    print(f"render encoders (gpu_enc R): {len(enc_info)}, total draw rows: {total_draw_rows}")
     if total_draw_rows == 0:
-        print("NO draw rows found (expected on pre-T-363 cmdlog).")
-        return
+        return {
+            "label": label or cmdlog_path,
+            "render_encoders": len(enc_info),
+            "total_draws": 0,
+            "total_vtx": 0,
+            "has_deltas": False,
+            "passes_top": [],
+            "primary_pass": None,
+            "draw_stats": None,
+            "top_vs": [],
+            "focus_vs": None,
+        }
 
-    # Aggregate by ckey to identify MAIN pass
     ck_draws = collections.Counter()
     ck_vtx = collections.Counter()
     ck_eids = collections.defaultdict(list)
@@ -74,27 +86,47 @@ def main():
         ck_vtx[ck] += sum(v * i for v, i, _, ind, _ in dl if not ind)
         ck_eids[ck].append(eid)
 
-    print("Top 5 render passes by total vertices:")
-    for ck, vt in ck_vtx.most_common(5):
+    if not ck_eids:
+        return {
+            "label": label or cmdlog_path,
+            "render_encoders": len(enc_info),
+            "total_draws": total_draw_rows,
+            "total_vtx": 0,
+            "has_deltas": has_deltas,
+            "passes_top": [],
+            "primary_pass": None,
+            "draw_stats": None,
+            "top_vs": [],
+            "focus_vs": None,
+        }
+
+    # Build top passes ranked by total draws, then total vertices
+    passes_top = []
+    for ck in sorted(ck_eids, key=lambda c: (-ck_draws[c], -ck_vtx[c]))[:5]:
         n_enc = len(ck_eids[ck])
         n_fr = len({enc_info[e][0] for e in ck_eids[ck]}) or 1
-        print(f"  {ck:24s}  eids={n_enc:4d}  frames={n_fr:3d}  draws/f={ck_draws[ck]/n_fr:6.1f}  vtx/f={vt/n_fr:10.0f}")
+        passes_top.append({
+            "ckey": ck,
+            "eids": n_enc,
+            "frames": n_fr,
+            "draws": ck_draws[ck],
+            "draws_per_frame": ck_draws[ck] / n_fr,
+            "vtx": ck_vtx[ck],
+            "vtx_per_frame": ck_vtx[ck] / n_fr,
+        })
 
-    # Pick MAIN pass: prefer known MAIN ckeys (1440x810 a1a56cf6 / c7727299), else top 1440x810 non-prepass (not 00ce4088) by vertices
+    # Select primary pass: match explicit label if it matches a ckey, else auto-detect
     main_ck = None
-    for known in ("1440x810 a1a56cf6", "1440x810 c7727299"):
-        if known in ck_eids:
-            main_ck = known
-            break
+    if label:
+        if label in ck_eids:
+            main_ck = label
+        else:
+            matches = [ck for ck in ck_eids if label in ck]
+            if matches:
+                main_ck = max(matches, key=lambda c: (ck_draws[c], ck_vtx[c]))
     if main_ck is None:
-        for ck, _ in ck_vtx.most_common():
-            if ck.startswith("1440x810 ") and "00ce4088" not in ck:
-                main_ck = ck
-                break
-    if main_ck is None:
-        main_ck = ck_vtx.most_common(1)[0][0]
+        main_ck = max(ck_eids, key=lambda c: (ck_draws[c], ck_vtx[c]))
 
-    # Collect MAIN pass draws (all eids matching main_ck)
     main_eids = ck_eids[main_ck]
     main_frames = len({enc_info[e][0] for e in main_eids}) or 1
     main_draws = [d for e in main_eids for d in draws_by_eid[e]]
@@ -105,14 +137,32 @@ def main():
     n_idx = sum(1 for _, _, ix, _, _ in main_draws if ix)
     n_ind = sum(1 for _, _, _, ind, _ in main_draws if ind)
     n_inst = sum(1 for _, i, _, ind, _ in main_draws if not ind and i > 1)
-    tot_vtx = sum(vi_direct) or 1
+    tot_vtx_raw = sum(vi_direct)
+    tot_vtx = tot_vtx_raw or 1
 
-    print(f"\nMAIN pass: {main_ck} ({main_frames} frames, {len(main_eids)} encoders)")
-    print(f"  draws/f={n_tot/main_frames:.1f}  indexed={n_idx}/{n_tot} ({n_idx/n_tot:.1%})  indirect={n_ind} ({n_ind/n_tot:.1%})  instanced(>1)={n_inst}")
-    print(f"  vertices/draw (count):        p10={pct(v_direct,0.10)}  p50={pct(v_direct,0.50)}  p90={pct(v_direct,0.90)}  mean={sum(v_direct)/max(1,len(v_direct)):.1f}  max={max(v_direct) if v_direct else 0}")
-    print(f"  vertices*inst/draw (total):   p10={pct(vi_direct,0.10)}  p50={pct(vi_direct,0.50)}  p90={pct(vi_direct,0.90)}  mean={sum(vi_direct)/max(1,len(vi_direct)):.1f}  vtx/f={tot_vtx/main_frames:.0f}")
+    draw_stats = {
+        "ckey": main_ck,
+        "frames": main_frames,
+        "encoders": len(main_eids),
+        "total_draws": n_tot,
+        "draws_per_frame": n_tot / main_frames,
+        "indexed": n_idx,
+        "indexed_pct": n_idx / max(1, n_tot),
+        "indirect": n_ind,
+        "indirect_pct": n_ind / max(1, n_tot),
+        "instanced": n_inst,
+        "vtx_p10": pct(v_direct, 0.10),
+        "vtx_p50": pct(v_direct, 0.50),
+        "vtx_p90": pct(v_direct, 0.90),
+        "vtx_mean": sum(v_direct) / max(1, len(v_direct)),
+        "vtx_max": max(v_direct) if v_direct else 0,
+        "vi_p10": pct(vi_direct, 0.10),
+        "vi_p50": pct(vi_direct, 0.50),
+        "vi_p90": pct(vi_direct, 0.90),
+        "vi_mean": sum(vi_direct) / max(1, len(vi_direct)),
+        "vtx_per_frame": tot_vtx_raw / main_frames,
+    }
 
-    # Per-VS breakdown
     vs_draws = collections.Counter()
     vs_vtx = collections.Counter()
     vs_vlist = collections.defaultdict(list)
@@ -122,25 +172,106 @@ def main():
             vs_vtx[vs] += v * i
             vs_vlist[vs].append(v * i)
 
-    print("\nTop 10 VS in MAIN by vertex share:")
-    print(f"  {'VS':12s} {'draws/f':>8s} {'draw%':>7s} {'vtx/f':>10s} {'vtx%':>7s} {'p10':>6s} {'p50':>6s} {'p90':>7s} {'mean':>8s}")
-    for vs, vt in vs_vtx.most_common(10):
+    top_vs = []
+    for vs, vt in vs_vtx.most_common(top_n):
         vl = vs_vlist[vs]
-        print(f"  {vs:12s} {vs_draws[vs]/main_frames:8.1f} {vs_draws[vs]/n_tot:7.1%} {vt/main_frames:10.0f} {vt/tot_vtx:7.1%} {pct(vl,0.1):6d} {pct(vl,0.5):6d} {pct(vl,0.9):7d} {vt/max(1,len(vl)):8.1f}")
+        top_vs.append({
+            "vs": vs,
+            "draws": vs_draws[vs],
+            "draws_per_frame": vs_draws[vs] / main_frames,
+            "draw_share": vs_draws[vs] / max(1, n_tot),
+            "vtx": vt,
+            "vtx_per_frame": vt / main_frames,
+            "vtx_share": vt / tot_vtx,
+            "p10": pct(vl, 0.10),
+            "p50": pct(vl, 0.50),
+            "p90": pct(vl, 0.90),
+            "mean": vt / max(1, len(vl)),
+        })
 
-    focus = ["vb1f06157", "ve9d9c742", "v9b1e86f3", "v9b85ce2e", "va48dba2d", "vdccc90ca"]
-    print("\nFocus VS comparison (128-reg spilling vs lean 20-36-reg):")
-    for vs in focus:
-        vt = vs_vtx[vs]
-        dr = vs_draws[vs]
-        vl = vs_vlist[vs]
-        print(f"  {vs:12s} {dr/main_frames:8.1f} {dr/n_tot:7.1%} {vt/main_frames:10.0f} {vt/tot_vtx:7.1%} p50={pct(vl,0.5):6d} p90={pct(vl,0.9):7d}")
-    spill_v = vs_vtx["vb1f06157"] + vs_vtx["ve9d9c742"]
-    spill_d = vs_draws["vb1f06157"] + vs_draws["ve9d9c742"]
-    lean_v = vs_vtx["v9b1e86f3"] + vs_vtx["v9b85ce2e"] + vs_vtx["va48dba2d"]
-    lean_d = vs_draws["v9b1e86f3"] + vs_draws["v9b85ce2e"] + vs_draws["va48dba2d"]
-    print(f"  128-reg spill (vb1f06157+ve9d9c742): draw_share={spill_d/n_tot:.1%}, vtx_share={spill_v/tot_vtx:.1%} ({spill_v/main_frames:.0f} vtx/f)")
-    print(f"  lean 20-reg (v9b1e86f3+v9b85ce2e+va48dba2d): draw_share={lean_d/n_tot:.1%}, vtx_share={lean_v/tot_vtx:.1%} ({lean_v/main_frames:.0f} vtx/f)")
+    focus_vs = None
+    if any(k in vs_draws for k in OOT_FOCUS_VS):
+        rows = []
+        for vs in OOT_FOCUS_VS:
+            vt = vs_vtx[vs]
+            dr = vs_draws[vs]
+            vl = vs_vlist[vs]
+            rows.append({
+                "vs": vs,
+                "draws_per_frame": dr / main_frames,
+                "draw_share": dr / max(1, n_tot),
+                "vtx_per_frame": vt / main_frames,
+                "vtx_share": vt / tot_vtx,
+                "p50": pct(vl, 0.50),
+                "p90": pct(vl, 0.90),
+            })
+        spill_v = sum(vs_vtx[k] for k in OOT_SPILL_VS)
+        spill_d = sum(vs_draws[k] for k in OOT_SPILL_VS)
+        lean_v = sum(vs_vtx[k] for k in OOT_LEAN_VS)
+        lean_d = sum(vs_draws[k] for k in OOT_LEAN_VS)
+        focus_vs = {
+            "rows": rows,
+            "spill_draw_share": spill_d / max(1, n_tot),
+            "spill_vtx_share": spill_v / tot_vtx,
+            "spill_vtx_per_frame": spill_v / main_frames,
+            "lean_draw_share": lean_d / max(1, n_tot),
+            "lean_vtx_share": lean_v / tot_vtx,
+            "lean_vtx_per_frame": lean_v / main_frames,
+        }
+
+    return {
+        "label": label or cmdlog_path,
+        "render_encoders": len(enc_info),
+        "total_draws": total_draw_rows,
+        "total_vtx": sum(ck_vtx.values()),
+        "has_deltas": has_deltas,
+        "passes_top": passes_top,
+        "primary_pass": main_ck,
+        "draw_stats": draw_stats,
+        "top_vs": top_vs,
+        "focus_vs": focus_vs,
+    }
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != "--focus"]
+    force_focus = "--focus" in sys.argv[1:]
+    if not args:
+        print("usage: summarize_draws.py <cmdlog.tsv> [label] [--focus]", file=sys.stderr)
+        sys.exit(2)
+    path = args[0]
+    label = args[1] if len(args) > 1 else None
+    res = summarize(path, label=label)
+
+    print(f"=== T-363 draw summary: {res['label']} ===")
+    print(f"render encoders (gpu_enc R): {res['render_encoders']}, total draw rows: {res['total_draws']}, has_deltas: {res['has_deltas']}")
+    if res["total_draws"] == 0 or not res["draw_stats"]:
+        print("NO draw rows found (expected on pre-T-363 cmdlog).")
+        return
+
+    print("Top 5 render passes by draw count:")
+    for p in res["passes_top"]:
+        print(f"  {p['ckey']:24s}  eids={p['eids']:4d}  frames={p['frames']:3d}  draws/f={p['draws_per_frame']:6.1f}  vtx/f={p['vtx_per_frame']:10.0f}")
+
+    ds = res["draw_stats"]
+    print(f"\nPrimary pass: {ds['ckey']} ({ds['frames']} frames, {ds['encoders']} encoders)")
+    print(f"  draws/f={ds['draws_per_frame']:.1f}  indexed={ds['indexed']}/{ds['total_draws']} ({ds['indexed_pct']:.1%})  indirect={ds['indirect']} ({ds['indirect_pct']:.1%})  instanced(>1)={ds['instanced']}")
+    print(f"  vertices/draw (count):        p10={ds['vtx_p10']}  p50={ds['vtx_p50']}  p90={ds['vtx_p90']}  mean={ds['vtx_mean']:.1f}  max={ds['vtx_max']}")
+    print(f"  vertices*inst/draw (total):   p10={ds['vi_p10']}  p50={ds['vi_p50']}  p90={ds['vi_p90']}  mean={ds['vi_mean']:.1f}  vtx/f={ds['vtx_per_frame']:.0f}")
+
+    print(f"\nTop {len(res['top_vs'])} VS in primary pass by vertex share:")
+    print(f"  {'VS':12s} {'draws/f':>8s} {'draw%':>7s} {'vtx/f':>10s} {'vtx%':>7s} {'p10':>6s} {'p50':>6s} {'p90':>7s} {'mean':>8s}")
+    for r in res["top_vs"]:
+        print(f"  {r['vs']:12s} {r['draws_per_frame']:8.1f} {r['draw_share']:7.1%} {r['vtx_per_frame']:10.0f} {r['vtx_share']:7.1%} {r['p10']:6d} {r['p50']:6d} {r['p90']:7d} {r['mean']:8.1f}")
+
+    if res["focus_vs"] and (force_focus or True):
+        fv = res["focus_vs"]
+        print("\nFocus VS comparison (128-reg spilling vs lean 20-36-reg):")
+        for r in fv["rows"]:
+            print(f"  {r['vs']:12s} {r['draws_per_frame']:8.1f} {r['draw_share']:7.1%} {r['vtx_per_frame']:10.0f} {r['vtx_share']:7.1%} p50={r['p50']:6d} p90={r['p90']:7d}")
+        print(f"  128-reg spill (vb1f06157+ve9d9c742): draw_share={fv['spill_draw_share']:.1%}, vtx_share={fv['spill_vtx_share']:.1%} ({fv['spill_vtx_per_frame']:.0f} vtx/f)")
+        print(f"  lean 20-reg (v9b1e86f3+v9b85ce2e+va48dba2d): draw_share={fv['lean_draw_share']:.1%}, vtx_share={fv['lean_vtx_share']:.1%} ({fv['lean_vtx_per_frame']:.0f} vtx/f)")
+
 
 if __name__ == "__main__":
     main()
