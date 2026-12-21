@@ -464,6 +464,85 @@ class TestDiagnoseFrame(unittest.TestCase):
             self.assertIn("classifier_evidence", data["architecture"])
             self.assertIn("## 9. Metal-Native Target & Distance Estimate", ext_md.read_text())
 
+    def test_pair_keys_and_vs_fvnull_caveat(self):
+        with tempfile.TemporaryDirectory() as t:
+            run = _populate_capture_dir(Path(t) / "0100AABBCCDD0000_pair")
+            # Add vs_fs_pairs.tsv with an extra partner not in progs.tsv
+            _write_tsv(
+                run / "vs_fs_pairs.tsv",
+                ["vs", "fs", "draws"],
+                [
+                    ["vaaaa1111bbbb2222", "fcccc3333dddd4444", 242],
+                    ["vaaaa1111bbbb2222", "f9999888877776666", 50],
+                ],
+            )
+            cat = Path(t) / "catalog.db"
+            _make_catalog(cat, title_id="0100AABBCCDD0000")
+
+            rc = diagnose_frame.main([str(run), "--catalog", str(cat), "--quiet"])
+            self.assertEqual(rc, 0)
+            data = json.loads((run / "frame_diagnosis.json").read_text())
+            by_key = {s["key"][:8]: s for s in data["hot_shaders"]}
+            self.assertEqual(by_key["aaaa1111"]["pair_keys"], "fs:cccc3333,fs:99998888")
+            self.assertEqual(by_key["cccc3333"]["pair_keys"], "vs:aaaa1111")
+            self.assertEqual(by_key["aaaa1111"]["agx_note"], "standalone vstats (fvnull)")
+            self.assertEqual(by_key["aaaa1111"]["agx_source"], "catalog")
+            self.assertNotEqual(by_key["cccc3333"].get("agx_note"), "standalone vstats (fvnull)")
+
+            hot_tsv = (run / "hot_shaders.tsv").read_text().splitlines()
+            hdr = hot_tsv[0].split("\t")
+            self.assertIn("pair_keys", hdr)
+            md = (run / "frame_diagnosis.md").read_text()
+            self.assertIn("fvnull()", md)
+            self.assertIn("vpair_stats", md)
+
+    def test_stats_override_tsv_and_json(self):
+        with tempfile.TemporaryDirectory() as t:
+            run = _populate_capture_dir(Path(t) / "0100AABBCCDD0000_ov")
+            cat = Path(t) / "catalog.db"
+            _make_catalog(cat, title_id="0100AABBCCDD0000")
+
+            # TSV override: VS bumped to 112r/0sp (cliff) clearing fvnull caveat, FS reduced to 96r/0sp (no cliff)
+            stats_tsv = Path(t) / "vpair_stats.tsv"
+            _write_tsv(
+                stats_tsv,
+                ["key", "stage", "regs", "spill", "instrs", "note"],
+                [
+                    ["vaaaa1111", "vs", 112, 0, 2100, "vpair_stats"],
+                    ["fcccc3333", "fs", 96, 0, 480, "measured"],
+                ],
+            )
+            diag_tsv = diagnose_frame.diagnose_run(
+                run, catalog=str(cat), stats=str(stats_tsv), no_write=True, quiet=True
+            )
+            by_key = {s["key"][:8]: s for s in diag_tsv["hot_shaders"]}
+            self.assertEqual(by_key["aaaa1111"]["agx_regs"], 112)
+            self.assertEqual(by_key["aaaa1111"]["agx_spill"], 0)
+            self.assertEqual(by_key["aaaa1111"]["agx_instrs"], 2100)
+            self.assertEqual(by_key["aaaa1111"]["agx_source"], "stats_override")
+            self.assertEqual(by_key["aaaa1111"]["agx_note"], "vpair_stats")
+            self.assertIn(">104r cliff", by_key["aaaa1111"]["cliff_flag"])
+            self.assertNotIn(">128r spill", by_key["aaaa1111"]["cliff_flag"])
+            self.assertEqual(by_key["cccc3333"]["agx_regs"], 96)
+            self.assertEqual(by_key["cccc3333"]["cliff_flag"], "")
+
+            # JSON dict override: standalone without --catalog
+            stats_json = Path(t) / "vpair_stats.json"
+            stats_json.write_text(json.dumps({
+                "aaaa1111bbbb2222": {"agx_regs": 140, "agx_spill": 16, "insts": 3000},
+            }))
+            diag_json = diagnose_frame.diagnose_run(
+                run, stats=str(stats_json), no_write=True, quiet=True
+            )
+            by_key_j = {s["key"][:8]: s for s in diag_json["hot_shaders"]}
+            self.assertEqual(by_key_j["aaaa1111"]["agx_regs"], 140)
+            self.assertEqual(by_key_j["aaaa1111"]["agx_spill"], 16)
+            self.assertEqual(by_key_j["aaaa1111"]["agx_instrs"], 3000)
+            self.assertEqual(by_key_j["aaaa1111"]["agx_source"], "stats_override")
+            self.assertEqual(by_key_j["aaaa1111"]["cliff_flag"], ">128r spill")
+            md_j = diagnose_frame._render_md(diag_json)
+            self.assertNotIn("fvnull()", md_j)
+
 
 class TestCountersJoinLabelResolution(unittest.TestCase):
     def _make_base_run(self, root: Path):

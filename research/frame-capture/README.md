@@ -14,14 +14,14 @@ Status: research tooling. The host side (`DM_NVN_CMDLOG`) is not on upstream `ma
 
 ```sh
 python3 research/frame-capture/diagnose_frame.py <run_dir> \
-  [--catalog <catalog.db>] [--title-id <TID>] \
+  [--catalog <catalog.db>] [--stats <stats.json|tsv>] [--title-id <TID>] \
   [--compare <base_run_dir>] [--recompute] [--no-write] [--top 15] [--quiet]
 ```
 
 Outputs (written into `<run_dir>` unless `--no-write` or overridden via `--out-md` / `--out-json` / `--out-hot`):
-- `frame_diagnosis.md`: all 9 diagnostic sections (health/clock, stage budget, architecture/census with classifier evidence, top passes, hot shaders with optional catalog AGX/SM86 & cliff flags, GPU hardware counters, hazards/draw-deltas, auto-flags, Section 9 Metal-Native Target & Distance Estimate, and optional `--compare` table).
-- `frame_diagnosis.json`: machine-readable version of the same report (including `metal_native_distance`, `classifier_evidence`, and `comparison` when `--compare` is passed).
-- `hot_shaders.tsv`: ranked hot shaders table for follow-up analysis.
+- `frame_diagnosis.md`: all 9 diagnostic sections (health/clock, stage budget, architecture/census with classifier evidence, top passes, hot shaders with optional catalog AGX/SM86, `--stats` override & cliff flags, GPU hardware counters, hazards/draw-deltas, auto-flags, Section 9 Metal-Native Target & Distance Estimate, and optional `--compare` table).
+- `frame_diagnosis.json`: machine-readable version of the same report (including `metal_native_distance`, `classifier_evidence`, `stats_override`, and `comparison` when `--compare` is passed).
+- `hot_shaders.tsv`: ranked hot shaders table for follow-up analysis (includes `pair_keys`, top paired `fs:<key8>` / `vs:<key8>` partners from `progs.tsv` / `vs_fs_pairs.tsv`, for feeding into `pairbench.py` / `vpair_stats`).
 
 With `--no-write`, nothing is written inside `<run_dir>` (orchestration helpers `cnt_export.sh`, `frame_capture.main`, `loadstore_table.main`, `buf_edges.main`, `counters_join.join` and default `<run_dir>/frame_diagnosis.*` outputs are skipped). Explicit `--out-md` / `--out-json` / `--out-hot` paths that resolve outside `<run_dir>` are still honored; read-only in-memory steps (`pass_census`, `counters_join.standalone_summary`, `summarize_draws`, `summarize_draw_deltas`, `--catalog`, `--compare`) still run.
 

@@ -12,6 +12,7 @@ Usage:
     [--out-json PATH]    default: <run_dir>/frame_diagnosis.json (unless --no-write)
     [--out-hot PATH]     default: <run_dir>/hot_shaders.tsv (unless --no-write)
     [--catalog PATH]     optional SQLite catalog.db (sm86 + results tables)
+    [--stats PATH]       optional JSON/TSV AGX stats override (applied after --catalog)
     [--title-id TID]     optional title_id filter for --catalog
     [--top N]            default: 15 (top passes and hot shaders)
     [--recompute]        re-run underlying joiners even if TSVs already exist
@@ -715,13 +716,14 @@ def _stream_passes_and_shaders(run, top_n=15):
                 dom = "stalled"
             ps["dom_counts"][dom] += 1
 
-    # Stream progs.tsv for shader attribution & draw counts per pass
+    # Stream progs.tsv for shader attribution, draw counts per pass, & VS+FS pairings
     shader_stats = collections.defaultdict(lambda: {
         "stage": "",
         "est_ms": 0.0,
         "count": 0,
         "passes": collections.Counter(),
     })
+    pair_counts = collections.defaultdict(collections.Counter)
     progs_path = run / "progs.tsv"
     if progs_path.exists():
         # Need per-eid total count to apportion encoder ms proportionally
@@ -745,6 +747,8 @@ def _stream_passes_and_shaders(run, top_n=15):
             for prog, cnt in plist:
                 share_ms = enc_ms * (cnt / tot_cnt)
                 pass_stats[norm]["shaders"][prog] += cnt
+                vs_keys = []
+                fs_keys = []
                 for tok in re.split(r"[/\s]+", prog):
                     if len(tok) < 2:
                         continue
@@ -755,11 +759,36 @@ def _stream_passes_and_shaders(run, top_n=15):
                     else:
                         st = "cs" if kind == "B" else "unk"
                         key = tok.lower()
+                    if st == "vs":
+                        vs_keys.append(key[:8])
+                    elif st == "fs":
+                        fs_keys.append(key[:8])
                     ss = shader_stats[(key, st)]
                     ss["stage"] = st
                     ss["est_ms"] += share_ms
                     ss["count"] += cnt
                     ss["passes"][norm] += share_ms
+                if vs_keys and fs_keys:
+                    for vk in vs_keys:
+                        for fk in fs_keys:
+                            pair_counts[(vk, "vs")][fk] += cnt
+                            pair_counts[(fk, "fs")][vk] += cnt
+
+    # Merge vs_fs_pairs.tsv if present (without double-counting pairs already seen in progs.tsv)
+    pairs_path = run / "vs_fs_pairs.tsv"
+    if pairs_path.exists():
+        for row in _stream_tsv(pairs_path):
+            raw_v = (row.get("vs") or row.get("vs_key") or "").strip().lower()
+            raw_f = (row.get("fs") or row.get("fs_key") or "").strip().lower()
+            if not raw_v or not raw_f:
+                continue
+            vk = raw_v[1:9] if (len(raw_v) >= 9 and raw_v[0] == "v" and HEX8_PREFIX_RE.match(raw_v[1:])) else raw_v[:8]
+            fk = raw_f[1:9] if (len(raw_f) >= 9 and raw_f[0] == "f" and HEX8_PREFIX_RE.match(raw_f[1:])) else raw_f[:8]
+            draws = _int(row.get("draws") or row.get("count"), 1)
+            if fk not in pair_counts[(vk, "vs")]:
+                pair_counts[(vk, "vs")][fk] += max(1, draws)
+            if vk not in pair_counts[(fk, "fs")]:
+                pair_counts[(fk, "fs")][vk] += max(1, draws)
 
     # Stream dispatches.tsv for compute dispatch counts
     disp_path = run / "dispatches.tsv"
@@ -869,6 +898,14 @@ def _stream_passes_and_shaders(run, top_n=15):
         top_p_total = pass_stats[top_p]["ms"] if (top_p and top_p in pass_stats) else 0.0
         pass_share = (100.0 * top_p_ms / top_p_total) if top_p_total > 0 else 0.0
         prof_ms, id_conf = prof_map.get(key[:8], (None, None))
+        if st == "vs":
+            partners = pair_counts.get((key[:8], "vs"))
+            pair_keys = ",".join(f"fs:{pk}" for pk, _ in partners.most_common(3)) if partners else "-"
+        elif st == "fs":
+            partners = pair_counts.get((key[:8], "fs"))
+            pair_keys = ",".join(f"vs:{pk}" for pk, _ in partners.most_common(3)) if partners else "-"
+        else:
+            pair_keys = "-"
         hot_shaders.append({
             "key": key,
             "stage": st,
@@ -879,6 +916,7 @@ def _stream_passes_and_shaders(run, top_n=15):
             "top_pass": top_p,
             "prof_ms_frame": round(prof_ms, 4) if prof_ms is not None else None,
             "id_conf": round(id_conf, 2) if id_conf is not None else None,
+            "pair_keys": pair_keys,
         })
 
     # Count read edges from reads.tsv if present
@@ -978,6 +1016,18 @@ def _stream_passes_and_shaders(run, top_n=15):
     }
 
 
+def _compute_cliff_flag(agx_regs=None, agx_spill=None, sm86_regs=None):
+    """Compute register/spill cliff flag string from AGX and SM86 counts."""
+    flags = []
+    if sm86_regs is not None and sm86_regs >= 200:
+        flags.append(">=200r monster")
+    if (agx_spill is not None and agx_spill > 0) or (agx_regs is not None and agx_regs > 128):
+        flags.append(">128r spill")
+    elif agx_regs is not None and agx_regs > 104:
+        flags.append(">104r cliff")
+    return ", ".join(flags) if flags else ""
+
+
 def _enrich_catalog(hot_shaders, catalog_path, title_id=None, run_dir=None):
     """Enrich hot_shaders list from SQLite catalog.db (sm86 + latest results tables)."""
     if not catalog_path or not hot_shaders:
@@ -1067,28 +1117,121 @@ def _enrich_catalog(hot_shaders, catalog_path, title_id=None, run_dir=None):
                 matched += 1
             agx_regs = rs["regs"] if (rs and rs["regs"] is not None) else None
             agx_spill = rs["spill"] if (rs and rs["spill"] is not None) else None
+            agx_instrs = rs["instrs"] if (rs and rs["instrs"] is not None) else None
             sm86_regs = sm["sm86_regs"] if (sm and sm["sm86_regs"] is not None) else None
             sm86_lmem = sm["lmem_ops"] if (sm and sm["lmem_ops"] is not None) else None
             sm86_fp16 = sm["fp16_pct"] if (sm and sm["fp16_pct"] is not None) else None
 
-            flags = []
-            if sm86_regs is not None and sm86_regs >= 200:
-                flags.append(">=200r monster")
-            if (agx_spill is not None and agx_spill > 0) or (agx_regs is not None and agx_regs > 128):
-                flags.append(">128r spill")
-            elif agx_regs is not None and agx_regs > 104:
-                flags.append(">104r cliff")
-
             s["agx_regs"] = agx_regs
             s["agx_spill"] = agx_spill
+            s["agx_instrs"] = agx_instrs
             s["sm86_regs"] = sm86_regs
             s["sm86_lmem"] = sm86_lmem
             s["sm86_fp16_pct"] = round(sm86_fp16, 1) if sm86_fp16 is not None else None
-            s["cliff_flag"] = ", ".join(flags) if flags else ""
+            s["cliff_flag"] = _compute_cliff_flag(agx_regs, agx_spill, sm86_regs)
+            if rs is not None and (agx_regs is not None or agx_spill is not None or agx_instrs is not None):
+                s["agx_source"] = "catalog"
+                if s.get("stage") == "vs":
+                    s["agx_note"] = "standalone vstats (fvnull)"
 
         return {"path": str(cp), "title_id": title_id, "matched": matched, "total": len(hot_shaders)}
     finally:
         con.close()
+
+
+def _parse_opt_int(val):
+    if val is None or val == "" or val == "-":
+        return None
+    try:
+        return int(round(float(val)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _norm_stats_stage(raw):
+    st = (raw or "").strip().lower()
+    if st in ("v", "vs", "vert", "vertex"):
+        return "vs"
+    if st in ("f", "fs", "ps", "frag", "fragment", "pixel"):
+        return "fs"
+    if st in ("c", "cs", "comp", "compute"):
+        return "cs"
+    return st or None
+
+
+def _apply_stats_override(hot_shaders, stats_path):
+    """Overlay AGX stats from a JSON or TSV file onto hot_shaders (after --catalog)."""
+    if not stats_path or not hot_shaders:
+        return None
+    sp = Path(stats_path)
+    if not sp.exists():
+        return {"error": f"stats file not found: {stats_path}"}
+
+    raw_text = sp.read_text(errors="replace")
+    stripped = raw_text.lstrip()
+    entries = []
+    if sp.suffix.lower() == ".json" or stripped.startswith("{") or stripped.startswith("["):
+        payload = json.loads(raw_text)
+        if isinstance(payload, list):
+            for item in payload:
+                if isinstance(item, dict) and item.get("key"):
+                    entries.append(item)
+        elif isinstance(payload, dict):
+            for k, v in payload.items():
+                if isinstance(v, dict):
+                    row = dict(v)
+                    row.setdefault("key", k)
+                    entries.append(row)
+        else:
+            return {"error": f"unsupported JSON stats format in {stats_path}"}
+    else:
+        for row in _stream_tsv(sp):
+            if row.get("key"):
+                entries.append(row)
+
+    by_key_stage = {}
+    by_key = {}
+    hex8_re = re.compile(r"^[0-9a-f]{8}")
+    for item in entries:
+        rk = str(item.get("key", "")).strip().lower()
+        if not rk:
+            continue
+        st = _norm_stats_stage(item.get("stage"))
+        if len(rk) >= 9 and rk[0] in "vfcmo" and hex8_re.match(rk[1:]):
+            if not st and rk[0] in "vfc":
+                st = {"v": "vs", "f": "fs", "c": "cs"}[rk[0]]
+            rk = rk[1:]
+        k8 = rk[:8]
+        if st:
+            by_key_stage[(k8, st)] = item
+        if k8 not in by_key:
+            by_key[k8] = item
+
+    matched = 0
+    for s in hot_shaders:
+        k8 = s.get("key", "")[:8].lower()
+        st = _norm_stats_stage(s.get("stage"))
+        ov = by_key_stage.get((k8, st)) or by_key.get(k8)
+        if not ov:
+            continue
+        matched += 1
+        for field, aliases in (
+            ("agx_regs", ("agx_regs", "regs")),
+            ("agx_spill", ("agx_spill", "spill")),
+            ("agx_instrs", ("agx_instrs", "instrs", "insts")),
+        ):
+            for a in aliases:
+                if a in ov:
+                    s[field] = _parse_opt_int(ov[a])
+                    break
+        note = ov.get("note") if "note" in ov else ov.get("agx_note")
+        s["agx_note"] = (str(note).strip() if note is not None else "")
+        s["agx_source"] = "stats_override"
+        s["cliff_flag"] = _compute_cliff_flag(
+            s.get("agx_regs"), s.get("agx_spill"), s.get("sm86_regs")
+        )
+
+    return {"path": str(sp), "entries": len(entries), "matched": matched, "total": len(hot_shaders)}
 
 
 def _parse_hazards(run):
@@ -1400,7 +1543,7 @@ def _estimate_metal_native_distance(diag):
     return out
 
 
-def diagnose_run(run_dir, top_n=15, catalog=None, title_id=None, recompute=False, quiet=False, no_write=False):
+def diagnose_run(run_dir, top_n=15, catalog=None, stats=None, title_id=None, recompute=False, quiet=False, no_write=False):
     """Run full diagnosis on a single run directory and return structured dict."""
     run = Path(run_dir).resolve()
     notes, cnt_mode, standalone_info, draw_summary, delta_summary = _auto_orchestrate(
@@ -1460,6 +1603,11 @@ def diagnose_run(run_dir, top_n=15, catalog=None, title_id=None, recompute=False
     cat_meta = None
     if catalog:
         cat_meta = _enrich_catalog(ps_data["hot_shaders"], catalog, title_id=title_id, run_dir=run)
+
+    # Optional --stats override (applied AFTER --catalog, or standalone)
+    stats_meta = None
+    if stats:
+        stats_meta = _apply_stats_override(ps_data["hot_shaders"], stats)
 
     # Hazards & draw diagnostics
     hazards = _parse_hazards(run) or {}
@@ -1523,6 +1671,7 @@ def diagnose_run(run_dir, top_n=15, catalog=None, title_id=None, recompute=False
         "top_passes": ps_data["top_passes"],
         "hot_shaders": ps_data["hot_shaders"],
         "catalog": cat_meta,
+        "stats_override": stats_meta,
         "counters": {
             "mode": cnt_mode,
             **cnt_parsed,
@@ -1584,7 +1733,8 @@ def _write_hot_tsv(hot_shaders, path):
     cols = [
         "key", "stage", "est_ms_frame", "pass_share_pct", "passes",
         "draws_or_dispatches_per_frame", "top_pass", "prof_ms_frame", "id_conf",
-        "agx_regs", "agx_spill", "sm86_regs", "sm86_lmem", "sm86_fp16_pct", "cliff_flag",
+        "agx_regs", "agx_spill", "agx_instrs", "sm86_regs", "sm86_lmem",
+        "sm86_fp16_pct", "cliff_flag", "pair_keys", "agx_source", "agx_note",
     ]
     with open(path, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols, delimiter="\t", extrasaction="ignore")
@@ -1713,15 +1863,21 @@ def _render_md(diag, comparison=None):
     cm = diag.get("catalog")
     if cm:
         lines.append(f"_Catalog enrichment: `{cm.get('path')}` (title_id={cm.get('title_id')}, matched {cm.get('matched')}/{cm.get('total')})_")
+    sm_ov = diag.get("stats_override")
+    if sm_ov:
+        lines.append(f"_Stats override: `{sm_ov.get('path')}` (matched {sm_ov.get('matched')}/{sm_ov.get('total')})_")
+    if any(s.get("agx_note") == "standalone vstats (fvnull)" for s in diag["hot_shaders"]):
+        lines.append("> Note: Standalone `catalog.db` VS rows pair with `fvnull()` (hiding VS spill / ~79% of instrs); true VS regs/spill require paired `vpair_stats` (pass `--stats`).")
     if diag["hot_shaders"]:
-        lines.append("| Key | Stg | est ms/f | Pass% | Top Pass | AGX r/sp | SM86 r/fp16% | Cliff |")
-        lines.append("|---|---|---:|---:|---|---:|---:|---|")
+        lines.append("| Key | Stg | est ms/f | Pass% | Top Pass | AGX r/sp | SM86 r/fp16% | Cliff | Pairs |")
+        lines.append("|---|---|---:|---:|---|---:|---:|---|---|")
         for s in diag["hot_shaders"]:
             agx = f"{s.get('agx_regs')}/{s.get('agx_spill')}" if s.get("agx_regs") is not None else "-"
             sm = f"{s.get('sm86_regs')}/{s.get('sm86_fp16_pct')}%" if s.get("sm86_regs") is not None else "-"
+            pk = s.get("pair_keys") or "-"
             lines.append(
                 f"| `{s['key']}` | {s['stage']} | {s['est_ms_frame']:.3f} | {s['pass_share_pct']:.0f}% | "
-                f"`{s['top_pass'][:26]}` | {agx} | {sm} | {s.get('cliff_flag','')} |"
+                f"`{s['top_pass'][:26]}` | {agx} | {sm} | {s.get('cliff_flag','')} | `{pk}` |"
             )
     else:
         lines.append("_No shader data available._")
@@ -1856,6 +2012,7 @@ def main(argv=None):
     ap.add_argument("--out-json", help="Output JSON path (default: <run_dir>/frame_diagnosis.json)")
     ap.add_argument("--out-hot", help="Output hot shaders TSV path (default: <run_dir>/hot_shaders.tsv)")
     ap.add_argument("--catalog", help="Optional SQLite catalog.db path (sm86 + results tables)")
+    ap.add_argument("--stats", help="Optional JSON/TSV AGX stats override file (applied after --catalog)")
     ap.add_argument("--title-id", help="Optional title_id filter for --catalog")
     ap.add_argument("--top", type=int, default=15, help="Top N passes and hot shaders (default: 15)")
     ap.add_argument("--recompute", action="store_true", help="Re-run underlying joiners even if TSVs exist")
@@ -1870,7 +2027,7 @@ def main(argv=None):
         return 1
 
     diag = diagnose_run(
-        run, top_n=args.top, catalog=args.catalog, title_id=args.title_id,
+        run, top_n=args.top, catalog=args.catalog, stats=args.stats, title_id=args.title_id,
         recompute=args.recompute, quiet=args.quiet, no_write=args.no_write
     )
 
