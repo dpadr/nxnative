@@ -7,6 +7,8 @@
 static id<MTLDevice> g_dev;
 static id<MTLResidencySet> residency;
 static NSMutableArray<dispatch_block_t> *g_commit_blocks;
+#define VIS_SLOTS 8192
+static id<MTLBuffer> g_vis;
 static int g_vis_on, g_enc_vis, g_enc_has_vis;
 static uint64_t g_stat_pass, g_stat_draw;
 static _Atomic uint64_t g_cur_frame;
@@ -59,7 +61,8 @@ int main(void) {
         td.storageMode = MTLStorageModePrivate;
         id<MTLTexture> target = [g_dev newTextureWithDescriptor:td];
         [residency addAllocation:target];
-        id<MTLBuffer> guest = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+        id<MTLBuffer> guest = [g_dev newBufferWithLength:(VIS_SLOTS+8192)*8 options:MTLResourceStorageModeShared];
+        g_vis = guest;
         res_add(guest);
         indices = [g_dev newBufferWithBytes:(uint16_t[]){0,1,2} length:6 options:MTLResourceStorageModeShared];
         res_add(indices);
@@ -69,13 +72,13 @@ int main(void) {
         id<MTL4CommandBuffer> cb = [g_dev newCommandBuffer];
         [cb beginCommandBufferWithAllocator:allocator];
         g_commit_blocks = [NSMutableArray array];
-        for (int pass=0; pass<2; pass++) {
+        for (int pass=0; pass<3; pass++) {
             g_stat_pass++;
             MTL4RenderPassDescriptor *pd = [MTL4RenderPassDescriptor new];
             pd.colorAttachments[0].texture = target;
             pd.colorAttachments[0].loadAction = MTLLoadActionClear;
             pd.colorAttachments[0].storeAction = MTLStoreActionStore;
-            g_vis_on = g_enc_has_vis = pass;
+            g_vis_on = g_enc_has_vis = pass != 0;
             if (pass) pd.visibilityResultBuffer = guest;
             gw_bandwidth(pd);
             gw_prepare(pd);
@@ -83,12 +86,17 @@ int main(void) {
             [residency commit];
             id<MTL4RenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:pd];
             [en setRenderPipelineState:pipeline];
-            if (pass) enc_r_visibility(en, MTLVisibilityResultModeCounting, 8);
+            g_enc_vis = pass == 1 ? 2 : 0;
+            if (g_enc_vis) enc_r_visibility(en, MTLVisibilityResultModeCounting, 8);
             Shader v = {"vs"}, f = {"fs"};
             NvProg prog = {{&v,&f}}, *pr = &prog;
             p_draw_idx draw = {.itype=1, .count=3, .instances=1}, *di = &draw, *dw = NULL;
             for (int i=0; i<2; i++) {
                 g_stat_draw++;
+                if (pass == 1 && i == 1) {
+                    enc_r_visibility(en, MTLVisibilityResultModeDisabled, 0);
+                    g_enc_vis = 0;
+                }
                 draw.base_vertex = i*3;
                 int prim = 4;
                 GW_DRAW([en drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:3 indexType:MTLIndexTypeUInt16
