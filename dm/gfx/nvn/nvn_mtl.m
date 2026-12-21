@@ -38270,7 +38270,6 @@ void mtl_sub_coalesce_barrier(void) {
     g_fb_bar++;
     g_fb_tiled_bar = 0;
     g_dsp_game_bar = 1;
-    g_mdx_epoch++;
     g_ixc_n = 0; g_ixc_wr = ~0ull;
     g_wide_n = 0; g_wide_wr = ~0ull;
     g_trst_n = 0; g_trst_wr = ~0ull;
