@@ -50,3 +50,17 @@ The generated source is for a disposable build only. Use a clean host for timing
 Run `python3 visibility_passes.py work` for JSON lines ranked by known zero-sample index references. Add `--dump game.log --pass-id N` to join a pass to its own run's `DM_NVN_PASSDUMP=<frame> DM_NVN_PASSDUMP_ALL=1` output. A join requires the measured shader sequence to match the logged draws. Both ends must match the logged span. Internal draw ID gaps appear in `unmeasured_draws` and are excluded from counts and state summaries. Only hooked draws count. Later sampled reads match attachment serials within the frame and may include overwritten textures. Missing reads cannot establish dead output. Pass splits can change between runs. Compare state, targets and shader mix before associating a timing with a group of draws.
 
 Use `python3 visibility_warnings.py FRAME CONTROL_LOG PROBE_LOG` to review both logs. Only freeze and slow residency warnings followed by a pre-capture GPU profile marker qualify as startup noise. New warning categories in the probe, unbounded warnings and other errors require review. Check screenshots separately.
+
+### In-game depth elimination A/B
+
+Build a throwaway host from the same revision as the captures. Generate its NVN source outside the repository. For each input, choose a pass with complete visibility and index coverage and check the state with visibility_passes.py. This diagnostic targets the split draw_issue host path and the observed depth-only state (depth compare 2, writes enabled, no stencil, color writes or blending).
+
+```sh
+python3 elimination.py "$NVN/nvn_mtl.m" --size 1440 810 \
+  --capture "$WORK1" "$PASS1" --capture "$WORK2" "$PASS2" > "$OUT/probe.m"
+python3 elimination_report.py "$RUN"
+```
+
+Link probe.m in place of nvn_mtl.m. Use DM_NVN_ENC_LABEL=1 and DM_AB_DEPTH=1 with serial replay, a stationary camera, no visibility instrumentation and a run past frame 2640. Frames 1680–2639 alternate 120-frame blocks in ABBA ABBA order. A issues matched draws and B omits them. Inspect screenshots at switches and compare matched counts. The report excludes block edges and five frames around each screenshot. Positive paired differences mean lower times during B. Frame times include unrelated work.
+
+This deliberately changes rendering and can change guest counters. Matching draw parameters cannot identify object transforms, buffers or side effects. Do not distribute this host or use the signatures as a production optimization.
