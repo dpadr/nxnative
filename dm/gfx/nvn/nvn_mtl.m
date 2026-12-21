@@ -13472,7 +13472,7 @@ static void shmap_read(void) {
 
 // Clean-read epoch shared by g_ubo_rc (ubo_read) and NvShader (args_bindless_hu_clean), so both invalidate on pool_gen_cur(), UBO deferred/pending/SBW writes, or submission snapshot table changes.
 typedef struct {
-    uint64_t ubd_ver, pgen;
+    uint64_t ubd_ver, pgen, ubs_gen;
     uint32_t sbw_gen, pend_gen, ubq_gen;
     int npend, nhw_sub;
     const void *ubq_tab;
@@ -27477,9 +27477,10 @@ static int args_bindless_patch_mode(void) {
     return m;
 }
 static inline int args_bindless_patch_on(void) { return sw_on(args_bindless_patch_mode()); }
+static uint64_t g_ubs_gen;
 static inline ubo_clean_epoch ubo_clean_epoch_cur(uint64_t pgen) {
     return (ubo_clean_epoch){
-        .ubd_ver = g_ubd_ver, .pgen = pgen,
+        .ubd_ver = g_ubd_ver, .pgen = pgen, .ubs_gen = g_ubs_gen,
         .sbw_gen = g_sbw_gen, .pend_gen = g_pend_gen,
         .ubq_gen = g_ubq_cur_tab ? g_ubq_cur_tab->gen : 0,
         .npend = g_npend, .nhw_sub = g_nhw_sub,
@@ -27487,9 +27488,9 @@ static inline ubo_clean_epoch ubo_clean_epoch_cur(uint64_t pgen) {
     };
 }
 static inline int ubo_clean_epoch_eq(const ubo_clean_epoch *a, const ubo_clean_epoch *b) {
-    return a->pgen == b->pgen && a->ubd_ver == b->ubd_ver && a->sbw_gen == b->sbw_gen &&
-           a->npend == b->npend && a->pend_gen == b->pend_gen && a->nhw_sub == b->nhw_sub &&
-           a->ubq_tab == b->ubq_tab && a->ubq_gen == b->ubq_gen;
+    return a->pgen == b->pgen && a->ubd_ver == b->ubd_ver && a->ubs_gen == b->ubs_gen &&
+           a->sbw_gen == b->sbw_gen && a->npend == b->npend && a->pend_gen == b->pend_gen &&
+           a->nhw_sub == b->nhw_sub && a->ubq_tab == b->ubq_tab && a->ubq_gen == b->ubq_gen;
 }
 typedef struct {
     uint64_t addr, size, sub, sgen, valid_len;
@@ -27969,7 +27970,6 @@ static inline __attribute__((always_inline)) int cb_gpu_addr(int st, int reg, ui
 // Encode-time uniform snapshot fallback (DM_NVN_UB_SNAP=1, or a range not in g_ubq_cur_tab): small CPU-written uniform ranges copied into the submission arena.
 // When g_ubq_cur_tab holds a clean submit-time GPU-slab copy (mode 2), ub_snap returns its GPU address directly with no second copy or arena allocation.
 enum { UBS_N = 4096, UBS_MAX = UBQ_MAX };
-static uint64_t g_ubs_gen;
 static struct { uint64_t addr, len, copy_len, sub, epoch, ubs_gen, gpu; __unsafe_unretained id<MTLBuffer> buf; } g_ubs[UBS_N];
 static __attribute__((noinline)) uint64_t ub_snap(uint64_t addr, uint64_t len, uint64_t u_size, uint64_t direct, __unsafe_unretained id<MTLBuffer> *use) {
     uint64_t need = len < u_size ? len : ub_bound(u_size);
