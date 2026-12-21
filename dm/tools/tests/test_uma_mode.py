@@ -106,11 +106,16 @@ class UmaModeRewriteTests(unittest.TestCase):
         self.assertNotIn('dm_uma_resolve_rw', out)
         self.assertNotIn('thread bool& in_bounds', out)
         self.assertIn('ulong hi = leaf.y & 0x0000fffffffffffful;', out)
-        self.assertIn('if (guest < hi && span <= hi - guest)', out)
-        self.assertIn('return guest + leaf.x;', out)
-        self.assertIn('return hdr[3];', out)
-        # Call-free dmsh_raw_base fast path resolves span 0 and cross-segment span 1 via dm_uma_lookup (no 3rd 4096-step miss-probe)
+        res_start = out.index('ulong dm_uma_resolve(')
+        res_body = out[res_start:out.index('\n}\n', res_start)]
+        self.assertIn('if (rel < hdr[6])', res_body)
+        self.assertIn('bool ok = (guest < hi) && (span <= hi - guest);', res_body)
+        self.assertIn('return select(hdr[3], guest + leaf.x, ok);', res_body)
+        self.assertNotIn('if (guest < hi && span <= hi - guest)', res_body)
+        self.assertIn('return hdr[3];', res_body)
+        # Call-free dmsh_raw_base fast path resolves span 0 and cross-segment span 1 inline via dm_uma_lookup (no 3rd 4096-step miss-probe, no noinline call frame)
         self.assertIn('ulong2 dm_uma_lookup(ulong guest, const device ulong* hdr)', out)
+        self.assertNotIn('dm_uma_lookup_span1', out)
         self.assertIn('int idx = dmsh_raw_find(uint(_10), uint(_11), fp_s1);', out)
         rb_start = out.index('int dmsh_raw_base(')
         rb_body = out[rb_start:out.index('\n}\n', rb_start)]
@@ -123,6 +128,17 @@ class UmaModeRewriteTests(unittest.TestCase):
         self.assertIn('ulong _dm_z = _dm_hdr[3];', rb_body)
         self.assertNotIn('4096ul', rb_body)
         self.assertNotIn('if (_dm_ok)', rb_body)
+
+    def test_raw_find_stays_noinline_except_mesh(self):
+        inlined_src = STOCK_RAW_BASE_PS.replace(
+            'static __attribute__((noinline))\nint dmsh_raw_find(',
+            'static inline __attribute__((always_inline))\nint dmsh_raw_find(',
+        )
+        for stage in ('ps', 'vs', 'cs', 'ts', 'rt', ''):
+            out = dmsh_rewrite.raw_noinline(inlined_src, stage=stage)
+            self.assertIn('static __attribute__((noinline))\nint dmsh_raw_find(', out)
+        out_ms = dmsh_rewrite.raw_noinline(STOCK_RAW_BASE_PS, stage='ms')
+        self.assertIn('static inline __attribute__((always_inline))\nint dmsh_raw_find(', out_ms)
 
     def test_2span_collapse_mode1_only_overflow_safe_bounds(self):
         out = dmsh_rewrite.uma_mode_rewrite(STOCK_RAW_BASE_PS)

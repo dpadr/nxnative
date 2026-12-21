@@ -81,20 +81,22 @@ def attribute(src, name):
 
 
 class RawNoinline(unittest.TestCase):
-    def test_all_stages_keep_radix_find_inline(self):
+    def test_non_mesh_stages_noinline_and_mesh_keeps_inline(self):
         noinl_src = SRC.replace(f'{INLINE}\nint dmsh_raw_find(', f'{NOINLINE}\nint dmsh_raw_find(')
         for stage in ('', 'ms', 'ts', 'vs', 'ps', 'cs', 'rt'):
+            expected = SRC if stage == 'ms' else noinl_src
+            expected_attr = INLINE if stage == 'ms' else NOINLINE
             for source in (SRC, noinl_src):
                 with self.subTest(stage=stage, from_noinline=source != SRC):
                     out = raw_noinline(source, stage=stage)
-                    self.assertEqual(out, SRC)
-                    self.assertEqual(attribute(out, 'dmsh_raw_find'), INLINE)
+                    self.assertEqual(out, expected)
+                    self.assertEqual(attribute(out, 'dmsh_raw_find'), expected_attr)
                     self.assertEqual(raw_noinline(out, stage=stage), out)
 
     def test_unchanged(self):
         plain = HEAD + OTHER + helper('_71', '_70') + MAIN
         self.assertEqual(raw_noinline(plain), plain)
-        self.assertEqual(raw_noinline(SRC), SRC)
+        self.assertEqual(raw_noinline(SRC, stage='ms'), SRC)
 
     def test_const_subgroup_shuffle_folds_literals_only(self):
         src = (

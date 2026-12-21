@@ -1298,12 +1298,13 @@ def gather_quad(off):
     if sorted(rel) != sorted(GATHER_QUAD): return None
     return f'int2({bx}, {by})', ''.join(GATHER_QUAD[r] for r in rel)
 
-# Raw global memory pool lookup (GlobalToStorage.GetRawFindFunction -> dmsh_raw_find): now a compact loop-free 4-level (9+9+9+9) page-table radix walk with no binary search
-# and no software register cache. Keeping dmsh_raw_find always_inline on every stage avoids Apple AGX's noinline call stack-spill frame (2.5-3.5x faster on Assassin's Creed Shadows
-# vertex shaders with 34-47 raw bases on Apple M6, while compiling 11-12% faster) and prevents M1/M2 mesh MachineOperand::setReg / noinline lockups.
+# Raw global memory pool lookup (GlobalToStorage.GetRawFindFunction -> dmsh_raw_find): keep noinline outside mesh stages so Mode 0 (UMA off, FC 236=0) does not inline
+# dozens of copies of the 4-level radix walk (when UMA is on at FC 236=1|2, dmsh_raw_find is dead-code-eliminated by the dm_uma_mode_val == 0u guard).
+# Keep always_inline on final mesh stages to avoid Apple M1/M2 mesh MachineOperand::setReg crashes.
 RAW_FIND = re.compile(r'\nstatic (?:inline __attribute__\(\(always_inline\)\)|__attribute__\(\(noinline\)\))\n(\w+ dmsh_raw_find\w*\()')
 def raw_noinline(msl, stage='cs'):
-    return RAW_FIND.sub(lambda m: '\nstatic inline __attribute__((always_inline))\n' + m.group(1), msl) if 'dmsh_raw_find' in msl else msl
+    attr = 'inline __attribute__((always_inline))' if stage == 'ms' else '__attribute__((noinline))'
+    return RAW_FIND.sub(lambda m: '\nstatic ' + attr + '\n' + m.group(1), msl) if 'dmsh_raw_find' in msl else msl
 
 # Workaround for Apple's M1/M2 (G13/G14) Metal backend (#3524): a two-entry raw global memory helper that reads and writes its 10 or 12 caller-owned cache words
 # directly through thread uint& parameters renders wrong addresses once inlined on G13/G14 (Ocarina of Time's flat distant trees ac2f3feb11427426 / f85bb2e8d78b864c
@@ -2372,8 +2373,8 @@ UMA_MODE_DECL = (
     '        uint l2_blk = reinterpret_cast<const device uint*>(hdr[5])[uint(rel >> 20)];\n'
     '        ulong2 leaf = reinterpret_cast<const device ulong2*>(hdr[7])[(ulong(l2_blk) << 8) | ((rel >> 12) & 255ul)];\n'
     '        ulong hi = leaf.y & 0x0000fffffffffffful;\n'
-    '        if (guest < hi && span <= hi - guest)\n'
-    '            return guest + leaf.x;\n'
+    '        bool ok = (guest < hi) && (span <= hi - guest);\n'
+    '        return select(hdr[3], guest + leaf.x, ok);\n'
     '    }\n'
     '    return hdr[3];\n'
     '}\n'
