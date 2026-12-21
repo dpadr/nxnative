@@ -13,7 +13,7 @@
 # Final summary: success / failure counts and the distribution of reasons; distribution of driver segment read offsets (those outside the range the replay layer can fill are listed separately);
 # a [RED] line per shader that built but lost something (shader_regressions.report_losses), which does not change the exit status
 import atexit, errno, inspect, multiprocessing, os, re, sys, json, mmap, struct, hashlib, shutil, subprocess, tempfile, time, collections, threading, concurrent.futures as cf
-import c1_guard, dmsh_alpha, dmsh_logic, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, dmsh_abi as abi   # abi: the driver segment layout and the binding kinds the host shares (dm/gfx/nvn/dmsh_abi.h)
+import c1_guard, dmsh_alpha, dmsh_logic, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_agx, dmsh_meshstage, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, dmsh_abi as abi   # abi: the driver segment layout and the binding kinds the host shares (dm/gfx/nvn/dmsh_abi.h)
 DM_ROOT = os.environ.get('DM_ROOT') or os.path.expanduser('~/dm-work')   # Workspace root (game files, build outputs and run artifacts are all under it)
 HOME = os.path.expanduser('~')
 dm_dir, out = sys.argv[1:3]; want = set(sys.argv[3:]); cache_root = out
@@ -730,7 +730,7 @@ RULES = []   # MSL rewrite rules attached by shader name (function, applicabilit
 # It covers what runs only when a shader misses the cache, since a hit restores the output and skips it: the MSL rewrites (dmsh_rewrite.py), the reflection (dmsh_reflect.py) and the entry points (dmsh_entry.py) too.
 # fs_uint embeds dmsh_side's shared body and the alpha and logic helpers in the cached MSL. The cached reflection includes
 # screen_varyings and depends on its helpers in dmsh_fetch too. A hit can come from an older chain (test_dmsh_code_fp.py).
-CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(open(m.__file__, 'r').read()) for m in (dmsh_chain, c1_guard, dmsh_alpha, dmsh_logic, dmsh_fetch, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_pvm, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, abi) + ((ios_metal,) if IOSOUT else ()))
+CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(open(m.__file__, 'r').read()) for m in (dmsh_chain, c1_guard, dmsh_alpha, dmsh_logic, dmsh_fetch, dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_agx, dmsh_meshstage, dmsh_pvm, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, abi) + ((ios_metal,) if IOSOUT else ()))
                          + b'\0abi\0' + repr(sorted(abi.VALUES.items())).encode()).hexdigest()
 TOOL_FP = tool_fingerprint().encode()
 
@@ -1007,6 +1007,10 @@ def finish(key, w, j, c1):
     try: src = dmsh_reflect.pool_arrays(src)   # handles traced to no slot read the pools the replay keeps (see pool_arrays)
     except ValueError as e: return 'pool rewrite failed', str(e)[:160], None
     src = dmsh_wide.wide_loads(src)   # storage words the translator split, read whole again (see dmsh_wide.py)
+    src = dmsh_agx.inline_spv_fp(src)   # replace [[clang::optnone]] on spvFAdd/FSub/FMul with always_inline + fp contract(off) (M1, dmsh_agx.py)
+    src = dmsh_agx.scalarize_dyn_cb(src)   # flatten dynamic constant-buffer vector subscripts (R6, dmsh_agx.py)
+    src = dmsh_agx.strip_nan_uv(src)   # remove redundant isnan UV select guards (R4, dmsh_agx.py)
+    src = dmsh_agx.strip_safe_ftz(src, f1_keep=j.get('f1_keep'))   # strip software FTZ guards only when f1_keep == 0 (R5, dmsh_agx.py)
     res = json.load(open(os.path.join(w, key + '.res.json')))
     src, cb_fixed = dmsh_rewrite.bounded_uniform_reads(src)   # statically-bounded computed uniform reads promoted into fixed (ub_padded covers short bindings)
     for b in res['cbufs']:
@@ -1024,6 +1028,7 @@ def finish(key, w, j, c1):
     if bounded_sbufs:   # all bounded storage buffers (c[0] SBUFP/UBOP and unsized SBUFU/SBUFQ); host keeps tests via sb_note/sb_note_addr on sparse/chunked/non-fitting bindings
         try: src = dmsh_rewrite.sb_fits(src)   # length-table tests behind dm_sb_fits, which the host sets while every bounded binding fits (see sb_fits)
         except ValueError as e: return 'storage bounds specialization failed', str(e)[:160], None
+    src = dmsh_agx.bounds_spec_ssbo_cb(src, stage=j['stage'])   # high-SSBO dm_sb_fits_on gate for VS/CS (after sb_fits)
     blend0 = 0
     if j['stage'] == 'ps': src, blend0 = dmsh_rewrite.blend_zero(src)   # a zero blend weight makes 0 of a NaN colour, as NVIDIA's blender does; before the entry points that share main0's body (see blend_zero)
     if j['stage'] == 'ps': src = dmsh_rewrite.discard_outputs(src)[0]   # a return on an already-discarded path writes no outputs; after blend_zero, whose guard on those returns goes with them (see discard_outputs)
@@ -1054,6 +1059,8 @@ def finish(key, w, j, c1):
         if spill: open(msl, 'w').write(src)
         try: src, loop_sites = dmsh_rewrite.compute_loops(src); open(msl, 'w').write(src)
         except ValueError as e: return 'compute loop containment failed', str(e)[:160], None
+        src = dmsh_agx.exclude_cas_retry_lg(src)   # strip dm_lg_go from CAS spurious-retry loops (CS-2, dmsh_agx.py)
+        src = dmsh_agx.outline_dm_lg_trip(src)   # outline cold dm_lg_cap abort path (CS-1, dmsh_agx.py)
         src = dmsh_rewrite.max_threads(src, j.get('local')); open(msl, 'w').write(src)   # the local size as the kernel's thread limit, so its pipeline allows the dispatch (see max_threads)
     if 'dmsh_raw_find' in src:
         src = dmsh_rewrite.raw_cache_by_value(dmsh_rewrite.raw_noinline(src, mesh['kind'] if mesh else j['stage'])); open(msl, 'w').write(src)   # native stages were translated as cs; mesh searches stay inline (see raw_noinline, raw_cache_by_value)

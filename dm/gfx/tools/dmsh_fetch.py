@@ -254,12 +254,12 @@ def fold(msl, bindings, om_only_ok=False):
     locn = {m.group(1): int(m.group(2)) for m in re.finditer(r'float4 (m_\d+) \[\[user\(locn(\d+)\)\]\];', src.split('struct main0_in', 1)[-1].split('};', 1)[0])}
     reg = {b['msl_name']: b['reg'] for b in bindings if b.get('kind') == abi.KIND_TEX and b.get('msl_name') and b.get('reg') is not None}
     # A sample the border colour correction wrapped (dmsh_rewrite.py border_emu) is taken whole: a tile read replaces the corrected sample, never feeds the correction
-    pat = re.compile(r'(dm_bs\()?spvDescriptorSet0\.(\w+)\.sample\(spvDescriptorSet0\.(\w+)Smplr, select\((_\d+), float2\(0\.0\), isnan\(\4\)\)\)'
-                     r'(?(1), spvDescriptorSet0\.%s, \d+u, spvDescriptorSet0\.\2, spvDescriptorSet0\.\3Smplr%s, select\(\4, float2\(0\.0\), isnan\(\4\)\)\))' % (abi.BORDER_MEMBER, abi.BORDER_TWIN))
+    pat = re.compile(r'(dm_bs\()?spvDescriptorSet0\.(\w+)\.sample\(spvDescriptorSet0\.(\w+)Smplr, (?:select\((_\d+), float2\(0\.0\), isnan\(\4\)\)|(_\d+))\)'
+                     r'(?(1), spvDescriptorSet0\.%s, \d+u, spvDescriptorSet0\.\2, spvDescriptorSet0\.\3Smplr%s, (?(4)select\(\4, float2\(0\.0\), isnan\(\4\)\)|\5)\))' % (abi.BORDER_MEMBER, abi.BORDER_TWIN))
     screen_uv = _screen_uv_vars(text)
     raw = []   # (match, tex_reg, how, prio, share_key); prio 0 = proven proj/frag_pos, 1 = heuristic tiled, 2 = plain varying_locn under the 32-call cap
     for m in pat.finditer(text):
-        member, var = m.group(2), m.group(4)
+        member, var = m.group(2), m.group(4) or m.group(5)
         if member not in tex or member != m.group(3) or member not in reg: continue
         d = re.search(r'float2 %s = float2\((_\d+), (_\d+)\);' % var, text)
         a = d and re.search(r'float %s = in\.(m_\d+)\.x;' % d.group(1), text); b = d and re.search(r'float %s = in\.(m_\d+)\.y;' % d.group(2), text)

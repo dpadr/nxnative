@@ -1010,12 +1010,11 @@ def storage_subword_msl(msl):
 # registers and spill go down a little), which those sizes are left out of. The line goes before the kernel's, which tools match at the start of a line. local: the translator's [x, y, z];
 # a missing or out-of-range size leaves the shader as it is
 MAX_THREADS = 1024   # Metal's limit for a compute threadgroup on every Apple GPU
-ALWAYS_FITS = 384   # threads a pipeline allows at the most registers a thread can take (128) on g13 / g14
 
 def max_threads(msl, local):
     if not local or len(local) != 3 or any(not isinstance(v, int) or v < 1 for v in local): return msl
     n = local[0] * local[1] * local[2]
-    if n <= ALWAYS_FITS or n > MAX_THREADS or '[[max_total_threads_per_threadgroup(' in msl: return msl
+    if n <= 0 or n > MAX_THREADS or '[[max_total_threads_per_threadgroup(' in msl: return msl
     return re.sub(r'^(kernel void main0\()', '[[max_total_threads_per_threadgroup(%d)]]\n\\1' % n, msl, count=1, flags=re.M)
 
 # Compute shared memory past Metal's limit: Apple's GPUs give a kernel 32 KB of threadgroup memory (maxThreadgroupMemoryLength), and Metal refuses a pipeline that declares more, while Ampere
