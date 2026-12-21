@@ -1416,6 +1416,15 @@ check_t_ua_hot_cache: t_ua_hot_cache
 	MTL_DEBUG_LAYER=1 DM_NVN_UA_HOT_CACHE=1 ./t_ua_hot_cache
 	MTL_DEBUG_LAYER=1 DM_NVN_UA_HOT_CACHE=ab DM_AB=60 ./t_ua_hot_cache
 
+# Cross-encoder barrier scope (DM_NVN_BLIT_BARRIER_SCOPE) and unified g_last_end_bar state machine
+t_blit_barrier_scope: $(OBJ_DIR)/t/t_blit_barrier_scope.m.o $(MTL_T_OBJ)
+	clang $(CFLAGS) -fobjc-arc -o $@ $^ $(FW)
+.PHONY: check_t_blit_barrier_scope
+check_t_blit_barrier_scope: t_blit_barrier_scope
+	MTL_DEBUG_LAYER=1 DM_NVN_BLIT_BARRIER_SCOPE=0 ./t_blit_barrier_scope
+	MTL_DEBUG_LAYER=1 DM_NVN_BLIT_BARRIER_SCOPE=1 ./t_blit_barrier_scope
+	MTL_DEBUG_LAYER=1 DM_NVN_BLIT_BARRIER_SCOPE=ab DM_AB=60 ./t_blit_barrier_scope
+
 # Submit-time and encode-time uniform snapshots (DM_NVN_UB_SNAP, issue #678)
 t_ub_snap: $(OBJ_DIR)/t/t_ub_snap.m.o $(MTL_T_NOHLE_OBJ)
 	clang $(CFLAGS) -fobjc-arc -o $@ $^ $(FW)

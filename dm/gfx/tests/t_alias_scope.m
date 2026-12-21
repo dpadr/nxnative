@@ -130,7 +130,7 @@ int main(void) { @autoreleasepool {
     CHECK("Pass 1 retains g_ad_pd while open", g_ad_pd == p1);
     rp_end();
     CHECK("rp_end clears g_ad_pd and g_ad_relaxed", g_ad_pd == nil && g_ad_relaxed == 0);
-    CHECK("Pass 1 left heap dirty with t1", g_ad_n == 1 && !g_ad_all && g_last_end_relaxed == 1);
+    CHECK("Pass 1 left heap dirty with t1", g_ad_n == 1 && !g_ad_all && g_last_end_bar == END_BAR_RELAXED);
 
     // Pass 2 (relaxed, unrelated attachment): fragment NVN_RB_TEX with S.tex_base != 0 reading t2 must flush mid-pass.
     S.tex_base = 64;

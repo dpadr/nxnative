@@ -3538,6 +3538,13 @@ static id<MTL4ComputeCommandEncoder> g_blit;
 // Buffer operations may use distinct Metal GPU addresses for one allocation
 // (overlapping pools or sparse mappings). Their encoder barriers need alias cache visibility.
 static int g_blit_alias;
+enum {
+    END_BAR_NONE = 0,        // fresh CB, queue switch, MetalFX/DLSS, AS build, unknown
+    END_BAR_RELAXED = 1,     // enc_r_end_pass: V/O/M/F -> F/D/B (Device only)
+    END_BAR_FULL_DEVICE = 2, // m4_end: All -> All (Device)
+    END_BAR_FULL_ALIAS = 3,  // m4_end: All -> All (Device | ResourceAlias)
+};
+static int g_last_end_bar;   // last encoder end barrier on g_cb (END_BAR_*)
 static inline MTL4VisibilityOptions blit_vis(void) { return resource_vis() | (g_blit_alias ? MTL4VisibilityOptionResourceAlias : 0); }
 static NSMutableArray<dispatch_block_t> *g_commit_blocks;
 @class NvGmlLog;
@@ -3635,12 +3642,12 @@ static void wt_drop_pool(const void *pool);
 static void bcp_img_seen_scan(void);
 static _Atomic int g_wt_pending;
 static unsigned g_evict_why[5];   // the last trim's packages (pkg_evict_idle): considered, used within PKG_IDLE_DS, of a kind not freed (placement-sparse, heap-backed), GPU-written, held (pin, sharing table, takeover)
-static int g_last_end_relaxed, g_game_barrier;   // the last encoder ended was a draw pass with the relaxed end barrier (nothing else since); the bits of the game's nvnCommandBufferBarrier calls since the last draw pass began
+static int g_game_barrier;   // the bits of the game's nvnCommandBufferBarrier calls since the last draw pass began
 static int g_q2_rel0, g_q2_gb0, g_rel_pre, g_rel_act;   // DM_NVN_MTLQ2: draw-pass barrier state saved/restored across second-queue pieces
 static uint64_t g_m0_serial, g_cur_serial;   // NVN queue serial last committed to g_q4; active NVN queue serial
 static int g_fb_tiled_bar;   // the last fragment-ordering barrier in this pass's target sequence had ORDER_FRAGMENTS_TILED without ORDER_FRAGMENTS or ORDER_PRIMITIVES (fb_tile_plan 'tiled' calls)
 void mtl_sub_begin(void) {
-    g_q2_rel0 = g_rel_act ? g_rel_pre : g_last_end_relaxed; g_q2_gb0 = g_game_barrier; g_rel_act = 0; g_sub_segs = 0;
+    g_q2_rel0 = g_rel_act ? g_rel_pre : g_last_end_bar; g_q2_gb0 = g_game_barrier; g_rel_act = 0; g_sub_segs = 0;
     mtl_init(); g_sub_serial++; atomic_store_explicit(&g_sub_serial_pub, g_sub_serial, memory_order_relaxed); g_seg = 0; g_seg_work = 0; g_vis_need = 1; g_fb_tiled_bar = 0;   // until its first samples-passed reset or report (vis_need_scan)
     treg_sparse_notes();   // the mappings made before this submission
     big_retired_chunks_flush();   // buffer-backed textures over chunks retired by lengthening or fallback promotion
@@ -3703,6 +3710,7 @@ void mtl_sub_begin(void) {
     if (alloc_share) { g_alloc_shared++; g_alloc_shares++; }
     else { [g_alloc4[alloc_i] reset]; g_alloc_frame = alloc_frame; g_alloc_shared = 1; g_alloc_used = 1; }
     [g_cb beginCommandBufferWithAllocator:g_alloc4[alloc_i]];
+    g_last_end_bar = END_BAR_NONE;
     ts_sub_begin();
     g_commit_blocks = [NSMutableArray array];
     bcp_img_seen_scan();
@@ -3731,7 +3739,22 @@ static int g_pass_late_res; // a draw of the open pass reads memory in a stage a
 static int g_pass_vdraws;   // draws of the open pass since its last vertex-stage barrier (bit 0 vertex, bit 1 task/mesh; order_draw): a vertex-stage write after them is ordered after their work
 static uint64_t g_order_vbar;   // ordering barriers kept inside the pass as a vertex-to-vertex barrier (prog_swrites)
 static void img_fit_upgrade(void); static int g_imfit_npend;   // textures an image slot needs a format view of (img_fit), upgraded before the next draw pass opens
-static int g_enc_clear_relaxed;   // whether the open clear-only pass began after a relaxed end (g_last_end_relaxed, g_game_barrier declared above)
+static int g_enc_clear_relaxed;   // whether the open clear-only pass began after a relaxed end (g_game_barrier declared above)
+static uint64_t g_bbs_r_skip, g_bbs_blit_skip, g_bbs_c_skip, g_bbs_blit_keep;
+static void bbs_at_exit(void) {
+    if (g_bbs_r_skip || g_bbs_blit_skip || g_bbs_c_skip || g_bbs_blit_keep)
+        MLOG("[bbs] DM_NVN_BLIT_BARRIER_SCOPE: render_skip=%llu blit_skip=%llu compute_skip=%llu blit_keep=%llu",
+             (unsigned long long)g_bbs_r_skip, (unsigned long long)g_bbs_blit_skip, (unsigned long long)g_bbs_c_skip, (unsigned long long)g_bbs_blit_keep);
+}
+static int sw_mode(const char *name, int dflt); static inline int sw_on(int m);
+static int blit_barrier_scope(void) {
+    static int v = -1;
+    if (v < 0) {
+        v = sw_mode("DM_NVN_BLIT_BARRIER_SCOPE", 0);
+        if (v) { atexit(bbs_at_exit); MLOG("DM_NVN_BLIT_BARRIER_SCOPE=%s: skip redundant MTLStageAll/ResourceAlias drains across render<->compute/blit transitions", getenv("DM_NVN_BLIT_BARRIER_SCOPE")); }
+    }
+    return v;
+}
 static int g_prim_pend, g_rp_wrote_buf;   // deferred ORDER_PRIMITIVES pre-fragment barrier; any draw pass since the last full barrier wrote a storage buffer/image, global memory, transform feedback or buffer-backed/sparse attachment
 static uint64_t g_prim_mid;   // deferred ORDER_PRIMITIVES barriers flushed before a pre-fragment texture/image/write draw (ad_draw)
 #define GAME_BARRIER_FULL (NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_INDIRECT_DATA_BIT)   // the bits that order earlier work before later vertex or indirect fetch: the next draw pass takes the full barrier (barrier_game)
@@ -3745,12 +3768,22 @@ static void gp_end(id e);
 // enc_c_begin, blit_open, and the scaler's own before MetalFX), which waits for all earlier work and then flushes the aliases, so the flush for an encoder's writes still comes before
 // any later encoder reads them. A copy encoder that wrote through an aliased buffer address (g_blit_alias) keeps the alias flush on its end barrier as well
 static int sw_mode(const char *name, int dflt); static inline int sw_on(int m);
+static inline void ad_clear(void);
 static __unsafe_unretained id g_cb_enc;   // currently open encoder on g_cb (nil when none); guards tex_zero_main against local encoders (nvn_geometry.inc, nvn_tess.inc, g_tf_enc)
 static inline void m4_end(id e) {
     gp_end(e);
     MTL4VisibilityOptions vis = e == g_blit && g_blit_alias ? blit_vis() : MTL4VisibilityOptionDevice; if (e == g_blit) g_blit_alias = 0;
-    if ([e conformsToProtocol:@protocol(MTL4CommandEncoder)]) [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageAll beforeQueueStages:MTLStageAll visibilityOptions:vis];
-    [e endEncoding]; if (e == g_cb_enc) g_cb_enc = nil; g_last_end_relaxed = 0; g_prim_pend = 0; g_rp_wrote_buf = 0; cm_enc_mark(-1);
+    int on_cb = e == g_cb_enc;
+    int has_bar = [e conformsToProtocol:@protocol(MTL4CommandEncoder)];
+    if (has_bar) [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageAll beforeQueueStages:MTLStageAll visibilityOptions:vis];
+    [e endEncoding];
+    if (on_cb) {
+        g_cb_enc = nil;
+        g_last_end_bar = has_bar ? ((vis & MTL4VisibilityOptionResourceAlias) ? END_BAR_FULL_ALIAS : END_BAR_FULL_DEVICE) : END_BAR_NONE;
+        g_prim_pend = 0; g_rp_wrote_buf = 0;
+        if (has_bar && (vis & MTL4VisibilityOptionResourceAlias)) ad_clear();
+    }
+    cm_enc_mark(-1);
 }
 // DM_NVN_BARRIER=game (default): draw passes are ordered by the game's own barriers. A draw pass ends with a barrier from its vertex and fragment stages to the fragment, compute and copy stages of
 // later work, so the next pass's vertex work can overlap this pass's fragments (with DM_NVN_BARRIER=full every pass waited for the previous one to finish completely: about 350 passes a frame in Breath of
@@ -4003,23 +4036,33 @@ static void gp_report(int slot, int heaps_used, int n, int dropped, gp_lab *lab,
 static void fbd_written(id t);   // DM_NVN_FB_DEPTH_RECT: a GPU write into texture t not bounded by depth snapshot rectangles
 static void fbd_pass_begin(MTL4RenderPassDescriptor *d, int main_pass);
 static void tf_pass_end(void); static id<MTL4RenderCommandEncoder> g_tf_enc;   // the open transform feedback capture pass (nvn_feedback.inc): ended before any other encoder begins
-// Clear-only passes (rp_begin_ex(1): lc_land_group, rp_flush, duplicate/dual-source clear splits) have no draws, vertex work or indirect fetch: they do not consume g_game_barrier, and when opened with g_last_end_relaxed == 0 (after MetalFX, a queue switch, compute or a copy) they end with m4_end so the next draw pass still takes its full consumer barrier.
+// Clear-only passes (rp_begin_ex(1): lc_land_group, rp_flush, duplicate/dual-source clear splits) have no draws, vertex work or indirect fetch: they do not consume g_game_barrier, and when opened with g_last_end_bar != END_BAR_RELAXED (after MetalFX, a queue switch, compute or a copy) they end with m4_end so the next draw pass still takes its full consumer barrier.
 static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass_ex(MTL4RenderPassDescriptor *d, int clear_only, uint16_t att_mask) { if (g_tf_enc) tf_pass_end(); g_cm_enc++; cm_enc_mark(2); fbd_pass_begin(d, 1);   // the draw passes (rp_begin_ex); see barrier_game
     id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; g_cb_enc = e; cm_enc_mark(0);
     int bg = barrier_game();
-    if (clear_only) g_enc_clear_relaxed = g_last_end_relaxed;
+    if (clear_only) g_enc_clear_relaxed = (g_last_end_bar == END_BAR_RELAXED);
     // Defer ORDER_PRIMITIVES when only plain render targets were written since the last full barrier (!g_rp_wrote_buf):
     // enc_r_end_pass already ordered all prior render-pass writes before Fragment/Dispatch/Blit, so a full MTLStageAll entry
     // barrier is unnecessary unless a draw's pre-fragment stage actually reads a texture/image or performs shader/TF writes (ad_draw).
     int defer_prim = !clear_only && !g_rp_wrote_buf && (g_game_barrier & GAME_BARRIER_FULL) == NVN_BARRIER_ORDER_PRIMITIVES_BIT && barrier_prim_on();
-    if (g_last_end_relaxed && (clear_only || !(g_game_barrier & GAME_BARRIER_FULL) || defer_prim) && bg) { g_bar_skip++;   // ordered by the relaxed end barrier; the alias flush, when aliases exist, is a consumer barrier before this pass's fragments (see m4_end)
+    if (g_last_end_bar == END_BAR_RELAXED && (clear_only || !(g_game_barrier & GAME_BARRIER_FULL) || defer_prim) && bg) { g_bar_skip++;   // ordered by the relaxed end barrier; the alias flush, when aliases exist, is a consumer barrier before this pass's fragments (see m4_end)
         if (defer_prim) g_prim_pend = 1;
         MTL4VisibilityOptions vis = resource_vis(); int need = ad_pass_mask(d, att_mask), sc = alias_scope(), on = sc && sw_on(sc);   // see ad_pass_mask
         ad_dump(d, need, 1);
         if (need || !on) { g_ad_need += need; g_ad_free += !need; ad_clear(); } else g_ad_free++;
         g_ad_relaxed = 1; g_ad_flushed = need || !on || !(vis & MTL4VisibilityOptionResourceAlias);
         if (vis & MTL4VisibilityOptionResourceAlias) { if (need || !on) { [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:vis]; g_prim_pend = 0; g_rp_wrote_buf = 0; } else g_ad_skipped++; } }
-    else { if (bg) ad_dump(d, 0, 0); [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()]; g_bar_full++; ad_clear(); g_ad_relaxed = 0; g_ad_flushed = 1; g_prim_pend = 0; g_rp_wrote_buf = 0; }
+    else {
+        if (bg) ad_dump(d, 0, 0);
+        MTL4VisibilityOptions vis = resource_vis();
+        int bbs = bg && sw_on(blit_barrier_scope());
+        int skip = bbs && (g_last_end_bar == END_BAR_FULL_ALIAS ||
+                           (g_last_end_bar == END_BAR_FULL_DEVICE && !(vis & MTL4VisibilityOptionResourceAlias)));
+        if (skip) g_bbs_r_skip++;
+        else [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:vis];
+        g_bar_full++; ad_clear(); g_ad_relaxed = 0; g_ad_flushed = 1; g_prim_pend = 0; g_rp_wrote_buf = 0;
+    }
+    g_last_end_bar = END_BAR_NONE;
     if (bg) { ad_note_mask(d, att_mask); g_ad_pd = d; g_ad_pd_mask = att_mask; } else { g_ad_pd = nil; g_ad_pd_mask = 0; }
     if (!clear_only) g_game_barrier = 0;
     [e setArgumentTable:g_vt atStages:MTLRenderStageVertex]; [e setArgumentTable:g_ft atStages:MTLRenderStageFragment]; gp_begin(e, 'R', d); return e;
@@ -4028,9 +4071,9 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescri
 static inline void enc_r_end_pass(id e) {
     if (!barrier_game()) { m4_end(e); return; }
     gp_end(e); [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment beforeQueueStages:MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
-    [e endEncoding]; if (e == g_cb_enc) g_cb_enc = nil; g_last_end_relaxed = 1;
+    [e endEncoding]; if (e == g_cb_enc) { g_cb_enc = nil; g_last_end_bar = END_BAR_RELAXED; }
 }
-static inline id<MTL4RenderCommandEncoder> enc_r_begin(MTL4RenderPassDescriptor *d) { if (g_tf_enc) tf_pass_end(); g_cm_enc++; cm_enc_mark(2); fbd_pass_begin(d, 0); id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; g_cb_enc = e; cm_enc_mark(0); [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()]; [e setArgumentTable:g_vt atStages:MTLRenderStageVertex]; [e setArgumentTable:g_ft atStages:MTLRenderStageFragment]; gp_begin(e, 'R', d); return e; }
+static inline id<MTL4RenderCommandEncoder> enc_r_begin(MTL4RenderPassDescriptor *d) { if (g_tf_enc) tf_pass_end(); g_cm_enc++; cm_enc_mark(2); fbd_pass_begin(d, 0); id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; g_cb_enc = e; cm_enc_mark(0); [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()]; g_last_end_bar = END_BAR_NONE; [e setArgumentTable:g_vt atStages:MTLRenderStageVertex]; [e setArgumentTable:g_ft atStages:MTLRenderStageFragment]; gp_begin(e, 'R', d); return e; }
 static inline void enc_r_end(id e) { m4_end(e); }
 static inline void enc_r_pso(__unsafe_unretained id<MTL4RenderCommandEncoder> e, __unsafe_unretained id<MTLRenderPipelineState> p) { [e setRenderPipelineState:p]; }   // the caller holds both: no retain and release a draw
 static inline void enc_r_dss(id<MTL4RenderCommandEncoder> e, id<MTLDepthStencilState> s) { [e setDepthStencilState:s]; }
@@ -4112,7 +4155,27 @@ static inline void enc_r_draw_indirect(id<MTL4RenderCommandEncoder> e, MTLPrimit
 static inline void enc_r_draw_indexed(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger n, MTLIndexType t, uint64_t gpu, NSUInteger len, NSUInteger i, NSInteger bv, NSUInteger bi) { za_check(gpu, "index buffer", -1); g_cm_mdraws++; [e drawIndexedPrimitives:p indexCount:n indexType:t indexBuffer:gpu indexBufferLength:len instanceCount:i baseVertex:bv baseInstance:bi]; }
 static inline void enc_r_draw_indexed_indirect(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, MTLIndexType t, uint64_t gpu, NSUInteger len, uint64_t ind) { za_check(gpu, "index buffer", -1); za_check(ind, "indexed indirect draw record", -1); g_cm_mdraws++; [e drawIndexedPrimitives:p indexType:t indexBuffer:gpu indexBufferLength:len indirectBuffer:ind]; }
 static void ubd_land_compute(void);
-static inline id<MTL4ComputeCommandEncoder> enc_c_begin(void) { if (g_tf_enc) tf_pass_end(); g_cm_enc++; ubd_land_compute(); cm_enc_mark(3); id<MTL4ComputeCommandEncoder> e = [g_cb computeCommandEncoder]; g_cb_enc = e; cm_enc_mark(1); [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()]; [e setArgumentTable:g_ct]; gp_begin(e, 'C', nil); return e; }
+static inline id<MTL4ComputeCommandEncoder> enc_c_begin(void) {
+    if (g_tf_enc) tf_pass_end();
+    g_cm_enc++; ubd_land_compute(); cm_enc_mark(3);
+    id<MTL4ComputeCommandEncoder> e = [g_cb computeCommandEncoder]; g_cb_enc = e; cm_enc_mark(1);
+    MTL4VisibilityOptions vis = resource_vis();
+    int bg = barrier_game(), bbs = bg && sw_on(blit_barrier_scope());
+    int sc = alias_scope(), sc_on = sc && sw_on(sc);
+    int skip = 0;
+    if (bbs) {
+        if (g_last_end_bar == END_BAR_FULL_ALIAS ||
+            (g_last_end_bar == END_BAR_FULL_DEVICE && !(vis & MTL4VisibilityOptionResourceAlias))) skip = 1;
+        else if (g_last_end_bar == END_BAR_RELAXED) {
+            if (!(vis & MTL4VisibilityOptionResourceAlias)) skip = 1;
+            else if (sc_on) { ad_sync_ext(); if (!g_ad_all && !g_ad_n) skip = 1; }
+        }
+    }
+    if (skip) g_bbs_c_skip++;
+    else [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:vis];
+    g_last_end_bar = END_BAR_NONE;
+    [e setArgumentTable:g_ct]; gp_begin(e, 'C', nil); return e;
+}
 static inline void enc_c_end(id e) { m4_end(e); }
 static inline void enc_c_pso(id e, id<MTLComputePipelineState> p) { [e setComputePipelineState:p]; }
 static inline void enc_c_args(id e, uint64_t gpu, NSUInteger i) { (void)e; za_check(gpu, "compute table slot", (long)i); if (rec_on()) rec_table_op(RO_T_ADDR, g_ct, gpu, i); else [g_ct setAddress:gpu atIndex:i]; }
@@ -4145,7 +4208,32 @@ static uint64_t g_blit_splits;   // copies / buffer updates / fills that ended a
 uint64_t mtl_blit_splits(void) { return g_blit_splits; }
 static int enc_open(void);
 static int g_blit_ct;   // the open copy encoder has the compute argument table set (dispatches share it, dispatch_enc)
-static id<MTL4ComputeCommandEncoder> blit_open(void) { if (g_tf_enc) tf_pass_end(); if (!g_blit) { g_blit = enc_b_begin(g_cb); [g_blit barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:blit_vis()]; gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0; g_blit_ct = 0; } return g_blit; }
+static id<MTL4ComputeCommandEncoder> blit_open(void) {
+    if (g_tf_enc) tf_pass_end();
+    if (!g_blit) {
+        g_blit = enc_b_begin(g_cb);
+        MTL4VisibilityOptions vis = blit_vis();
+        int bg = barrier_game(), bbs = bg && sw_on(blit_barrier_scope());
+        int sc = alias_scope(), sc_on = sc && sw_on(sc);
+        int skip = 0;
+        if (bbs) {
+            if (g_last_end_bar == END_BAR_FULL_ALIAS ||
+                (g_last_end_bar == END_BAR_FULL_DEVICE && !(vis & MTL4VisibilityOptionResourceAlias))) skip = 1;
+            else if (g_last_end_bar == END_BAR_RELAXED && !g_blit_alias) {
+                if (!(vis & MTL4VisibilityOptionResourceAlias)) skip = 1;
+                else if (sc_on) { ad_sync_ext(); if (!g_ad_all && !g_ad_n) skip = 1; }
+            }
+        }
+        if (skip) g_bbs_blit_skip++;
+        else {
+            [g_blit barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:vis];
+            if (bbs) g_bbs_blit_keep++;
+        }
+        g_last_end_bar = END_BAR_NONE;
+        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0; g_blit_ct = 0;
+    }
+    return g_blit;
+}
 static void ubd_flush(void); static int g_nubd;   // the inline updates deferred (see mtl_sub_update)
 static int g_ubd_landing;
 static id<MTL4ComputeCommandEncoder> blit_raw(void) {
@@ -6326,6 +6414,7 @@ static void cb_commit(DmCommitFB *o, int end) {   // end: the submission ends wi
     if (!end && g_q4b) q2_seg_waits();
     rec_commit(g_cb, o, end); g_cbgen++;
     if (!end) g_sub_segs++;
+    g_last_end_bar = END_BAR_NONE;
 }
 static void q2_commit(DmCommitFB *o, uint64_t fence, int lost_test) {
     int mq = g_q2_mq, other = 1 - mq; id<MTL4CommandQueue> tq = mq ? g_q4b : g_q4;
@@ -6362,6 +6451,7 @@ static void q2_commit(DmCommitFB *o, uint64_t fence, int lost_test) {
     }
     g_cbgen++;
     g_q2_need[0] = g_q2_need[1] = 0; g_q2_pre[0] = g_q2_pre[1] = 0; g_q2_up_q = 0;
+    g_last_end_bar = END_BAR_NONE;
 }
 static void treg_ghost_touch_sub(void);
 uint64_t mtl_sub_commit(void) {
@@ -6370,7 +6460,7 @@ uint64_t mtl_sub_commit(void) {
     rp_flush(); ubd_land();
     g_ts_pend = -1;   // nothing after it: the last segment's end is the command buffer's own (rep_ticks)
     q2_route();
-    if (g_q2_mq == 1) { g_last_end_relaxed = g_q2_rel0; g_game_barrier = g_q2_gb0; }
+    if (g_q2_mq == 1) { g_last_end_bar = g_q2_rel0; g_game_barrier = g_q2_gb0; }
     else g_m0_serial = g_cur_serial;
     cb_seal();   // before the fence and the writes it counts
     g_cut_copy = 0;
@@ -6555,6 +6645,7 @@ static int gpu_read_wait(int site) {
     }
     if (ok) drw_drained();
     g_cb = rec_cb_new(); [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];
+    g_last_end_bar = END_BAR_NONE;
     return ok;
 }
 void mtl_present_flush(void);
@@ -17260,8 +17351,8 @@ static void queue_program_preserve(void) {
 void mtl_queue_activate(uint64_t serial) {   // caller holds the submission lock
     if (g_active_queue && g_active_queue->serial == serial) return;
     // Another NVN queue's work begins here: the relaxed end barrier of the last draw pass (DM_NVN_BARRIER=game) orders only that queue's own next pass (up to its nvnCommandBufferBarrier bits); another queue's work after an event or sync wait must see all prior writes, vertex and indirect fetch included.
-    g_rel_pre = g_last_end_relaxed; g_rel_act = 1; g_cur_serial = serial;
-    if (serial != g_m0_serial) g_last_end_relaxed = 0;
+    g_rel_pre = g_last_end_bar; g_rel_act = 1; g_cur_serial = serial;
+    if (serial != g_m0_serial) g_last_end_bar = END_BAR_NONE;
     g_fb_tiled_bar = 0;
     if (g_active_queue) { g_active_queue->s = S; g_active_queue->r = R; g_active_queue->rc_skip=g_rc_skip; }
     queue_state *q = g_queue_states;
@@ -36880,7 +36971,7 @@ static void mfx_order(id<MTL4CommandBuffer> cb, id<MTLTexture> src, MTLOrigin o,
     else [ce copyFromBuffer:words sourceOffset:at toBuffer:words destinationOffset:at + 8 size:4];
     [ce barrierAfterStages:MTLStageBlit beforeQueueStages:MTLStageAll visibilityOptions:resource_vis()];
     [ce endEncoding];
-    if (cb == g_cb) g_last_end_relaxed = 0;
+    if (cb == g_cb) g_last_end_bar = END_BAR_NONE;
 }
 // MetalFX's internal work can sit idle for tens of milliseconds on the main
 // graphics queue even when its command buffer is already committed. Use a
@@ -36970,7 +37061,7 @@ static int dlss_queue_encode(void (^encode)(id<MTL4CommandBuffer>)) {
         pthread_mutex_unlock(&g_res_commit_mu);
     });
     rec_publish();
-    g_last_end_relaxed = 0;
+    g_last_end_bar = END_BAR_NONE;
     return 1;
 }
 // Pre-27 fallback for output-size motion vectors (macOS / iOS 26.x, where MetalFX has no outputResolutionMotionVectorsEnabled): draw the output-size map down to the input's size
@@ -37442,6 +37533,7 @@ static void sub_cut_(int force) {
     if (rec_on()) rec_publish();   // the segment reaches the encode thread now, not when its block of records fills
     g_cb = rec_cb_new();
     [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];   // one allocator encodes several command buffers in sequence; it is reset only once its fence (the last segment) has passed, when a later submission starts
+    g_last_end_bar = END_BAR_NONE;
     g_cut_draw0 = g_stat_draw;
     if (!g_cuts++) MLOG("segmented submission: first segment submitted at frame %llu pass %llu", (unsigned long long)f, (unsigned long long)g_stat_pass);
 }
@@ -38174,7 +38266,7 @@ void mtl_sub_coalesce_barrier(void) {
     if (g_nrtmd) rt_mirror_drain();
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     if (g_b2b_n) b2b_flush();
-    g_last_end_relaxed = 0;
+    g_last_end_bar = END_BAR_NONE;
     g_fb_bar++;
     g_fb_tiled_bar = 0;
     g_dsp_game_bar = 1;

@@ -359,7 +359,7 @@ static void clear_only_barrier_transparency(void) {
     //     then lc_take for a vertex shader sampling T: lc_land_group must preserve GAME_BARRIER_FULL for Out.
     R.rt = rt_a; R.has_rt = 1; R.clear_c[0] = 1; R.cc[0] = MTLClearColorMake(1, 0, 0, 1);
     rp_begin(); rp_end();
-    CHECK(g_last_end_relaxed == 1 && g_game_barrier == 0, "prior draw pass ends relaxed with no pending barrier");
+    CHECK(g_last_end_bar == END_BAR_RELAXED && g_game_barrier == 0, "prior draw pass ends relaxed with no pending barrier");
     R.rt = rt_t; R.has_rt = 1; R.clear_c[0] = 1; R.cc[0] = MTLClearColorMake(0, 1, 0, 1);
     lc_push();
     g_game_barrier |= NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_INVALIDATE_TEXTURE_BIT;
@@ -373,7 +373,7 @@ static void clear_only_barrier_transparency(void) {
     lc_take(pr_vs);
     mtl_lc_stats(&t1, &l1);
     CHECK(l1 - l0 == 1 && g_bar_full == full0 && g_bar_skip == skip0 + 1, "lc_land_group lands T relaxed without burning the full barrier");
-    CHECK((g_game_barrier & GAME_BARRIER_FULL) == NVN_BARRIER_ORDER_PRIMITIVES_BIT && g_last_end_relaxed == 1, "lc_land_group preserves GAME_BARRIER_FULL for the next draw pass");
+    CHECK((g_game_barrier & GAME_BARRIER_FULL) == NVN_BARRIER_ORDER_PRIMITIVES_BIT && g_last_end_bar == END_BAR_RELAXED, "lc_land_group preserves GAME_BARRIER_FULL for the next draw pass");
     rp_begin();
     if (prim_defer) {
         CHECK(g_bar_full == full0 && g_bar_skip == skip0 + 2 && g_game_barrier == 0 && g_prim_pend == !entry_alias_flush,
@@ -449,17 +449,17 @@ static void clear_only_barrier_transparency(void) {
     rp_begin(); rp_end();
     CHECK(g_bar_full == full0 && g_bar_skip == skip0 + 2, "clear-only pass without GAME_BARRIER_FULL stays relaxed with no extra full barrier");
 
-    // 4. Clear-only pass after g_last_end_relaxed == 0 (e.g. MetalFX or queue switch) must leave g_last_end_relaxed == 0
+    // 4. Clear-only pass after g_last_end_bar == END_BAR_NONE (e.g. MetalFX or queue switch) must not end relaxed
     //    so the next draw pass still takes its full consumer barrier.
-    g_last_end_relaxed = 0; g_game_barrier = 0;
+    g_last_end_bar = END_BAR_NONE; g_game_barrier = 0;
     R.rt = rt_t; R.has_rt = 1; R.clear_c[0] = 1; R.cc[0] = MTLClearColorMake(0, 0.5, 0.5, 1);
     lc_push();
     full0 = g_bar_full; skip0 = g_bar_skip;
     lc_land();
-    CHECK(g_bar_full == full0 + 1 && g_bar_skip == skip0 && g_last_end_relaxed == 0, "clear-only pass after unrelaxed work ends full and keeps g_last_end_relaxed == 0");
+    CHECK(g_bar_full == full0 + 1 && g_bar_skip == skip0 && g_last_end_bar != END_BAR_RELAXED, "clear-only pass after unrelaxed work ends full and does not leave END_BAR_RELAXED");
     R.rt = rt_o; R.has_rt = 1;
     rp_begin(); rp_end();
-    CHECK(g_bar_full == full0 + 2 && g_last_end_relaxed == 1, "draw pass after unrelaxed clear-only pass still takes its full consumer barrier");
+    CHECK(g_bar_full == full0 + 2 && g_last_end_bar == END_BAR_RELAXED, "draw pass after unrelaxed clear-only pass still takes its full consumer barrier");
 
     CHECK(mtl_wait(mtl_sub_commit(), 10000000000ull) && !mtl_last_commit_error(), "barrier transparency submission completes cleanly");
     mtl_tex_release(&a); mtl_tex_release(&t); mtl_tex_release(&out);

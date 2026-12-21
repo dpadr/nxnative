@@ -446,7 +446,7 @@ static void as_mtl3_exec(void (^encode)(id<MTLAccelerationStructureCommandEncode
         pthread_mutex_unlock(&g_res_commit_mu);
     });
     rec_publish();
-    g_last_end_relaxed=0;
+    g_last_end_bar=END_BAR_NONE;
 }
 static void as_exec_build(const p_as_build *p) {
     for(uint64_t i=0;i<p->count;i++) {
