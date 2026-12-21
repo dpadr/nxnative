@@ -248,6 +248,216 @@ def mul_extended(msl):
                      for t, w in (('uint', 'ulong'), ('int', 'long')))
     return msl[:found[0].end()] + scalar + msl[found[0].end():]
 
+# 64-bit address calculation emitted by spirv-cross as a 7-line IMAD.WIDE + carry-add (or 6-line 1u * X carry-add):
+#   int  L     = int(uint(IDX) * uint(STRIDE));   // or plain IDX * STRIDE
+#   uint H     = (spvMulExtended<_T, uint>(uint(IDX), STRIDE_u))._m1;
+#   int  S_lo  = int(uint(L) + uint(BASE_LO));    // or plain L + BASE_LO
+#   bool C     = uint(S_lo) < uint(L);            // or uint(S_lo) < uint(BASE_LO)
+#   int  C_i   = int(C);
+#   int  S_hi0 = int(uint(int(H)) + uint(BASE_HI));
+#   int  S_hi  = int(uint(S_hi0) + uint(C_i));
+# Rewrite to a single 64-bit add + multiply so Metal's backend keeps one native 64-bit carry chain instead of materializing
+# the carry predicate, integer extension, and separate high/low adds. Bit-exact for all unsigned 32-bit inputs.
+_IDENT_RE = re.compile(r'\b[A-Za-z_]\w*\b')
+_DECL_INT_RE = re.compile(r'^([ \t]*)int\s+([A-Za-z_]\w*)\s*=\s*(.+);[ \t]*$')
+_DECL_BOOL_RE = re.compile(r'^([ \t]*)bool\s+([A-Za-z_]\w*)\s*=\s*(.+);[ \t]*$')
+_DECL_MUL_HI_RE = re.compile(
+    r'^([ \t]*)uint\s+([A-Za-z_]\w*)\s*=\s*\(spvMulExtended<[^,>]+,\s*uint>\((.+)\)\)\._m1;[ \t]*$'
+)
+_CAST_PREFIXES = ('as_type<uint>(', 'as_type<int>(', 'uint(', 'int(')
+_UINT_LIT_RE = re.compile(r'^(\d+)[uU]?$')
+
+def _match_paren(s, i):
+    depth = 0
+    for j in range(i, len(s)):
+        c = s[j]
+        if c == '(': depth += 1
+        elif c == ')':
+            depth -= 1
+            if depth == 0: return j
+    return -1
+
+def _strip_parens(s):
+    s = s.strip()
+    while s.startswith('(') and _match_paren(s, 0) == len(s) - 1:
+        s = s[1:-1].strip()
+    return s
+
+def _norm_int_expr(s):
+    s = _strip_parens(s)
+    changed = True
+    while changed:
+        changed = False
+        for p in _CAST_PREFIXES:
+            if s.startswith(p) and _match_paren(s, len(p) - 1) == len(s) - 1:
+                s = _strip_parens(s[len(p):-1])
+                changed = True
+                break
+    m = _UINT_LIT_RE.match(s)
+    if m: return m.group(1)
+    return s
+
+def _split_top_binop(s, op):
+    depth = 0
+    for i, c in enumerate(s):
+        if c in '([': depth += 1
+        elif c in ')]': depth -= 1
+        elif depth == 0 and c == op:
+            left, right = s[:i].strip(), s[i+1:].strip()
+            if left and right: return left, right
+    return None
+
+def _unwrap_int_binop(rhs, op):
+    s = _strip_parens(rhs)
+    if s.startswith('int(') and _match_paren(s, 3) == len(s) - 1:
+        inner = s[4:-1].strip()
+        parts = _split_top_binop(inner, op)
+        if parts: return parts
+    return _split_top_binop(s, op)
+
+def _split_top_args(s):
+    depth = 0
+    for i, c in enumerate(s):
+        if c in '([': depth += 1
+        elif c in ')]': depth -= 1
+        elif depth == 0 and c == ',':
+            a, b = s[:i].strip(), s[i+1:].strip()
+            if a and b and _split_top_binop(b, ',') is None: return a, b
+    return None
+
+def _same_expr_pair(a0, a1, b0, b1):
+    na0, na1 = _norm_int_expr(a0), _norm_int_expr(a1)
+    nb0, nb1 = _norm_int_expr(b0), _norm_int_expr(b1)
+    return (na0 == nb0 and na1 == nb1) or (na0 == nb1 and na1 == nb0)
+
+def _is_uint_one(expr):
+    return _norm_int_expr(expr) == '1'
+
+def _as_uint_expr(expr):
+    e = expr.strip()
+    if e.startswith('uint(') and _match_paren(e, 4) == len(e) - 1: return e
+    if e.startswith('as_type<uint>(') and _match_paren(e, 12) == len(e) - 1: return e
+    if _UINT_LIT_RE.match(e) and e[-1] in 'uU': return e
+    return f'uint({e})'
+
+def _match_carry_tail(lines, start, h_var, l_norm, idx_u=None, stride_u=None):
+    if start + 5 > len(lines): return None
+    m_slo = _DECL_INT_RE.match(lines[start])
+    m_c = _DECL_BOOL_RE.match(lines[start + 1])
+    m_ci = _DECL_INT_RE.match(lines[start + 2])
+    m_shi0 = _DECL_INT_RE.match(lines[start + 3])
+    m_shi = _DECL_INT_RE.match(lines[start + 4])
+    if not (m_slo and m_c and m_ci and m_shi0 and m_shi): return None
+    slo_var, slo_rhs = m_slo.group(2), m_slo.group(3)
+    c_var, c_rhs = m_c.group(2), m_c.group(3)
+    ci_var, ci_rhs = m_ci.group(2), m_ci.group(3)
+    shi0_var, shi0_rhs = m_shi0.group(2), m_shi0.group(3)
+    shi_var, shi_rhs = m_shi.group(2), m_shi.group(3)
+
+    add_lo = _unwrap_int_binop(slo_rhs, '+')
+    if not add_lo: return None
+    a, b = add_lo
+    if _norm_int_expr(a) == l_norm: base_lo = b
+    elif _norm_int_expr(b) == l_norm: base_lo = a
+    else: return None
+    base_lo_norm = _norm_int_expr(base_lo)
+
+    cmp_parts = _split_top_binop(c_rhs, '<')
+    if not cmp_parts: return None
+    cl, cr = cmp_parts
+    if not (cl.strip().startswith('uint(') or cl.strip().startswith('as_type<uint>(')): return None
+    if not (cr.strip().startswith('uint(') or cr.strip().startswith('as_type<uint>(')): return None
+    if _norm_int_expr(cl) != slo_var: return None
+    cr_norm = _norm_int_expr(cr)
+    if cr_norm != l_norm and cr_norm != base_lo_norm: return None
+
+    if _norm_int_expr(ci_rhs) != c_var: return None
+
+    add_hi0 = _unwrap_int_binop(shi0_rhs, '+')
+    if not add_hi0: return None
+    ha, hb = add_hi0
+    if _norm_int_expr(ha) == h_var: base_hi = hb
+    elif _norm_int_expr(hb) == h_var: base_hi = ha
+    else: return None
+
+    add_hi = _unwrap_int_binop(shi_rhs, '+')
+    if not add_hi: return None
+    sa, sb = add_hi
+    if not ((_norm_int_expr(sa) == shi0_var and _norm_int_expr(sb) == ci_var) or
+            (_norm_int_expr(sb) == shi0_var and _norm_int_expr(sa) == ci_var)):
+        return None
+
+    return slo_var, shi_var, c_var, ci_var, shi0_var, base_lo, base_hi
+
+def mul_extended_carry(msl):
+    if 'spvMulExtended' not in msl: return msl
+    lines = msl.splitlines(keepends=True)
+    if not any('spvMulExtended<' in l for l in lines): return msl
+    counts = collections.Counter(_IDENT_RE.findall(msl))
+    out, i, n = [], 0, 0
+    while f'_dm_u64_{n}' in msl: n += 1
+    changed = False
+    while i < len(lines):
+        # 7-line form: L = idx * stride; H = spvMulExtended<T, uint>(idx, stride)._m1; carry-add
+        if i + 7 <= len(lines):
+            m_l = _DECL_INT_RE.match(lines[i])
+            m_h = _DECL_MUL_HI_RE.match(lines[i + 1])
+            if m_l and m_h:
+                mul_parts = _unwrap_int_binop(m_l.group(3), '*')
+                arg_parts = _split_top_args(m_h.group(3))
+                if mul_parts and arg_parts and _same_expr_pair(mul_parts[0], mul_parts[1], arg_parts[0], arg_parts[1]):
+                    l_var, h_var = m_l.group(2), m_h.group(2)
+                    tail = _match_carry_tail(lines, i + 2, h_var, l_var)
+                    if tail:
+                        slo_var, shi_var, c_var, ci_var, shi0_var, base_lo, base_hi = tail
+                        block = ''.join(lines[i:i + 7])
+                        local = collections.Counter(_IDENT_RE.findall(block))
+                        inter = (l_var, h_var, c_var, ci_var, shi0_var)
+                        if all(counts[v] == local[v] for v in inter):
+                            ind = m_l.group(1)
+                            tmp = f'_dm_u64_{n}'; n += 1
+                            a0, a1 = _as_uint_expr(arg_parts[0]), _as_uint_expr(arg_parts[1])
+                            bl, bh = _as_uint_expr(base_lo), _as_uint_expr(base_hi)
+                            nl = '\n' if lines[i].endswith('\n') else ''
+                            out.append(f'{ind}ulong {tmp} = as_type<ulong>(uint2({bl}, {bh})) + ulong({a0}) * ulong({a1});{nl}')
+                            out.append(f'{ind}int {slo_var} = int({tmp});{nl}')
+                            out.append(f'{ind}int {shi_var} = int({tmp} >> 32ul);{nl}')
+                            i += 7; changed = True
+                            continue
+        # 6-line degenerate form: H = spvMulExtended<T, uint>(1u, X)._m1; carry-add
+        if i + 6 <= len(lines):
+            m_h = _DECL_MUL_HI_RE.match(lines[i])
+            if m_h:
+                arg_parts = _split_top_args(m_h.group(3))
+                if arg_parts:
+                    a0, a1 = arg_parts
+                    if _is_uint_one(a0): x_arg = a1
+                    elif _is_uint_one(a1): x_arg = a0
+                    else: x_arg = None
+                    if x_arg is not None:
+                        h_var = m_h.group(2)
+                        x_norm = _norm_int_expr(x_arg)
+                        tail = _match_carry_tail(lines, i + 1, h_var, x_norm)
+                        if tail:
+                            slo_var, shi_var, c_var, ci_var, shi0_var, base_lo, base_hi = tail
+                            block = ''.join(lines[i:i + 6])
+                            local = collections.Counter(_IDENT_RE.findall(block))
+                            inter = (h_var, c_var, ci_var, shi0_var)
+                            if all(counts[v] == local[v] for v in inter):
+                                ind = m_h.group(1)
+                                tmp = f'_dm_u64_{n}'; n += 1
+                                xu = _as_uint_expr(x_arg)
+                                bl, bh = _as_uint_expr(base_lo), _as_uint_expr(base_hi)
+                                nl = '\n' if lines[i].endswith('\n') else ''
+                                out.append(f'{ind}ulong {tmp} = as_type<ulong>(uint2({bl}, {bh})) + ulong({xu});{nl}')
+                                out.append(f'{ind}int {slo_var} = int({tmp});{nl}')
+                                out.append(f'{ind}int {shi_var} = int({tmp} >> 32ul);{nl}')
+                                i += 6; changed = True
+                                continue
+        out.append(lines[i])
+        i += 1
+    return ''.join(out) if changed else msl
+
 # A read of a game uniform slot at a computed offset, as the translator bounds it (TranslationFlags.MetalUniformBounds, GitHub issue #1860): the value when the slot's bound size
 # (the size table, bank DMSH_CBSIZE_BANK) holds its index, else 0, and out of bounds the read's index is row 0, so it stays inside the binding
 # (bool _5 = word < size; _5 ? c[_5 ? _3 : 0][_4] : 0.0). Reads at fixed offsets are not bounded in the shader: the host gives a binding shorter than they reach zeros up to there

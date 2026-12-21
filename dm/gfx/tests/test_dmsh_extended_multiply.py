@@ -11,7 +11,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parents[1] / 'tools'
 sys.path.insert(0, str(TOOLS))
-from dmsh_rewrite import mul_extended   # noqa: E402
+from dmsh_rewrite import mul_extended, mul_extended_carry   # noqa: E402
 
 # spirv-cross's helper as it writes it, and its result structs
 HEAD = '''#include <metal_stdlib>
@@ -131,6 +131,109 @@ class ExtendedMultiply(unittest.TestCase):
             calls = re.findall(r'call [^@]*@(\S*spvMulExtended\S*)\(', body)
             self.assertEqual(len(calls), 1, calls)
             self.assertIn('Dv2_j', calls[0])   # uint2
+
+
+class MulExtendedCarry(unittest.TestCase):
+    def test_b1_wrapping_cast_const_and_var_and_float_base(self):
+        src = (
+            '    int _1031 = int(uint(_1025) * uint(16));\n'
+            '    uint _1033 = (spvMulExtended<_6939, uint>(uint(_1025), 16u))._m1;\n'
+            '    int _1035 = int(uint(_1031) + uint(as_type<int>(_709)));\n'
+            '    bool _1037 = uint(_1035) < uint(_1031);\n'
+            '    int _1039 = int(_1037);\n'
+            '    int _1041 = int(uint(int(_1033)) + uint(as_type<int>(_711)));\n'
+            '    int _1043 = int(uint(_1041) + uint(_1039));\n'
+            '    int _2001 = int(uint(_idx) * uint(_stride));\n'
+            '    uint _2003 = (spvMulExtended<_6939, uint>(uint(_stride), uint(_idx)))._m1;\n'
+            '    int _2005 = int(uint(_2001) + uint(_blo));\n'
+            '    bool _2007 = uint(_2005) < uint(_blo);\n'
+            '    int _2009 = int(_2007);\n'
+            '    int _2011 = int(uint(int(_2003)) + uint(_bhi));\n'
+            '    int _2013 = int(uint(_2011) + uint(_2009));\n'
+        )
+        out = mul_extended_carry(src)
+        self.assertIn('ulong _dm_u64_0 = as_type<ulong>(uint2(uint(as_type<int>(_709)), uint(as_type<int>(_711)))) + ulong(uint(_1025)) * ulong(16u);', out)
+        self.assertIn('int _1035 = int(_dm_u64_0);', out)
+        self.assertIn('int _1043 = int(_dm_u64_0 >> 32ul);', out)
+        self.assertIn('ulong _dm_u64_1 = as_type<ulong>(uint2(uint(_blo), uint(_bhi))) + ulong(uint(_stride)) * ulong(uint(_idx));', out)
+        self.assertIn('int _2005 = int(_dm_u64_1);', out)
+        self.assertIn('int _2013 = int(_dm_u64_1 >> 32ul);', out)
+        self.assertNotIn('spvMulExtended', out)
+        self.assertEqual(mul_extended_carry(out), out)
+
+    def test_b2_plain_int_form(self):
+        src = (
+            '    int _10 = _idx * _stride;\n'
+            '    uint _11 = (spvMulExtended<_T, uint>(uint(_idx), uint(_stride)))._m1;\n'
+            '    int _12 = _10 + _blo;\n'
+            '    bool _13 = uint(_12) < uint(_10);\n'
+            '    int _14 = int(_13);\n'
+            '    int _15 = int(_11) + _bhi;\n'
+            '    int _16 = _15 + _14;\n'
+        )
+        out = mul_extended_carry(src)
+        self.assertIn('ulong _dm_u64_0 = as_type<ulong>(uint2(uint(_blo), uint(_bhi))) + ulong(uint(_idx)) * ulong(uint(_stride));', out)
+        self.assertIn('int _12 = int(_dm_u64_0);', out)
+        self.assertIn('int _16 = int(_dm_u64_0 >> 32ul);', out)
+        self.assertNotIn('spvMulExtended', out)
+
+    def test_b3_one_times_x_form(self):
+        src = (
+            '    uint _12489 = (spvMulExtended<_26015, uint>(1u, as_type<uint>((*spvDescriptorSet0.cp_c0)._m0[57].x)))._m1;\n'
+            '    int _12491 = int(uint(as_type<int>((*spvDescriptorSet0.cp_c0)._m0[57].x)) + uint(as_type<int>((*spvDescriptorSet0.cp_c1)._m0[0].x)));\n'
+            '    bool _12493 = uint(_12491) < as_type<uint>((*spvDescriptorSet0.cp_c0)._m0[57].x);\n'
+            '    int _12495 = int(_12493);\n'
+            '    int _12497 = int(uint(int(_12489)) + uint(as_type<int>((*spvDescriptorSet0.cp_c1)._m0[0].y)));\n'
+            '    int _12499 = int(uint(_12497) + uint(_12495));\n'
+        )
+        out = mul_extended_carry(src)
+        self.assertIn('ulong _dm_u64_0 = as_type<ulong>(uint2(uint(as_type<int>((*spvDescriptorSet0.cp_c1)._m0[0].x)), uint(as_type<int>((*spvDescriptorSet0.cp_c1)._m0[0].y)))) + ulong(as_type<uint>((*spvDescriptorSet0.cp_c0)._m0[57].x));', out)
+        self.assertIn('int _12491 = int(_dm_u64_0);', out)
+        self.assertIn('int _12499 = int(_dm_u64_0 >> 32ul);', out)
+        self.assertNotIn('spvMulExtended', out)
+
+        # commutative (X, 1u)
+        src_comm = src.replace('(1u, as_type<uint>((*spvDescriptorSet0.cp_c0)._m0[57].x))',
+                               '(as_type<uint>((*spvDescriptorSet0.cp_c0)._m0[57].x), 1u)')
+        self.assertEqual(mul_extended_carry(src_comm), out)
+
+    def test_negative_signed_skipped(self):
+        src = (
+            '    int _10 = int(uint(_idx) * uint(16));\n'
+            '    int _11 = (spvMulExtended<_T, int>(int(_idx), 16))._m1;\n'
+            '    int _12 = int(uint(_10) + uint(_blo));\n'
+            '    bool _13 = uint(_12) < uint(_10);\n'
+            '    int _14 = int(_13);\n'
+            '    int _15 = int(uint(_11) + uint(_bhi));\n'
+            '    int _16 = int(uint(_15) + uint(_14));\n'
+        )
+        self.assertEqual(mul_extended_carry(src), src)
+
+    def test_negative_reused_intermediate_skipped(self):
+        base = (
+            '    int _10 = int(uint(_idx) * uint(16));\n'
+            '    uint _11 = (spvMulExtended<_T, uint>(uint(_idx), 16u))._m1;\n'
+            '    int _12 = int(uint(_10) + uint(_blo));\n'
+            '    bool _13 = uint(_12) < uint(_10);\n'
+            '    int _14 = int(_13);\n'
+            '    int _15 = int(uint(int(_11)) + uint(_bhi));\n'
+            '    int _16 = int(uint(_15) + uint(_14));\n'
+        )
+        for reused in ('_10', '_11', '_13', '_14', '_15'):
+            src = base + f'    int _use = int({reused});\n'
+            self.assertEqual(mul_extended_carry(src), src, f'should skip when {reused} is reused')
+
+    def test_negative_mismatched_operands_skipped(self):
+        src = (
+            '    int _10 = int(uint(_idx) * uint(8));\n'
+            '    uint _11 = (spvMulExtended<_T, uint>(uint(_idx), 16u))._m1;\n'
+            '    int _12 = int(uint(_10) + uint(_blo));\n'
+            '    bool _13 = uint(_12) < uint(_10);\n'
+            '    int _14 = int(_13);\n'
+            '    int _15 = int(uint(int(_11)) + uint(_bhi));\n'
+            '    int _16 = int(uint(_15) + uint(_14));\n'
+        )
+        self.assertEqual(mul_extended_carry(src), src)
 
 
 if __name__ == '__main__':
