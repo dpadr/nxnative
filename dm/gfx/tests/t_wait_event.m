@@ -465,11 +465,11 @@ static void coalesce_events_tests(void) {
     // 1. P0-2 & P1-1 direct state checks under g_sub_mu: barrier epochs/caches and g_npost/wreceipt/g_wt_pending gates
     pthread_mutex_lock(&g_sub_mu);
     uint64_t fb0 = g_fb_bar, mdx0 = g_mdx_epoch;
-    g_fb_tiled_bar = 1; g_dsp_game_bar = 0; g_last_end_relaxed = 1;
+    g_fb_tiled_bar = 1; g_dsp_game_bar = 0; g_last_end_bar = END_BAR_RELAXED;
     g_ixc_n = 3; g_ixc_wr = 1; g_wide_n = 2; g_wide_wr = 1; g_trst_n = 4; g_trst_wr = 1;
     g_mdi_epoch = 7; g_mdi_wr = 1;
     mtl_sub_coalesce_barrier();
-    CHECK(g_fb_bar == fb0 + 1 && g_fb_tiled_bar == 0 && g_dsp_game_bar == 1 && g_last_end_relaxed == 0,
+    CHECK(g_fb_bar == fb0 + 1 && g_fb_tiled_bar == 0 && g_dsp_game_bar == 1 && g_last_end_bar == END_BAR_NONE,
           "coalesce_barrier advances g_fb_bar and resets tiled/relaxed/dsp flags");
     CHECK(g_mdx_epoch == mdx0 + 1 && g_ixc_n == 0 && g_wide_n == 0 && g_trst_n == 0 && g_mdi_epoch == ~0ull,
           "coalesce_barrier invalidates indirect and index-conversion caches");
