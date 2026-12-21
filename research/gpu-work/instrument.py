@@ -21,13 +21,17 @@ def instrument(source):
     source = insert(source, "    g_enc = enc_r_begin_pass(pd);",
                     "    gw_bandwidth(pd);\n    gw_prepare(pd);")
     source = insert(source, "static inline void enc_b_copy_buffer(",
-                    "static int gw_active(void); static FILE *gw_file;")
+                    "static int gw_active(void); static FILE *gw_file; static int gw_submission;")
     copy = "[e copyFromBuffer:s sourceOffset:so toBuffer:d destinationOffset:doff size:n];"
     source = insert(source, copy, r"""
     if (gw_active() && getenv("DM_WORK_BYTES")) {
         fprintf(gw_file, "copy %llu %lu %llu %lu %lu\n", (unsigned long long)s.gpuAddress, so,
                 (unsigned long long)d.gpuAddress, doff, n);
     }""")
+    source = insert(source, "NSArray<dispatch_block_t> *commit_blocks = [g_commit_blocks copy];",
+                    "FILE *gw_feedback = gw_submission ? gw_file : NULL; gw_submission = 0;")
+    source = insert(source, "for (dispatch_block_t block in commit_blocks) block();",
+                    r'if (gw_feedback && f.error) { fprintf(gw_feedback, "failed\n"); }')
     if split:
         # The marking replay uses the same draw ID. Exclude this synthetic draw.
         source = source.replace("static void draw_issue(", "static void draw_issue(NvProg *pr, ")
@@ -43,7 +47,7 @@ def instrument(source):
     if count != (13 if split else 11):
         raise ValueError(f"unexpected draw site count {count}")
     source = source[:start] + body + source[end:]
-    return insert(source, anchor, "    if (pr && gw_active()) gw_geometry(di, prim, pr);")
+    return source
 
 
 if __name__ == "__main__":

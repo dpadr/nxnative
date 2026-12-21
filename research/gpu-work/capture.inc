@@ -16,19 +16,24 @@ static int gw_active(void) {
     });
     if (!gw_file) return 0;
     uint64_t current = atomic_load(&g_cur_frame);
+    if (current == gw_frame) gw_submission = 1;
     if (current > gw_frame) {
         static dispatch_once_t closed;
         dispatch_once(&closed, ^{ fprintf(gw_file, "end %llu\n", (unsigned long long)gw_frame); });
     }
     return current == gw_frame;
 }
-static void gw_geometry(const p_draw_idx *di, int prim, NvProg *pr) {
-    if (!di || di->ind || !di->count || !getenv("DM_WORK_INDEX")) return;
+static void gw_geometry(const p_draw_idx *di, int prim, const char *vs, const char *fs) {
+    if (!di || di->ind || di->count <= 0 || di->mdi_cnt || !getenv("DM_WORK_INDEX")) return;
     unsigned size = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4;
     uint64_t len = (uint64_t)di->count * size, off;
     void *obj;
     const unsigned char *bytes = NULL;
-    if (len <= (8u << 20) && mtl_addr(di->ibuf, len, &obj, &off)) {
+    // A pending GPU write makes the CPU view stale. Do not force a synchronization.
+    uint64_t addr = di->ibuf;
+    if ((unsigned)di->itype <= 2 && len <= (8u << 20) && addr <= UINT64_MAX-len &&
+        !g_sbw_over && !pend_hits(addr, len) && !sbw_hits(addr, addr+len) &&
+        !gw_live(addr, addr+len) && mtl_addr(addr, len, &obj, &off)) {
         id<MTLBuffer> b = (__bridge id<MTLBuffer>)obj;
         if (b.storageMode == MTLStorageModeShared && off <= b.length && len <= b.length-off && b.contents)
             bytes = (const unsigned char *)b.contents + off;
@@ -44,7 +49,7 @@ static void gw_geometry(const p_draw_idx *di, int prim, NvProg *pr) {
     }
     fprintf(gw_file, "index %llu %llu %s %s %d %d %u %u %u %u %s\n",
         (unsigned long long)g_stat_pass, (unsigned long long)g_stat_draw,
-        pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-",
+        vs, fs,
         prim, (int)di->base_vertex, (unsigned)di->base_instance,
         (unsigned)(di->instances ? di->instances : 1), size, (unsigned)di->count, hex ? hex : "-");
     free(hex);

@@ -30,7 +30,7 @@ def analyze(lines):
 if __name__ == "__main__":
     from capture import records
     with open(sys.argv[1]) as capture:
-        rows = list(analyze(records(capture)))
+        rows = list(analyze(records(capture, {"query"})))
     if not rows:
         sys.exit("no queries recorded")
     print("pass\tdraw\tvs\tfs\tindirect\tpassing_samples")

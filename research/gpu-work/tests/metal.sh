@@ -10,7 +10,9 @@ import sys
 import geometry, visibility, bandwidth, capture
 lines = list(capture.records(open(sys.argv[1])))
 assert [r[-1] for r in visibility.analyze(lines)] == [256, 0, 'unavailable', 'unavailable'], lines
-assert [r[-1] for r in geometry.analyze(lines)] == ['-', '-', '1', '2'], lines
+indices = list(geometry.analyze(lines))
+assert [r[4] for r in indices[4:]] == ["missing"]*4, lines
+assert [r[-1] for r in indices[:4]] == ['-', '-', '1', '2'], lines
 assert bandwidth.analyze(lines)['bytes']['store'] == 2048, lines
 print("Metal fixture passed")
 PY
