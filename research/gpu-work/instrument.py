@@ -18,6 +18,15 @@ def instrument(source):
     source = insert(source, "    g_enc = enc_r_begin_pass(pd);", "    gw_prepare(pd);")
     source = insert(source, "static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only);",
                     (HERE / "visibility.inc").read_text())
+    source = insert(source, "    gw_prepare(pd);", "    gw_bandwidth(pd);")
+    source = insert(source, "static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only);",
+                    (HERE / "bandwidth.inc").read_text())
+    source = insert(source, "static inline void enc_b_copy_buffer(",
+                    "static int gw_active(void);")
+    source = insert(source, "[e copyFromBuffer:s sourceOffset:so toBuffer:d destinationOffset:doff size:n];",
+                    r"""if (gw_active() && getenv("DM_WORK_BYTES"))
+        fprintf(gw_file, "copy %llu %lu %llu %lu %lu\\n", (unsigned long long)s.gpuAddress, so,
+                (unsigned long long)d.gpuAddress, doff, n);""")
     start = source.index("    // A draw with 0 primitives")
     end = source.index("\n}", start)
     body, count = re.subn(r"(enc_r_draw\w*\(en,[^;]+\));", r"GW_DRAW(\1);", source[start:end])
