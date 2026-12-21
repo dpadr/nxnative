@@ -8,34 +8,56 @@ inside the same window, and buffer / texture hazards between dispatches. Task T-
 
 Status: research tooling. The host side (`DM_NVN_CMDLOG`) is not on upstream `main`; it ships here as patches.
 
+## Quick Start (`diagnose_frame.py`)
+
+`diagnose_frame.py` is the one-command frame diagnosis entry point for any capture directory. It orchestrates any missing joiners (unless `--no-write`), streams TSVs with bounded memory, falls back to standalone counter summaries (`counters_join.standalone_summary`) when Instruments timestamps do not overlap `cmdlog.tsv`, and prints an executive summary.
+
+```sh
+python3 research/frame-capture/diagnose_frame.py <run_dir> \
+  [--catalog <catalog.db>] [--title-id <TID>] \
+  [--compare <base_run_dir>] [--recompute] [--no-write] [--top 15] [--quiet]
+```
+
+Outputs (written into `<run_dir>` unless `--no-write` or overridden via `--out-md` / `--out-json` / `--out-hot`):
+- `frame_diagnosis.md`: all 9 diagnostic sections (health/clock, stage budget, architecture/census with classifier evidence, top passes, hot shaders with optional catalog AGX/SM86 & cliff flags, GPU hardware counters, hazards/draw-deltas, auto-flags, Section 9 Metal-Native Target & Distance Estimate, and optional `--compare` table).
+- `frame_diagnosis.json`: machine-readable version of the same report (including `metal_native_distance`, `classifier_evidence`, and `comparison` when `--compare` is passed).
+- `hot_shaders.tsv`: ranked hot shaders table for follow-up analysis.
+
+With `--no-write`, nothing is written inside `<run_dir>` (orchestration helpers `cnt_export.sh`, `frame_capture.main`, `loadstore_table.main`, `buf_edges.main`, `counters_join.join` and default `<run_dir>/frame_diagnosis.*` outputs are skipped). Explicit `--out-md` / `--out-json` / `--out-hot` paths that resolve outside `<run_dir>` are still honored; read-only in-memory steps (`pass_census`, `counters_join.standalone_summary`, `summarize_draws`, `summarize_draw_deltas`, `--catalog`, `--compare`) still run.
+
 ## Files
 
 | File | What it does |
 |---|---|
-| `patches/0001..0018-*.patch` | Host instrumentation, `git format-patch` of the capture branch (`dm/gfx/nvn/nvn_mtl.m`, `hle_nvn.c`, `nvn_queue.inc`, `nvn_rec.h`, `docs/env_switches.tsv`). Logging only: off unless `DM_NVN_CMDLOG` is set. |
+| `patches/0001..0021-*.patch` | Host instrumentation, `git format-patch` of the capture branch (`dm/gfx/nvn/nvn_mtl.m`, `nvn_geometry.inc`, `hle_nvn.c`, `nvn_queue.inc`, `nvn_rec.h`, `docs/env_switches.tsv`). Includes `0019` (per-draw vertex/instance counts), `0020` (10-bit draw state-delta bitmask between consecutive same-PSO draws), and `0021` (pipeline labels `v:/f:`, `c:`, mesh `o:/m:/f:` for the shader profiler, T-333). Logging/labeling only: `0001..0020` are off unless `DM_NVN_CMDLOG` is set. |
+| `diagnose_frame.py <run> [...]` | Unified frame diagnosis entry point (orchestrates missing joiners, 8-section Markdown + JSON + `hot_shaders.tsv`, `--catalog`, `--compare`, `--no-write`, standalone counter fallback). |
 | `frame_capture.py <run>` | The joiner (v7). Reads `<run>/cmdlog.tsv` (+ `frames.tsv`), writes `passes.tsv`, `frames_cap.tsv`, `frames_attr.tsv`, `timeline.tsv`, `edges.tsv`, `dispatches.tsv`, `progs.tsv`, `reads.tsv`, `waits.tsv`, `layer1_passes.tsv` beside it and prints the join report and gates. Its docstring lists every output column and version. |
+| `summarize_draws.py <cmdlog.tsv> [label] [--focus]` | Summarizes per-draw vertex/instance counts from `draw` rows (patch `0019`/`0020`): p10/p50/p90 vertices/draw, indexed vs non-indexed vs indirect rates, and top VS by vertex share (auto-detects the primary draw-heavy pass for any game). |
+| `summarize_draw_deltas.py <cmdlog.tsv> [label]` | Summarizes consecutive same-`(VS,FS)` PSO draw state deltas (`fence >> 32` 10-bit mask from patch `0020`): `same_pso_pct`, mutually exclusive delta buckets, coalescing tiers, and per-bit rates. |
 | `cmdlog_check.py <run> <f0> <n>` | Window frame times, rows per op, commit -> done join, SyncWait total vs `frames.tsv`. Prints `WINROWS` and a `ROW` line. |
 | `buf_edges.py <run>` | With `buf=on`: `buf_edges.tsv` (raw / waw / war between encoders and dispatches) and `dd_pairs.tsv` (adjacent game dispatches: `serial` vs `free`). |
 | `loadstore_table.py <run> [f0] [n]` | Attachment load / store census per render target (uses the `t<id>` texture ids on `pass` rows). |
 | `capture_e.sh` | Runner: one Relaxed capture with a counter + shader-profiler `xctrace` attach inside the window, export, overlap guard, joins. |
-| `cnt_export.sh <run> [trace] [out]` | Exports the counter / shader-profiler / GPU-interval tables of an Instruments trace to TSV (via `mst_parse.py`). |
+| `cnt_export.sh <run> [trace] [out]` | Exports the counter / shader-profiler / GPU-interval / `metal-object-label` / `graphics-compiler-activity-intervals` tables of an Instruments trace to TSV (via `mst_parse.py`; optional tables skipped if absent). |
 | `mst_parse.py <xml> <tsv>` | One `xctrace export` table (XML) to TSV. |
 | `mst_join.py <metal-gpu-intervals.tsv> <cmdlog.tsv>` | Joins Instruments' GPU intervals to the capture's `gpu_enc` rows by encoder label: clock offset and labeled frames in the window. |
-| `counters_join.py join <run> [cnt dir]` | Splits GPU-wide counter samples and shader-profiler time over the capture's `timeline.tsv`: `counters_pass.tsv`, `counters_slices.tsv`, `programs.tsv`, `cnt_summary.txt`, and (with a shader-profiler list) `pipeline_ms.tsv` (shader ms a frame per FS / CS / mesh key, its top VS keys beside it) and `vs_fs_pairs.tsv` (real VS-FS pairs with draw counts, from `progs.tsv`). Its `RESOLVED_WEIGHT_PCT` line gives the share resolved by pipeline label and by eid vote; `LABELS` says whether the profiler rows carry `v:/f:/c:` keys or only Instruments' `<function> (<id>)` form. Env `STALL_TH` (30), `BW_PEAK` (100 GB/s), `BW_SCALE` (1), `SHADER_PROF_REQ` (0). |
+| `counters_join.py join <run> [cnt dir]` | Splits GPU-wide counter samples and shader-profiler time over the capture's `timeline.tsv`: `counters_pass.tsv`, `counters_slices.tsv`, `programs.tsv`, `cnt_summary.txt`, and (with a shader-profiler list) `pipeline_ms.tsv` (shader ms a frame per FS / CS / mesh key, its top VS keys beside it) and `vs_fs_pairs.tsv` (real VS-FS pairs with draw counts, from `progs.tsv`). Uses 3-tier shader label resolution (`direct` pipeline label -> `metal-object-label.tsv` ID join -> keyed entry-point name `main0_<stage><key8>` -> `eid` vote in `progs.tsv`). Its `RESOLVED_WEIGHT_PCT` line gives the share resolved by pipeline label and by eid vote; `LABELS` says whether the profiler rows carry `v:/f:/c:` keys or only Instruments' `<function> (<id>)` form; `LABEL_SOURCES` reports the share from `direct`, `objlabel`, `entry`, and `vote` (plus `metal-object-label` row/key counts when present). Also provides `standalone_summary()` when CMDLOG overlap is 0. Env `STALL_TH` (30), `BW_PEAK` (100 GB/s), `BW_SCALE` (1), `SHADER_PROF_REQ` (0). |
 | `counters_join.py aa <runA> <runB> [out]`, `ratio <cnt run> <plain run>` | Counter A/A spread on the top passes; perturbation of a counter run vs an uninstrumented capture. |
 | `join_counters.sh <runA> <runB> [run ...]` | Joins several counter runs, A/A of the first two, overlap / coverage gate. |
 | `p43/` | Phase 4.3 analyses of the `gpu_pre` stamp: `split.py` (pre vs prior end vs after-vertex, by class), `item3_where.py`, `item3_count.py` (late stamps); results in `p43/README.md` and `notes/`. |
+| `pacelog/` | `DM_NVN_PACELOG` host patch and Python joiners (`pace_join.py`, `arm_stats.py`, `mst_cb.py`, `pic_diff.py`) for frame-pacing diagnostics; see `pacelog/README.md`. |
 | `pass_census.py <run> [sum \| tiny [limit_us] [top]]` | Render-pass census of a `frame_capture.py` run (T-330): reads `passes.tsv`, `edges.tsv`, `reads.tsv`. `sum` (default) prints encoders a frame, render passes by whole-time bucket (<20, 20-50, 50-200, >200 us) with stage-A and whole ms a frame, and the `split` / `same_att` / `idle_class` / `role` / `kind` / `alias` shares; `tiny` groups passes under `limit_us` (20) by label / loadstore / split / same_att with their neighbours, hazards and reads. Writes nothing. |
 | `framegraph.py <game.log> <frame> [--raw KEYS\|@FILE] [--sites FILE] [--list] [--trans] [--optimistic]` | Encoder-boundary audit and frame-graph bound from one `DM_NVN_PASSDUMP(_ALL)` frame with `DM_NVN_GPUPROF` on it (no CMDLOG patches needed): the host's encoder sequence and why each boundary is there, the dependency graph's critical path vs the summed node time, and a greedy schedule's encoder count; `--list` names each host-split pass, `--trans` the compute <-> render transitions without a dependency. `--raw` (env `FRAMEGRAPH_RAW`): compute key prefixes whose dispatches do raw memory stores (they read / write every buffer); default none. `--sites`: TSV `<end site>\t<reason>` for `E ... pass ends in <site>` lines, replacing the built-in table (source line numbers of the host it was written on: refresh it for another host). Depth passes with no level / slice never merge unless `--optimistic`. Writes nothing. |
 | `rank.py <game.log> --key-frame F [--frames F1-F2] [--top N] [--keys-out FILE] [--tsv FILE] [--exp FILE] [--passes LO-HI]` | Ranked per-encoder GPU table (median over frames, matched by frame-local index, kind and size) and per-shader-key attributed ms, as markdown, from `DM_NVN_GPUPROF=<f1>-<f2>` and `DM_NVN_PASSDUMP=<key frame>` (+ `_ALL=1`). `--keys-out` writes `key\tus`; `--tsv` every key-frame encoder with its keys; `--exp` adds an expansion table's columns. |
 | `replayprof.py <time-profile.xml> [top]` | CPU samples of the `NVN queue replay` thread from a Time Profiler export (`xctrace export` of the `time-profile` table): innermost dmhost function (and the system library under it), inclusive dmhost functions, and the "option (a)" split (binding resolution / Metal encoding / commit / planning / parse). Writes nothing. |
 | `tests/test_frame_capture.py` | Cheap checks: compile, shell parse, CLI usage, `capture_e.sh` path guards, no local paths. |
 | `tests/test_merged_tools.py` | `framegraph.py`, `rank.py`, `replayprof.py`, `pass_census.py` on tiny synthetic logs / tables. |
+| `tests/test_diagnose_frame.py` | Unit and end-to-end tests for `summarize_draws.py`, `summarize_draw_deltas.py`, `pass_census.py`, `counters_join.standalone_summary`, and `diagnose_frame.py` (including `--catalog`, `--compare`, and `--no-write`). |
 
 ## Host patches
 
-Base: `4c43035fa531bd98c3f98968710de8b1a547c765` (upstream `main`, 2026-12-03). 18 commits; the last is
-`7609d15d2` (phase 4: `gpu_pre`).
+Base: `4c43035fa531bd98c3f98968710de8b1a547c765` (upstream `main`, 2026-12-03). 20 commits; the last two add
+per-draw vertex/instance counts (`0019`) and draw state-delta bitmasks between consecutive same-PSO draws (`0020`).
 
 ```sh
 git checkout -b frame-capture 4c43035fa531bd98c3f98968710de8b1a547c765
@@ -129,7 +151,7 @@ CLI cannot set it) and >= 25 GB free. Variables (no defaults point into a game f
 | `CNT_STALL`, `CNT_MAX`, `CNT_KILL` | 300, 900, 60 | watchdog past the limit: SIGINT after this long without trace growth or at limit + `CNT_MAX`; SIGKILL `CNT_KILL` s later |
 | `HOLD_S`, `END_EXTRA`, `CNT_MINKB` | 60, 12000, 1024 | hold after the trace, END slack, minimum trace size |
 | `CAP_VOL` | unset | run folder on another volume (`<dir>/<tag>`, `runs/<tag>` a symlink); 25 GB free there, 8 GB on the work volume |
-| `SHADER_PROF` | 0 | 1 = cold pipelines (compiled in the run) and a second shader-list snapshot |
+| `SHADER_PROF` | 0 | 1 = cold pipelines (compiled in the run), a second shader-list snapshot, and default `WIN=1800:600` (unless `WIN` is explicitly set) so the window covers Instruments' ~6s shader-profiler startup latency |
 | `KEEP` | 0 | 1 keeps `cnt.trace` |
 | `CHECK_DIR` | `$WORK/checks` | where `check-<TAG>.txt` (the gate lines) goes |
 | `CONDITIONS` | unset | optional script printing GPU clock / power / die temperature for a run |
@@ -148,11 +170,13 @@ Counter-run frame times are never a verdict: Instruments' counter profiler halve
   (0.1 % KK / 0.3 % CT have one after the last stamped prior), no other stamped work in the gap; up to ~12 later
   encoders of the same CB finish before it, and consecutive late stamps are ~25 us apart. Read as the CB timestamp being
   serviced late, at the next GPU idle point. The joiner drops those `pre`s; the share is reported on the `OPEN` line.
-- **Empty shader-profiler shader list -> pipeline labels.** Instruments' `metal-shader-profiler-shader-list` is a
-  snapshot taken ~1 s into a recording and often comes out empty for the process, so PC samples cannot be mapped to
-  shaders (`SHADER_PROF=1` takes a second snapshot). The planned fix is host-side: label each pipeline with its stage
-  keys (`v:<key> f:<key>`, `c:<key>`), which `counters_join.py` already reads (`label` or `pso-label` column; `id_conf`); not in these patches
-  yet. Without it the `LABELS` line reports the `<function> (<id>)` form and the share falls back to the eid vote.
+- **Shader-profiler shader labels (T-333).** Instruments' `metal-shader-profiler-shader-list` is a snapshot taken ~1 s
+  into a recording and often comes out empty (`SHADER_PROF=1` takes a second snapshot and widens `WIN` to `1800:600`).
+  Verified live (`t333-kk-lbl1`, `metal-object-label`: 31,044 rows): Instruments never exports `MTL*PipelineDescriptor.label`
+  (`patches/0021`) into `metal-object-label` (only `object-type=11` encoders/counters) or `metal-shader-profiler-intervals`
+  (`label` is empty; `name` and `pso-label` print only the MSL entry-point symbol `<function> (<id>)`, e.g. `main0 (1034)`).
+  Getting direct per-shader profiler resolution therefore requires keyed MSL entry-point names (`main0_<stage><key8>`),
+  which `counters_join.py` parses via its `entry` tier (`LABEL_SOURCES` reports `direct`, `objlabel`, `entry`, and `vote`).
 - Not covered: the second NVN queue, guest CPU vs host translation time, more scenes, an Xcode GPU frame capture cross-check.
 
 ## Log tools without the capture patches
@@ -173,4 +197,5 @@ python3 pass_census.py <capture run> tiny 20 18
 ```sh
 python3 research/frame-capture/tests/test_frame_capture.py
 python3 research/frame-capture/tests/test_merged_tools.py
+python3 research/frame-capture/tests/test_diagnose_frame.py
 ```

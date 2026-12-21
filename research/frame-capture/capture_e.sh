@@ -43,7 +43,7 @@ EXT=${EXT_RUNNER:-}; COND=${CONDITIONS:-}; REF=${REF:-}
 SCENE=${SCENE:?SCENE label}; TAG=${TAG:?TAG}; TEMPLATE=${TEMPLATE:-}; TEMPLATE2=${TEMPLATE2:-Game Performance Overview}
 SHADER_PROF=${SHADER_PROF:-0}; CNT_AT=${CNT_AT:--60}; CNT_S=${CNT_S:-$([ $SHADER_PROF = 1 ] && echo 12 || echo 3)}; KEEP=${KEEP:-0}; R=$W/runs/$TAG
 CNT_KILL=${CNT_KILL:-60}; CNT_STALL=${CNT_STALL:-300}; CNT_MAX=${CNT_MAX:-900}; HOLD_S=${HOLD_S:-60}; END_EXTRA=${END_EXTRA:-12000}; CNT_MINKB=${CNT_MINKB:-1024}; XC=${XCTRACE:-xcrun xctrace}
-APP=${APP:-}; PSO=${PSO:-}; KEYS=${KEYS:-}; SAVE=${SAVE:-}; HB=${HB:-}; WIN=${WIN:-1800:300}
+APP=${APP:-}; PSO=${PSO:-}; KEYS=${KEYS:-}; SAVE=${SAVE:-}; HB=${HB:-}; WIN=${WIN:-$([ $SHADER_PROF = 1 ] && echo 1800:600 || echo 1800:300)}
 COMMON="DM_OPMODE=0 DM_DYNAMIC_RESOLUTION=0 DM_UPSCALER=metalfx DM_FPS_HOLD=off DM_FPS_TARGET=60 DM_FRAMEGEN=0 DM_PSO_PREPARE=$([ $SHADER_PROF = 1 ] && echo 0 || echo 1) DM_GUEST_FILE=1"
 F0=${WIN%%:*}; NF=${WIN#*:}; END=${END:-$((F0 + 4200))}   # ~140 s past F0 at ~30 fps (DK used F0 + 6000)
 [ -n "$TEMPLATE" ] || { echo "capture_e: TEMPLATE not set (the user's Instruments template with the counter profile)"; exit 2; }
