@@ -16,6 +16,7 @@ Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.
 | Whether a vertex-output strip rule is exact, and what it reaches | [outscan](outscan/outscan.py) | a library (docstring) |
 | What dmhost asks Metal for, draw by draw, without changing the host | [mtlshim](mtlshim/README.md) | a running dmhost |
 | Where every GPU nanosecond of a frame goes, pass by pass | [frame-capture](frame-capture/README.md) | a capture run (host patches) |
+| Which render-pass splits and load/store optimizations reach which games (MB/frame) | [passdump-census](passdump-census/README.md) | passdump `game.log` captures |
 | Whether B beat A in game, with an interval | [abstats](abstats/README.md) | run folders |
 | How hard the GPU worked, at what clock, power and heat, and what else was going on | [gpustate](gpustate/README.md) | run folder + Metal System Trace |
 | Where the process's memory is, and what the pager or residency sets cost | [memstats](memstats/README.md) | run folder |
@@ -53,6 +54,7 @@ A frame-time question starts at the other end: a run, then frame-capture (which 
 | Folder | What it does |
 |---|---|
 | [frame-capture](frame-capture/README.md) | `DM_NVN_CMDLOG` capture of a frame window: every command-buffer operation, GPU timestamps per encoder, CPU encode and submit, GPU counters; joined into a per-pass timeline. Host side as patches |
+| [passdump-census](passdump-census/README.md) | Offline render-pass split and load/store traffic census (MB/frame) over passdump `game.log` captures: `A→B→A` hoist, `RT_TEXU`, `[C]↔[C,D]` depth continuation, dead stores, parked directions, and top unexplained close reasons |
 | [abstats](abstats/README.md) | A/B verdicts from host runs: separate-run blocks, in-run toggles (`DM_AB`), the window model, clock gates |
 | [gpustate](gpustate/README.md) | GPU busy from Metal System Trace, clock, watts and energy per arm, run conditions (paging, heat, power, other load) |
 | [memstats](memstats/README.md) | Guest pager census, process memory by kind, residency-set churn |
