@@ -449,6 +449,12 @@ def main(argv: list[str] | None = None) -> None:
         return '\t'.join([k, stage.get(k, '?'), fk if fk is not None else '?', str(fvar), *row_vals]) + '\n'
 
     try:
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from rq_progress import Progress
+        prog = Progress('census', len(keys), unit='shaders')
+        prog.update(0, force=True)
+        done_n = 0
         with open(out, 'w', encoding='utf-8') as o:
             if ns.meta_header:
                 for mk, mv in meta_items:
@@ -460,6 +466,8 @@ def main(argv: list[str] | None = None) -> None:
                 for k in keys:
                     _, vals = _process_key(k)
                     o.write(_fmt_row(k, vals))
+                    done_n += 1
+                    prog.update(done_n)
             else:
                 chunksize = max(1, ns.chunksize) if ns.chunksize is not None else max(1, min(128, len(keys) // (jobs * 8)))
                 workers = min(jobs, len(keys))
@@ -470,6 +478,9 @@ def main(argv: list[str] | None = None) -> None:
                 ) as ex:
                     for k, vals in ex.map(_process_key, keys, chunksize=chunksize):
                         o.write(_fmt_row(k, vals))
+                        done_n += 1
+                        prog.update(done_n)
+        prog.update(done_n, force=True)
     except OSError as e:
         _die(f'cannot write output {out}: {e}')
 
