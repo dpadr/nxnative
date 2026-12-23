@@ -454,6 +454,7 @@ def analyze_passes(passes: Sequence[PassInfo], n_frames: int, top_unexplained: i
             continue
 
         a1_written = passes[i].written_sers()
+        a1_reads = {s for _, s in passes[i].reads}
         mid_written = set().union(*(m.written_sers() for m in mid))
         mid_reads = set().union(*({s for _, s in m.reads} | {s for _, s in m.reads_after} for m in mid))
         mid_reads |= {s for _, s in passes[i].reads_after}
@@ -462,14 +463,21 @@ def analyze_passes(passes: Sequence[PassInfo], n_frames: int, top_unexplained: i
                 mid_reads.add(src)
                 mid_written.add(dst)
         a2_reads = {s for _, s in passes[nxt].reads}
+        a2_written = passes[nxt].written_sers()
 
-        # True data hazard: B reads A1's writes, or A2 reads B's writes, or B writes A1's RTs,
-        # or any A / intervening pass runs rasterizer discard 1 or writable sbufp (rw)
-        has_ssbo_or_discard = any(
-            p.has_rast_discard or p.has_sbufp_rw
-            for p in (passes[i], *mid, passes[nxt])
-        )
-        if (mid_reads & a1_written) or (a2_reads & mid_written) or (mid_written & passes[i].att_sers()) or has_ssbo_or_discard:
+        # Algebraic hazard check:
+        # - Hoisting B before A1 (B -> A1+A2) swaps (A1, B); B still executes before A2,
+        #   so A2 reading B is preserved! Only (A1 <-> B) hazards block hoist-before-A1.
+        # - Sinking B after A2 (A1+A2 -> B) swaps (B, A2); B still executes after A1,
+        #   so B reading A1 is preserved! Only (B <-> A2) hazards block sink-after-A2.
+        a1_ssbo = passes[i].has_rast_discard or passes[i].has_sbufp_rw
+        mid_ssbo = any(m.has_rast_discard or m.has_sbufp_rw for m in mid)
+        a2_ssbo = passes[nxt].has_rast_discard or passes[nxt].has_sbufp_rw
+        hoist_tex_haz = bool((mid_reads & a1_written) or (mid_written & a1_reads) or (mid_written & passes[i].att_sers()))
+        sink_tex_haz = bool((a2_reads & mid_written) or (a2_written & mid_reads) or (mid_written & passes[nxt].att_sers()))
+        hoist_haz = hoist_tex_haz or a1_ssbo or mid_ssbo
+        sink_haz = sink_tex_haz or mid_ssbo or a2_ssbo
+        if hoist_haz and sink_haz:
             hoist["hazard_cnt"] += 1
             hoist["hazard_bytes"] += saved
             explained_idx.add(i)
@@ -777,17 +785,107 @@ def discover_passdumps(dirs: Sequence[str], root: Optional[str]) -> List[Tuple[s
     return out
 
 
+def detect_opmode(
+    capture_dir: Optional[Path] = None,
+    log_path: Optional[Path] = None,
+    scene: str = "",
+) -> str:
+    """Detect Switch operation mode ('handheld' | 'docked' | 'unknown')."""
+    dirs: List[Path] = []
+    if capture_dir is not None:
+        dirs.append(capture_dir)
+    elif log_path is not None:
+        dirs.append(log_path.parent)
+
+    re_opmode = re.compile(r"\bDM_OPMODE\s*[=\t]\s*[\"']?([01])\b")
+    re_docked = re.compile(r"\bDM_DOCKED\s*[=\t]\s*[\"']?([01])\b")
+    re_op_txt = re.compile(r"operation mode\s*[:=]\s*(docked|console|handheld)\b", re.IGNORECASE)
+
+    # 1. Check sibling launch/env files first
+    for d in dirs:
+        for fname in ("launch.txt", "run.env", "env.txt", "settings.env"):
+            fp = d / fname
+            if not fp.is_file():
+                continue
+            try:
+                txt = fp.read_text(encoding="utf-8", errors="replace")[:8192]
+            except OSError:
+                continue
+            m = re_opmode.search(txt)
+            if m:
+                return "docked" if m.group(1) == "1" else "handheld"
+            m = re_docked.search(txt)
+            if m:
+                return "docked" if m.group(1) == "1" else "handheld"
+            m = re_op_txt.search(txt)
+            if m:
+                return "handheld" if m.group(1).lower() == "handheld" else "docked"
+            if re.search(r"\bDocked\b", txt):
+                return "docked"
+            if re.search(r"\bHandheld\b", txt):
+                return "handheld"
+
+    # 2. Check early lines of game.log (avoiding static HID bitmask help text)
+    if log_path is not None and log_path.is_file():
+        try:
+            with log_path.open("r", encoding="utf-8", errors="replace") as f:
+                for i, line in enumerate(f):
+                    if i >= 400:
+                        break
+                    if (
+                        "turns it off" in line
+                        or "turns them on" in line
+                        or "overrides" in line
+                        or "hid supported controller" in line
+                    ):
+                        continue
+                    m = re_opmode.search(line)
+                    if m:
+                        return "docked" if m.group(1) == "1" else "handheld"
+                    m = re_docked.search(line)
+                    if m:
+                        return "docked" if m.group(1) == "1" else "handheld"
+                    m = re_op_txt.search(line)
+                    if m:
+                        return "handheld" if m.group(1).lower() == "handheld" else "docked"
+                    if "launcher:" in line:
+                        low = line.lower()
+                        if "docked" in low:
+                            return "docked"
+                        if "handheld" in low:
+                            return "handheld"
+                    if "player 1 (npad handheld)" in line:
+                        return "handheld"
+                    if "player 1 (npad No1)" in line or "player 1 (npad 1)" in line:
+                        return "docked"
+                    if re.search(r"\bDocked\b", line):
+                        return "docked"
+                    if re.search(r"\bHandheld\b", line):
+                        return "handheld"
+        except OSError:
+            pass
+
+    # 3. Fall back to scene / directory name
+    hints = " ".join(x for x in (scene, dirs[0].name if dirs else "") if x).lower()
+    if "docked" in hints:
+        return "docked"
+    if "handheld" in hints:
+        return "handheld"
+    return "unknown"
+
+
 def format_markdown(rows: List[Tuple[str, dict]]) -> str:
     lines: List[str] = []
     lines.append("# Passdump Corpus Census")
     lines.append("")
-    lines.append("| Passdump | Passes | Total MB/f | Hoist P1 | Hoist P3 | Hoist P4 | Hoist Haz | RT_TEXU (unk/cln) | SubDepth (pre+drp) | DeadStore (Clr/EOFd) | DeadLoad (C/D) | OP_END A→A | mdx_mask | pass_split | Z-Pre (cln/rd d) |")
-    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("| Passdump | Opmode | Passes | Total MB/f | Hoist P1 | Hoist P3 | Hoist P4 | Hoist Haz | RT_TEXU (unk/cln) | SubDepth (pre+drp) | DeadStore (Clr/EOFd) | DeadLoad (C/D) | OP_END A→A | mdx_mask | pass_split | Z-Pre (cln/rd d) |")
+    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for label, r in rows:
         h, tx, sd, ds, dl, pk = r["hoist"], r["rt_texu"], r["sub_depth"], r["dead_store"], r["dead_load"], r["parked"]
         sd_mb = round(sd["preattach_mb"] + sd["drop_mb"], 2)
+        opmode = r.get("opmode", "unknown")
         lines.append(
-            f"| {label} | {r['passes']:.0f} | {r['total_mb_f']:.1f} "
+            f"| {label} | {opmode} | {r['passes']:.0f} | {r['total_mb_f']:.1f} "
             f"| {h['phase1_mb']:.1f} ({h['phase1_cnt']:.0f}) "
             f"| {h['phase3_mb']:.1f} ({h['phase3_cnt']:.0f}) "
             f"| {h['phase4_mb']:.1f} ({h['phase4_cnt']:.0f}) "
@@ -814,7 +912,7 @@ def format_markdown(rows: List[Tuple[str, dict]]) -> str:
 
 def format_tsv(rows: List[Tuple[str, dict]]) -> str:
     cols = [
-        "passdump", "frames", "passes", "total_mb_f",
+        "passdump", "opmode", "frames", "passes", "total_mb_f",
         "hoist_p1_cnt", "hoist_p1_mb", "hoist_p3_cnt", "hoist_p3_mb",
         "hoist_p4_cnt", "hoist_p4_mb", "hoist_haz_cnt", "hoist_haz_mb",
         "rt_texu_unk_cnt", "rt_texu_unk_mb", "rt_texu_cln_cnt", "rt_texu_cln_mb",
@@ -828,7 +926,7 @@ def format_tsv(rows: List[Tuple[str, dict]]) -> str:
     for label, r in rows:
         h, tx, sd, ds, dl, pk = r["hoist"], r["rt_texu"], r["sub_depth"], r["dead_store"], r["dead_load"], r["parked"]
         vals = [
-            label, r["frames"], r["passes"], r["total_mb_f"],
+            label, r.get("opmode", "unknown"), r["frames"], r["passes"], r["total_mb_f"],
             h["phase1_cnt"], h["phase1_mb"], h["phase3_cnt"], h["phase3_mb"],
             h["phase4_cnt"], h["phase4_mb"], h["hazard_cnt"], h["hazard_mb"],
             tx["unknown_cnt"], tx["unknown_mb"], tx["clean_cnt"], tx["clean_mb"],
@@ -858,7 +956,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     rows: List[Tuple[str, dict]] = []
     for label, log_path in targets:
         passes, n_frames = parse_passdump_log(log_path)
-        rows.append((label, analyze_passes(passes, n_frames, top_unexplained=args.top_unexplained)))
+        res = analyze_passes(passes, n_frames, top_unexplained=args.top_unexplained)
+        scene = label.split("/", 1)[1] if "/" in label else label
+        res["opmode"] = detect_opmode(capture_dir=log_path.parent, log_path=log_path, scene=scene)
+        rows.append((label, res))
 
     if args.format == "json":
         print(json.dumps({label: r for label, r in rows}, indent=2))

@@ -3,6 +3,7 @@
     "tid": "0400486024DEC000",
     "name": "OoT",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "prov",
     "tsv_path": "/Volumes/2TB/nxnative-external/t401-runs/oot/profile/0400486024DEC000/game.tsv",
     "tsv": {
@@ -15,6 +16,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/oot_0400486024DEC000/game.log",
+      "opmode": "handheld",
       "mtime": "12-23 13:02",
       "size_mb": 0.06,
       "heap_gb": 6.2,
@@ -249,55 +251,55 @@
       "max_frame": 2439,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          126.0,
-          97.6827,
-          465.0
-        ],
-        "@mprotect_pages": [
-          0.0,
-          21.6313,
-          15993.0
-        ],
-        "@faults": [
-          0.0,
-          0.0902,
-          92.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "@draws": [
-          2212.5,
-          1732.9664,
-          7632.0
-        ],
         "@rt_store_mb": [
           281.451,
           220.9547,
           849.558
-        ],
-        "@rt_load_mb": [
-          326.866,
-          252.0378,
-          406.483
-        ],
-        "@gpu_ms": [
-          26.567,
-          23.6631,
-          224.179
         ],
         "@upload_gpu_ms": [
           0.0,
           0.0341,
           40.195
         ],
+        "@faults": [
+          0.0,
+          0.0902,
+          92.0
+        ],
+        "@draws": [
+          2212.5,
+          1732.9664,
+          7632.0
+        ],
+        "@rt_load_mb": [
+          326.866,
+          252.0378,
+          406.483
+        ],
         "@upload_ms": [
           0.0,
           0.0793,
           43.991
+        ],
+        "@reuploads": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "@passes": [
+          126.0,
+          97.6827,
+          465.0
+        ],
+        "@gpu_ms": [
+          26.567,
+          23.6631,
+          224.179
+        ],
+        "@mprotect_pages": [
+          0.0,
+          21.6313,
+          15993.0
         ],
         "@mprotect_ms": [
           0.0,
@@ -334,6 +336,7 @@
     "tid": "0400C76024710000",
     "name": "PRAGMATA",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "prov",
     "tsv_path": "/Volumes/2TB/nxnative-external/t401-runs/pragmata/profile/0400C76024710000/game.tsv",
     "tsv": {
@@ -346,6 +349,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/pragmata_0400C76024710000/game.log",
+      "opmode": "handheld",
       "mtime": "12-23 13:03",
       "size_mb": 0.07,
       "heap_gb": 0.12,
@@ -589,65 +593,65 @@
       "staging_swaps": 0
     },
     "frames": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/p12-prag-ov-warm-B-20261223-130343/frames.tsv",
-      "mtime": "12-23 13:09",
-      "max_frame": 3602,
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/p12-prag-ov-B1-20261223-130343/frames.tsv",
+      "mtime": "12-23 13:19",
+      "max_frame": 3647,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          45.0,
-          53.7042,
-          152.0
-        ],
-        "@mprotect_pages": [
-          0.0,
-          5.584,
-          2052.0
-        ],
-        "@faults": [
-          0.0,
-          0.3212,
-          212.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.0484,
-          23.0
-        ],
-        "@draws": [
-          365.0,
-          575.7623,
-          2790.0
-        ],
         "@rt_store_mb": [
-          71.576,
-          83.8452,
+          65.9465,
+          83.3305,
           162.192
-        ],
-        "@rt_load_mb": [
-          78.713,
-          84.0662,
-          159.917
-        ],
-        "@gpu_ms": [
-          15.245,
-          17.7488,
-          113.457
         ],
         "@upload_gpu_ms": [
           0.0,
-          0.0098,
-          5.177
+          0.0087,
+          6.726
+        ],
+        "@faults": [
+          0.0,
+          0.3208,
+          221.0
+        ],
+        "@draws": [
+          352.0,
+          568.8823,
+          2790.0
+        ],
+        "@rt_load_mb": [
+          68.501,
+          83.4852,
+          159.917
         ],
         "@upload_ms": [
           0.0,
-          0.0298,
-          24.866
+          0.0493,
+          66.488
+        ],
+        "@reuploads": [
+          0.0,
+          0.0355,
+          21.0
+        ],
+        "@passes": [
+          32.0,
+          53.5329,
+          153.0
+        ],
+        "@gpu_ms": [
+          12.915,
+          17.5184,
+          77.753
+        ],
+        "@mprotect_pages": [
+          0.0,
+          5.4008,
+          4622.0
         ],
         "@mprotect_ms": [
           0.0,
           0.002,
-          0.506
+          0.727
         ]
       }
     },
@@ -672,6 +676,7 @@
     "tid": "0400DDB020648000",
     "name": "Cyberpunk 2077",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "prov",
     "tsv_path": "/Volumes/2TB/nxnative-external/Cyberpunk 2077/mac-main5d4_build/profile/0400DDB020648000/game.tsv",
     "tsv": {
@@ -684,6 +689,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/cyberpunk-2077_0400DDB020648000/game.log",
+      "opmode": "handheld",
       "mtime": "12-23 13:02",
       "size_mb": 0.09,
       "heap_gb": null,
@@ -932,55 +938,55 @@
       "max_frame": 5599,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          104.0,
-          85.7155,
-          165.0
-        ],
-        "@mprotect_pages": [
-          5.0,
-          38.5794,
-          30076.0
-        ],
-        "@faults": [
-          2.0,
-          11.6636,
-          13980.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.2253,
-          137.0
-        ],
-        "@draws": [
-          2294.5,
-          1394.2226,
-          26330.0
-        ],
         "@rt_store_mb": [
           124.424,
           119.8549,
           294.788
-        ],
-        "@rt_load_mb": [
-          130.793,
-          128.1862,
-          335.335
-        ],
-        "@gpu_ms": [
-          46.9895,
-          45.5151,
-          135.843
         ],
         "@upload_gpu_ms": [
           0.0,
           0.266,
           47.273
         ],
+        "@faults": [
+          2.0,
+          11.6636,
+          13980.0
+        ],
+        "@draws": [
+          2294.5,
+          1394.2226,
+          26330.0
+        ],
+        "@rt_load_mb": [
+          130.793,
+          128.1862,
+          335.335
+        ],
         "@upload_ms": [
           0.0,
           0.0978,
           53.987
+        ],
+        "@reuploads": [
+          0.0,
+          0.2253,
+          137.0
+        ],
+        "@passes": [
+          104.0,
+          85.7155,
+          165.0
+        ],
+        "@gpu_ms": [
+          46.9895,
+          45.5151,
+          135.843
+        ],
+        "@mprotect_pages": [
+          5.0,
+          38.5794,
+          30076.0
         ],
         "@mprotect_ms": [
           0.0335,
@@ -1013,6 +1019,7 @@
     "tid": "040074A01BF12000",
     "name": "Donkey Kong Bananza",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/040074A01BF12000/game.tsv",
     "tsv": {
@@ -1025,6 +1032,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/dkb_040074A01BF12000/game.log",
+      "opmode": "handheld",
       "mtime": "12-23 13:03",
       "size_mb": 0.05,
       "heap_gb": 8.94,
@@ -1277,55 +1285,55 @@
       "max_frame": 3408,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          86.0,
-          81.2145,
-          1027.0
-        ],
-        "@mprotect_pages": [
-          0.0,
-          4.8424,
-          6902.0
-        ],
-        "@faults": [
-          0.0,
-          0.6562,
-          551.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "@draws": [
-          8389.0,
-          5423.4201,
-          32552.0
-        ],
         "@rt_store_mb": [
           174.979,
           166.558,
           383.772
-        ],
-        "@rt_load_mb": [
-          147.46,
-          126.4533,
-          379.74
-        ],
-        "@gpu_ms": [
-          12.355,
-          11.2445,
-          214.817
         ],
         "@upload_gpu_ms": [
           0.0,
           0.004,
           6.805
         ],
+        "@faults": [
+          0.0,
+          0.6562,
+          551.0
+        ],
+        "@draws": [
+          8389.0,
+          5423.4201,
+          32552.0
+        ],
+        "@rt_load_mb": [
+          147.46,
+          126.4533,
+          379.74
+        ],
         "@upload_ms": [
           0.0,
           0.0086,
           13.287
+        ],
+        "@reuploads": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "@passes": [
+          86.0,
+          81.2145,
+          1027.0
+        ],
+        "@gpu_ms": [
+          12.355,
+          11.2445,
+          214.817
+        ],
+        "@mprotect_pages": [
+          0.0,
+          4.8424,
+          6902.0
         ],
         "@mprotect_ms": [
           0.0,
@@ -1356,6 +1364,7 @@
     "tid": "0400380020056000",
     "name": "Splatoon Raiders",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/0400380020056000/game.tsv",
     "tsv": {
@@ -1368,6 +1377,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/splatoon-raiders_0400380020056000/game.log",
+      "opmode": "handheld",
       "mtime": "12-23 13:02",
       "size_mb": 0.05,
       "heap_gb": 2.61,
@@ -1620,55 +1630,55 @@
       "max_frame": 3404,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          66.0,
-          71.7259,
-          595.0
-        ],
-        "@mprotect_pages": [
-          0.0,
-          25.1897,
-          15502.0
-        ],
-        "@faults": [
-          0.0,
-          0.543,
-          1301.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.0006,
-          2.0
-        ],
-        "@draws": [
-          1502.0,
-          1556.7652,
-          13586.0
-        ],
         "@rt_store_mb": [
           197.879,
           351277145275.1218,
           17592186044407.836
-        ],
-        "@rt_load_mb": [
-          212.837,
-          811.7043,
-          6423.754
-        ],
-        "@gpu_ms": [
-          14.385,
-          14.6821,
-          115.038
         ],
         "@upload_gpu_ms": [
           0.0,
           0.1893,
           21.109
         ],
+        "@faults": [
+          0.0,
+          0.543,
+          1301.0
+        ],
+        "@draws": [
+          1502.0,
+          1556.7652,
+          13586.0
+        ],
+        "@rt_load_mb": [
+          212.837,
+          811.7043,
+          6423.754
+        ],
         "@upload_ms": [
           0.0,
           0.0676,
           60.5
+        ],
+        "@reuploads": [
+          0.0,
+          0.0006,
+          2.0
+        ],
+        "@passes": [
+          66.0,
+          71.7259,
+          595.0
+        ],
+        "@gpu_ms": [
+          14.385,
+          14.6821,
+          115.038
+        ],
+        "@mprotect_pages": [
+          0.0,
+          25.1897,
+          15502.0
         ],
         "@mprotect_ms": [
           0.0,
@@ -1704,6 +1714,7 @@
     "tid": "0400C3F00006E000",
     "name": "Mario Kart World",
     "sw": 2,
+    "opmode": "unknown",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/0400C3F00006E000/game.tsv",
     "tsv": {
@@ -1716,6 +1727,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t443-census-mkw-1222-2051/game.log",
+      "opmode": "unknown",
       "mtime": "12-22 20:52",
       "size_mb": 0.3,
       "heap_gb": 7.47,
@@ -1793,55 +1805,55 @@
       "max_frame": 2588,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          114.0,
-          114.7278,
-          155.0
-        ],
-        "@mprotect_pages": [
-          0.0,
-          40.3242,
-          3036.0
-        ],
-        "@faults": [
-          0.0,
-          14.4085,
-          1510.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "@draws": [
-          1779.0,
-          1676.412,
-          2262.0
-        ],
         "@rt_store_mb": [
           465.217,
           459.1316,
           496.858
-        ],
-        "@rt_load_mb": [
-          421.509,
-          406.5972,
-          456.487
-        ],
-        "@gpu_ms": [
-          20.615,
-          21.308,
-          42.722
         ],
         "@upload_gpu_ms": [
           0.0,
           0.033,
           2.553
         ],
+        "@faults": [
+          0.0,
+          14.4085,
+          1510.0
+        ],
+        "@draws": [
+          1779.0,
+          1676.412,
+          2262.0
+        ],
+        "@rt_load_mb": [
+          421.509,
+          406.5972,
+          456.487
+        ],
         "@upload_ms": [
           0.0,
           0.1003,
           17.597
+        ],
+        "@reuploads": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "@passes": [
+          114.0,
+          114.7278,
+          155.0
+        ],
+        "@gpu_ms": [
+          20.615,
+          21.308,
+          42.722
+        ],
+        "@mprotect_pages": [
+          0.0,
+          40.3242,
+          3036.0
         ],
         "@mprotect_ms": [
           0.0,
@@ -1870,6 +1882,7 @@
     "tid": "040077201BE50000",
     "name": "Kirby Air Riders",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "prov",
     "tsv_path": "/Volumes/2TB/nxnative-external/Kirby Air Riders/040077201BE50000_build/runprofile/040077201BE50000/game.tsv",
     "tsv": {
@@ -1885,6 +1898,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/kirby-air-riders_040077201BE50000/game.log",
+      "opmode": "handheld",
       "mtime": "12-23 13:01",
       "size_mb": 0.06,
       "heap_gb": null,
@@ -2113,22 +2127,17 @@
       "max_frame": 625,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          5.0,
-          5.0,
-          5.0
+        "@rt_store_mb": [
+          49.658,
+          49.658,
+          59.546
         ],
-        "@mprotect_pages": [
+        "@upload_gpu_ms": [
           0.0,
-          0.0,
-          0.0
+          0.0003,
+          0.091
         ],
         "@faults": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "@reuploads": [
           0.0,
           0.0,
           0.0
@@ -2138,30 +2147,35 @@
           3.865,
           4.0
         ],
-        "@rt_store_mb": [
-          49.658,
-          49.658,
-          59.546
-        ],
         "@rt_load_mb": [
           29.883,
           29.883,
           29.883
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0004,
+          0.14
+        ],
+        "@reuploads": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "@passes": [
+          5.0,
+          5.0,
+          5.0
         ],
         "@gpu_ms": [
           3.3725,
           3.2159,
           3.788
         ],
-        "@upload_gpu_ms": [
+        "@mprotect_pages": [
           0.0,
-          0.0003,
-          0.091
-        ],
-        "@upload_ms": [
           0.0,
-          0.0004,
-          0.14
+          0.0
         ],
         "@mprotect_ms": [
           0.0,
@@ -2195,6 +2209,7 @@
     "tid": "040032B023CA4000",
     "name": "Orbitals",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "prov",
     "tsv_path": "/Volumes/2TB/nxnative-external/t401-runs/orbitals/profile/040032B023CA4000/game.tsv",
     "tsv": {
@@ -2207,6 +2222,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/orbitals_040032B023CA4000/game.log",
+      "opmode": "handheld",
       "mtime": "12-23 13:03",
       "size_mb": 0.04,
       "heap_gb": null,
@@ -2457,55 +2473,55 @@
       "max_frame": 7211,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          41.0,
-          54.3847,
-          294.0
-        ],
-        "@mprotect_pages": [
-          4.0,
-          24.4595,
-          13922.0
-        ],
-        "@faults": [
-          2.0,
-          4.6366,
-          1030.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.0279,
-          24.0
-        ],
-        "@draws": [
-          80.0,
-          1046.8598,
-          10114.0
-        ],
         "@rt_store_mb": [
           239.634,
           298.2087,
           1789.257
-        ],
-        "@rt_load_mb": [
-          193.163,
-          278.6082,
-          1902.713
-        ],
-        "@gpu_ms": [
-          14.541,
-          18.8693,
-          69.922
         ],
         "@upload_gpu_ms": [
           0.0,
           0.0475,
           74.62
         ],
+        "@faults": [
+          2.0,
+          4.6366,
+          1030.0
+        ],
+        "@draws": [
+          80.0,
+          1046.8598,
+          10114.0
+        ],
+        "@rt_load_mb": [
+          193.163,
+          278.6082,
+          1902.713
+        ],
         "@upload_ms": [
           0.0,
           0.0087,
           6.945
+        ],
+        "@reuploads": [
+          0.0,
+          0.0279,
+          24.0
+        ],
+        "@passes": [
+          41.0,
+          54.3847,
+          294.0
+        ],
+        "@gpu_ms": [
+          14.541,
+          18.8693,
+          69.922
+        ],
+        "@mprotect_pages": [
+          4.0,
+          24.4595,
+          13922.0
         ],
         "@mprotect_ms": [
           0.016,
@@ -2543,6 +2559,7 @@
     "tid": "0400FF500E34A001",
     "name": "XCDE S2",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "prov",
     "tsv_path": "/Volumes/2TB/nxnative-external/XCDE S2/0400FF500E34A001_build/runprofile/0400FF500E34A001/game.tsv",
     "tsv": {
@@ -2555,6 +2572,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/scratch/ab-xcde-s2-rp-hoist-direct-20261222/game.log",
+      "opmode": "handheld",
       "mtime": "12-22 17:07",
       "size_mb": 0.23,
       "heap_gb": null,
@@ -2632,55 +2650,55 @@
       "max_frame": 5575,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          198.0,
-          199.427,
-          597.0
-        ],
-        "@mprotect_pages": [
-          0.0,
-          38.0379,
-          3585.0
-        ],
-        "@faults": [
-          0.0,
-          15.5006,
-          1402.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "@draws": [
-          1057.0,
-          1165.3806,
-          8419.0
-        ],
         "@rt_store_mb": [
           261.889,
           336.7274,
           673.204
-        ],
-        "@rt_load_mb": [
-          309.337,
-          392.822,
-          718.168
-        ],
-        "@gpu_ms": [
-          18.358,
-          17.2742,
-          35.523
         ],
         "@upload_gpu_ms": [
           0.0,
           0.0206,
           3.036
         ],
+        "@faults": [
+          0.0,
+          15.5006,
+          1402.0
+        ],
+        "@draws": [
+          1057.0,
+          1165.3806,
+          8419.0
+        ],
+        "@rt_load_mb": [
+          309.337,
+          392.822,
+          718.168
+        ],
         "@upload_ms": [
           0.0,
           0.0366,
           12.849
+        ],
+        "@reuploads": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "@passes": [
+          198.0,
+          199.427,
+          597.0
+        ],
+        "@gpu_ms": [
+          18.358,
+          17.2742,
+          35.523
+        ],
+        "@mprotect_pages": [
+          0.0,
+          38.0379,
+          3585.0
         ],
         "@mprotect_ms": [
           0.0,
@@ -2708,6 +2726,7 @@
     "tid": "040000B0196AA000",
     "name": "Red Dead Redemption",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "prov",
     "tsv_path": "/Volumes/2TB/nxnative-external/Red Dead Redemption/040000B0196AA000_build/runprofile/040000B0196AA000/game.tsv",
     "tsv": {
@@ -2720,6 +2739,7 @@
     },
     "log": {
       "path": "/Volumes/2TB/nxnative-external/t401-captures/rdr-passdump/game.log",
+      "opmode": "handheld",
       "mtime": "12-21 23:51",
       "size_mb": 10.77,
       "heap_gb": 7.76,
@@ -2809,6 +2829,7 @@
     "tid": "04007EF01F8AE000",
     "name": "FE Fortune's Weave",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/04007EF01F8AE000/game.tsv",
     "tsv": {
@@ -2821,6 +2842,7 @@
     },
     "log": {
       "path": "/Volumes/2TB/nxnative-external/t401-captures/fe-fw-passdump/game.log",
+      "opmode": "handheld",
       "mtime": "12-21 23:22",
       "size_mb": 5.07,
       "heap_gb": null,
@@ -2909,6 +2931,7 @@
     "tid": "0400E88025B1A000",
     "name": "Star Fox",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/0400E88025B1A000/game.tsv",
     "tsv": {
@@ -2921,6 +2944,7 @@
     },
     "log": {
       "path": "/Volumes/2TB/nxnative-external/t401-captures/starfox-passdump/game.log",
+      "opmode": "handheld",
       "mtime": "12-23 12:52",
       "size_mb": 3.31,
       "heap_gb": null,
@@ -2998,55 +3022,55 @@
       "max_frame": 7076,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          36.0,
-          35.6326,
-          60.0
-        ],
-        "@mprotect_pages": [
-          0.0,
-          13.6152,
-          29773.0
-        ],
-        "@faults": [
-          0.0,
-          0.3413,
-          437.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "@draws": [
-          591.0,
-          465.1662,
-          1138.0
-        ],
         "@rt_store_mb": [
           226.532,
           230.6694,
           707.618
-        ],
-        "@rt_load_mb": [
-          205.141,
-          208.0413,
-          655.843
-        ],
-        "@gpu_ms": [
-          11.99,
-          12.4719,
-          39.147
         ],
         "@upload_gpu_ms": [
           0.0,
           0.0149,
           32.482
         ],
+        "@faults": [
+          0.0,
+          0.3413,
+          437.0
+        ],
+        "@draws": [
+          591.0,
+          465.1662,
+          1138.0
+        ],
+        "@rt_load_mb": [
+          205.141,
+          208.0413,
+          655.843
+        ],
         "@upload_ms": [
           0.0,
           0.0914,
           342.216
+        ],
+        "@reuploads": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "@passes": [
+          36.0,
+          35.6326,
+          60.0
+        ],
+        "@gpu_ms": [
+          11.99,
+          12.4719,
+          39.147
+        ],
+        "@mprotect_pages": [
+          0.0,
+          13.6152,
+          29773.0
         ],
         "@mprotect_ms": [
           0.0,
@@ -3075,6 +3099,7 @@
     "tid": "040041E0212AE000",
     "name": "Fast Fusion",
     "sw": 2,
+    "opmode": "handheld",
     "tsv_src": "prov",
     "tsv_path": "/Volumes/2TB/nxnative-external/Fast Fusion/040041E0212AE000_build/profile/040041E0212AE000/game.tsv",
     "tsv": {
@@ -3087,6 +3112,7 @@
     },
     "log": {
       "path": "/Volumes/2TB/nxnative-external/Fast Fusion/040041E0212AE000-work/capture-race/game.log",
+      "opmode": "handheld",
       "mtime": "12-23 12:56",
       "size_mb": 5.61,
       "heap_gb": 8.94,
@@ -3164,55 +3190,55 @@
       "max_frame": 2848,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          91.0,
-          77.0592,
-          442.0
-        ],
-        "@mprotect_pages": [
-          1.0,
-          66.9325,
-          70744.0
-        ],
-        "@faults": [
-          0.0,
-          0.3982,
-          8.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "@draws": [
-          2145.0,
-          1830.4735,
-          2992.0
-        ],
         "@rt_store_mb": [
           203.429,
           195.7001,
           799.706
-        ],
-        "@rt_load_mb": [
-          212.647,
-          198.9089,
-          789.122
-        ],
-        "@gpu_ms": [
-          13.4505,
-          12.6253,
-          74.691
         ],
         "@upload_gpu_ms": [
           0.195,
           0.1949,
           56.22
         ],
+        "@faults": [
+          0.0,
+          0.3982,
+          8.0
+        ],
+        "@draws": [
+          2145.0,
+          1830.4735,
+          2992.0
+        ],
+        "@rt_load_mb": [
+          212.647,
+          198.9089,
+          789.122
+        ],
         "@upload_ms": [
           0.0,
           0.1063,
           166.616
+        ],
+        "@reuploads": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "@passes": [
+          91.0,
+          77.0592,
+          442.0
+        ],
+        "@gpu_ms": [
+          13.4505,
+          12.6253,
+          74.691
+        ],
+        "@mprotect_pages": [
+          1.0,
+          66.9325,
+          70744.0
         ],
         "@mprotect_ms": [
           0.006,
@@ -3241,6 +3267,7 @@
     "tid": "010019A01E2F2000",
     "name": "Metroid Prime 4",
     "sw": 1,
+    "opmode": "docked",
     "tsv_src": "prov",
     "tsv_path": "/Volumes/2TB/nxnative-external/Metroid Prime 4/010019A01E2F2000_build/runprofile/010019A01E2F2000/game.tsv",
     "tsv": {
@@ -3253,6 +3280,7 @@
     },
     "log": {
       "path": "/Volumes/2TB/nxnative-external/t401-captures/mp4-passdump/game.log",
+      "opmode": "docked",
       "mtime": "12-23 13:01",
       "size_mb": 2.52,
       "heap_gb": 3.14,
@@ -3330,55 +3358,55 @@
       "max_frame": 16868,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          24.0,
-          30.9559,
-          112.0
-        ],
-        "@mprotect_pages": [
-          0.0,
-          1.7262,
-          6924.0
-        ],
-        "@faults": [
-          0.0,
-          0.0025,
-          17.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.3872,
-          1.0
-        ],
-        "@draws": [
-          28.0,
-          218.9445,
-          1098.0
-        ],
         "@rt_store_mb": [
           51.589,
           4247012209.8764,
           17592186044414.627
-        ],
-        "@rt_load_mb": [
-          47.162,
-          75.4708,
-          284.436
-        ],
-        "@gpu_ms": [
-          3.278,
-          6.2803,
-          16.008
         ],
         "@upload_gpu_ms": [
           0.0,
           0.1559,
           9.656
         ],
+        "@faults": [
+          0.0,
+          0.0025,
+          17.0
+        ],
+        "@draws": [
+          28.0,
+          218.9445,
+          1098.0
+        ],
+        "@rt_load_mb": [
+          47.162,
+          75.4708,
+          284.436
+        ],
         "@upload_ms": [
           0.0,
           0.0176,
           34.09
+        ],
+        "@reuploads": [
+          0.0,
+          0.3872,
+          1.0
+        ],
+        "@passes": [
+          24.0,
+          30.9559,
+          112.0
+        ],
+        "@gpu_ms": [
+          3.278,
+          6.2803,
+          16.008
+        ],
+        "@mprotect_pages": [
+          0.0,
+          1.7262,
+          6924.0
         ],
         "@mprotect_ms": [
           0.0,
@@ -3405,6 +3433,7 @@
     "tid": "0100F2C0115B6000",
     "name": "Zelda: TotK",
     "sw": 1,
+    "opmode": "handheld",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/0100F2C0115B6000/game.tsv",
     "tsv": {
@@ -3420,6 +3449,7 @@
     },
     "log": {
       "path": "/Volumes/2TB/nxnative-external/t432-captures/totk-passdump/game.log",
+      "opmode": "handheld",
       "mtime": "12-21 15:07",
       "size_mb": 3.24,
       "heap_gb": 2.09,
@@ -3497,55 +3527,55 @@
       "max_frame": 2766,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          94.0,
-          90.9461,
-          253.0
-        ],
-        "@mprotect_pages": [
-          2.0,
-          8.557,
-          3059.0
-        ],
-        "@faults": [
-          1.0,
-          3.2473,
-          1082.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.0049,
-          3.0
-        ],
-        "@draws": [
-          285.0,
-          530.2979,
-          1592.0
-        ],
         "@rt_store_mb": [
           127.023,
           109.4324,
           191.392
-        ],
-        "@rt_load_mb": [
-          129.926,
-          112.0548,
-          217.967
-        ],
-        "@gpu_ms": [
-          10.719,
-          8.9486,
-          19.731
         ],
         "@upload_gpu_ms": [
           0.0,
           0.0037,
           2.68
         ],
+        "@faults": [
+          1.0,
+          3.2473,
+          1082.0
+        ],
+        "@draws": [
+          285.0,
+          530.2979,
+          1592.0
+        ],
+        "@rt_load_mb": [
+          129.926,
+          112.0548,
+          217.967
+        ],
         "@upload_ms": [
           0.0,
           0.0047,
           2.826
+        ],
+        "@reuploads": [
+          0.0,
+          0.0049,
+          3.0
+        ],
+        "@passes": [
+          94.0,
+          90.9461,
+          253.0
+        ],
+        "@gpu_ms": [
+          10.719,
+          8.9486,
+          19.731
+        ],
+        "@mprotect_pages": [
+          2.0,
+          8.557,
+          3059.0
         ],
         "@mprotect_ms": [
           0.011,
@@ -3574,6 +3604,7 @@
     "tid": "0100B7C00933A000",
     "name": "Pikmin 4",
     "sw": 1,
+    "opmode": "unknown",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/0100B7C00933A000/game.tsv",
     "tsv": {
@@ -3586,6 +3617,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t451-p4-gp-nobar/game.log",
+      "opmode": "unknown",
       "mtime": "12-23 01:48",
       "size_mb": 0.7,
       "heap_gb": 0.01,
@@ -3679,6 +3711,7 @@
     "tid": "01004A4010FEA000",
     "name": "Bayonetta 3",
     "sw": 1,
+    "opmode": "handheld",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/01004A4010FEA000/game.tsv",
     "tsv": {
@@ -3693,6 +3726,7 @@
     },
     "log": {
       "path": "/Volumes/2TB/nxnative-external/t401-captures/bayo3-passdump/game.log",
+      "opmode": "handheld",
       "mtime": "12-22 17:11",
       "size_mb": 8.39,
       "heap_gb": 3.09,
@@ -3783,6 +3817,7 @@
     "tid": "0100DCA0064A6000",
     "name": "Luigi's Mansion 3",
     "sw": 1,
+    "opmode": "unknown",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/0100DCA0064A6000/game.tsv",
     "tsv": {
@@ -3797,6 +3832,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t451-lm3-ab/game.log",
+      "opmode": "unknown",
       "mtime": "12-23 01:11",
       "size_mb": 0.32,
       "heap_gb": 2.94,
@@ -3889,6 +3925,7 @@
     "tid": "0100B1A00D8CE000",
     "name": "DOOM: Eternal",
     "sw": 1,
+    "opmode": "handheld",
     "tsv_src": "prov",
     "tsv_path": "/Volumes/2TB/nxnative-external/DOOM Eternal/0100B1A00D8CE000_build/runprofile/0100B1A00D8CE000/game.tsv",
     "tsv": {
@@ -3901,6 +3938,7 @@
     },
     "log": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t443-doom-submit-unlock-1222-2114/game.log",
+      "opmode": "handheld",
       "mtime": "12-22 21:16",
       "size_mb": 1.03,
       "heap_gb": null,
@@ -3978,55 +4016,55 @@
       "max_frame": 5178,
       "steady_state": true,
       "stats": {
-        "@passes": [
-          50.0,
-          33.1203,
-          83.0
-        ],
-        "@mprotect_pages": [
-          0.0,
-          12.1951,
-          10767.0
-        ],
-        "@faults": [
-          0.0,
-          2.8942,
-          1121.0
-        ],
-        "@reuploads": [
-          0.0,
-          0.5872,
-          46.0
-        ],
-        "@draws": [
-          272.0,
-          2548.1781,
-          11329.0
-        ],
         "@rt_store_mb": [
           126.484,
           96.0779,
           548.692
-        ],
-        "@rt_load_mb": [
-          141.828,
-          101.4996,
-          555.763
-        ],
-        "@gpu_ms": [
-          14.345,
-          10.882,
-          55.703
         ],
         "@upload_gpu_ms": [
           0.0,
           0.0194,
           6.953
         ],
+        "@faults": [
+          0.0,
+          2.8942,
+          1121.0
+        ],
+        "@draws": [
+          272.0,
+          2548.1781,
+          11329.0
+        ],
+        "@rt_load_mb": [
+          141.828,
+          101.4996,
+          555.763
+        ],
         "@upload_ms": [
           0.0,
           0.0905,
           231.613
+        ],
+        "@reuploads": [
+          0.0,
+          0.5872,
+          46.0
+        ],
+        "@passes": [
+          50.0,
+          33.1203,
+          83.0
+        ],
+        "@gpu_ms": [
+          14.345,
+          10.882,
+          55.703
+        ],
+        "@mprotect_pages": [
+          0.0,
+          12.1951,
+          10767.0
         ],
         "@mprotect_ms": [
           0.0,
@@ -4056,6 +4094,7 @@
     "tid": "0100B04011742000",
     "name": "Monster Hunter Rise",
     "sw": 1,
+    "opmode": "handheld",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/0100B04011742000/game.tsv",
     "tsv": {
@@ -4072,6 +4111,7 @@
     },
     "log": {
       "path": "/Volumes/2TB/nxnative-external/t401-captures/mhr-passdump/game.log",
+      "opmode": "handheld",
       "mtime": "12-22 17:17",
       "size_mb": 11.15,
       "heap_gb": 2.88,
@@ -4164,6 +4204,7 @@
     "tid": "0100B8E016F76000",
     "name": "NieR:Automata",
     "sw": 1,
+    "opmode": "handheld",
     "tsv_src": "repo",
     "tsv_path": "/Users/d/GitHub/nxnative/dm/games/0100B8E016F76000/game.tsv",
     "tsv": {
@@ -4179,6 +4220,7 @@
     },
     "log": {
       "path": "/Volumes/2TB/nxnative-external/t401-captures/nier-passdump/game.log",
+      "opmode": "handheld",
       "mtime": "12-22 00:05",
       "size_mb": 0.39,
       "heap_gb": null,

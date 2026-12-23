@@ -36,12 +36,12 @@ def _make_synthetic_research(root: Path) -> Tuple[Path, Path]:
     # 3. passdumps
     (root / "passdump-census/corpus").mkdir(parents=True)
     (root / "passdump-census/corpus/summary.tsv").write_text(
-        "passdump\tframes\tpasses\ttotal_mb_f\thoist_p1_cnt\thoist_p1_mb\thoist_p3_cnt\thoist_p3_mb\thoist_p4_cnt\thoist_p4_mb\t"
+        "passdump\topmode\tframes\tpasses\ttotal_mb_f\thoist_p1_cnt\thoist_p1_mb\thoist_p3_cnt\thoist_p3_mb\thoist_p4_cnt\thoist_p4_mb\t"
         "hoist_haz_cnt\thoist_haz_mb\trt_texu_unk_cnt\trt_texu_unk_mb\trt_texu_cln_cnt\trt_texu_cln_mb\tsub_depth_pre_cnt\tsub_depth_pre_mb\t"
         "sub_depth_drp_cnt\tsub_depth_drp_mb\tdd_clr_cnt\tdd_clr_mb\tdd_eofd_cnt\tdd_eofd_mb\tdead_load_c_cnt\tdead_load_c_mb\t"
         "dead_load_d_cnt\tdead_load_d_mb\top_end_direct_cnt\top_end_direct_mb\tmdx_cnt\tmdx_mb\tpass_split_cnt\tpass_split_mb\t"
         "zpre_clean_draws\tzpre_read_draws\n"
-        "0400486024DEC000/kokiri\t1\t95.0\t410.5\t2.0\t12.0\t0\t0\t0\t0\t5.0\t22.0\t0\t0\t0\t0\t0\t0\t0\t0\t1.0\t4.0\t2.0\t8.0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t10\t20\n",
+        "0400486024DEC000/kokiri\thandheld\t1\t95.0\t410.5\t2.0\t12.0\t0\t0\t0\t0\t5.0\t22.0\t0\t0\t0\t0\t0\t0\t0\t0\t1.0\t4.0\t2.0\t8.0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t10\t20\n",
         encoding="utf-8",
     )
     # 4. memory
@@ -52,6 +52,7 @@ def _make_synthetic_research(root: Path) -> Tuple[Path, Path]:
                 "tid": "0400486024DEC000",
                 "name": "OoT",
                 "sw": 2,
+                "opmode": "handheld",
                 "tsv_src": "repo",
                 "ready": True,
                 "log": {
@@ -86,6 +87,7 @@ def _make_synthetic_research(root: Path) -> Tuple[Path, Path]:
                     "host_git_sha": "deadbeef",
                     "dmsh_chain": "4e5fb1704c52",
                     "enc_thread": True,
+                    "opmode": "handheld",
                     "replay_mode": "nq_worker",
                     "settings_summary": "1440x810, 60fps",
                     "staleness_flags": [],
@@ -152,8 +154,10 @@ class TestCorpusCLI(unittest.TestCase):
             self.assertIn("0400486024DEC000", out)
             self.assertIn("MSL Census", out)
             self.assertIn("Guest SASS (SM86", out)
-            self.assertIn("Passdump (`kokiri`)", out)
-            self.assertIn("Frame-Eff (`oot-kk`)", out)
+            self.assertIn("Passdump (`kokiri`, handheld)", out)
+            self.assertIn("Frame-Eff (`oot-kk`, unknown)", out)
+            self.assertIn("CPU Census (2026-12-21 21:58, handheld)", out)
+            self.assertIn("Memory Census (handheld)", out)
             self.assertIn("Gaps:** none", out)
 
             # gaps
@@ -194,6 +198,26 @@ class TestCorpusCLI(unittest.TestCase):
             self.assertIn("Games × Census Coverage Matrix", txt)
             self.assertIn("`0400486024DEC000`", txt)
             self.assertIn("`0400E88025B1A000`", txt)
+
+    def test_dm_games_readme_fallback_without_library(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "research"
+            root, _ = _make_synthetic_research(root)
+            dm_readme = root.parent / "dm/games/README.md"
+            dm_readme.write_text(
+                "# Games\n\n"
+                "| Game | Title ID | Build | SDK | Engine | Graphics | Frame rate patch |\n"
+                "|---|---|---|---|---|---|---|\n"
+                "| [Ocarina of Time](0400486024DEC000/README.md) | `0400486024DEC000` | 1.0 | 20.5 | EPD | NVN2 | — |\n",
+                encoding="utf-8",
+            )
+            db = root / "corpus/corpus.db"
+            rc = corpus.main(["--db", str(db), "--research-dir", str(root), "build"])
+            self.assertEqual(rc, 0)
+            con = sqlite3.connect(str(db))
+            row = con.execute("SELECT name, sw_gen, engine, gfx_api FROM games WHERE title_id='0400486024DEC000'").fetchone()
+            con.close()
+            self.assertEqual(row, ("OoT", 2, "EPD", "NVN2"))
 
 
 if __name__ == "__main__":

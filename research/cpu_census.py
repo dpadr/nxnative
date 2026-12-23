@@ -213,6 +213,7 @@ class CaptureRecord:
     settings: Dict[str, object]
     staleness_flags: List[str]
     frames: FrameMetrics
+    opmode: str = "unknown"  # "handheld" | "docked" | "unknown"
     # Replay thread stats
     nq_total: int = 0
     nq_idle: int = 0
@@ -1093,6 +1094,103 @@ def detect_binary_name(threads: List[ThreadTree], meta: Dict[str, str]) -> str:
     return proc.split()[0] if proc else "unknown"
 
 
+def detect_opmode(
+    capture_dir: Optional[str] = None,
+    log_path: Optional[str] = None,
+    settings: Optional[Dict[str, object]] = None,
+) -> str:
+    """Detect Switch operation mode ('handheld' | 'docked' | 'unknown')."""
+    if settings and "opmode" in settings:
+        v = str(settings["opmode"]).lower()
+        if "docked" in v or v in ("1", "console"):
+            return "docked"
+        if "handheld" in v or v == "0":
+            return "handheld"
+
+    dirs: List[str] = []
+    if capture_dir:
+        dirs.append(capture_dir)
+        if os.path.basename(capture_dir).lower().startswith("sample"):
+            dirs.append(os.path.dirname(capture_dir))
+    elif log_path:
+        dirs.append(os.path.dirname(log_path))
+
+    re_opmode = re.compile(r"\bDM_OPMODE\s*[=\t]\s*[\"']?([01])\b")
+    re_docked = re.compile(r"\bDM_DOCKED\s*[=\t]\s*[\"']?([01])\b")
+    re_op_txt = re.compile(r"operation mode\s*[:=]\s*(docked|console|handheld)\b", re.IGNORECASE)
+
+    for d in dirs:
+        for fname in ("launch.txt", "run.env", "env.txt", "settings.env"):
+            fp = os.path.join(d, fname)
+            if not os.path.isfile(fp):
+                continue
+            try:
+                with open(fp, "r", errors="replace") as f:
+                    txt = f.read(8192)
+            except OSError:
+                continue
+            m = re_opmode.search(txt)
+            if m:
+                return "docked" if m.group(1) == "1" else "handheld"
+            m = re_docked.search(txt)
+            if m:
+                return "docked" if m.group(1) == "1" else "handheld"
+            m = re_op_txt.search(txt)
+            if m:
+                return "handheld" if m.group(1).lower() == "handheld" else "docked"
+            if re.search(r"\bDocked\b", txt):
+                return "docked"
+            if re.search(r"\bHandheld\b", txt):
+                return "handheld"
+
+    if log_path and os.path.isfile(log_path):
+        try:
+            with open(log_path, "r", errors="replace") as f:
+                for i, line in enumerate(f):
+                    if i >= 400:
+                        break
+                    if (
+                        "turns it off" in line
+                        or "turns them on" in line
+                        or "overrides" in line
+                        or "hid supported controller" in line
+                    ):
+                        continue
+                    m = re_opmode.search(line)
+                    if m:
+                        return "docked" if m.group(1) == "1" else "handheld"
+                    m = re_docked.search(line)
+                    if m:
+                        return "docked" if m.group(1) == "1" else "handheld"
+                    m = re_op_txt.search(line)
+                    if m:
+                        return "handheld" if m.group(1).lower() == "handheld" else "docked"
+                    if "launcher:" in line:
+                        low = line.lower()
+                        if "docked" in low:
+                            return "docked"
+                        if "handheld" in low:
+                            return "handheld"
+                    if "player 1 (npad handheld)" in line:
+                        return "handheld"
+                    if "player 1 (npad No1)" in line or "player 1 (npad 1)" in line:
+                        return "docked"
+                    if re.search(r"\bDocked\b", line):
+                        return "docked"
+                    if re.search(r"\bHandheld\b", line):
+                        return "handheld"
+        except OSError:
+            pass
+
+    for d in dirs:
+        low = os.path.basename(d).lower()
+        if "docked" in low:
+            return "docked"
+        if "handheld" in low:
+            return "handheld"
+    return "unknown"
+
+
 def analyze_capture(sample_path: str) -> Optional[CaptureRecord]:
     meta, threads = parse_sample_file(sample_path)
     if not threads:
@@ -1147,13 +1245,10 @@ def analyze_capture(sample_path: str) -> Optional[CaptureRecord]:
             if k in meta_dm:
                 settings[sk] = conv(meta_dm[k])
 
-    # Infer opmode from run dir name if not logged explicitly (clearly tagged)
-    dir_low = os.path.basename(dp).lower()
-    if "opmode" not in settings:
-        if "handheld" in dir_low:
-            settings["opmode"] = "handheld(dir)"
-        elif "docked" in dir_low:
-            settings["opmode"] = "docked(dir)"
+    # Infer opmode from launch/env/log/dir
+    opmode = detect_opmode(capture_dir=dp, log_path=log_path, settings=settings)
+    if "opmode" not in settings and opmode != "unknown":
+        settings["opmode"] = opmode
 
     # Host git SHA: game.log startup banner -> run.env/meta -> binary name -> dir name (never YYYYMMDD or chain)
     chain = str(log_info["chain"] or run_meta["chain"] or "")
@@ -1373,6 +1468,7 @@ def analyze_capture(sample_path: str) -> Optional[CaptureRecord]:
         settings=settings,
         staleness_flags=staleness,
         frames=frames,
+        opmode=opmode,
         nq_total=nq_total,
         nq_idle=nq_idle,
         nq_active=nq_active,
@@ -1554,10 +1650,10 @@ def render_markdown(
     lines.append("## 1. Games Covered & Capture Provenance (Host SHA, Chain, Settings & Staleness)")
     lines.append("")
     lines.append(
-        "| Game | Title ID | Date | Mode | Host Git SHA / Binary | `DMSH_CHAIN` | Settings | `@frame_ms` | `@gpu_ms` | `@sub_cpu_ms` | `@sub_instr` (M) | Ginst/s | Draws | Active / Total Replay | Flags / Staleness |"
+        "| Game | Title ID | Date | Opmode | Mode | Host Git SHA / Binary | `DMSH_CHAIN` | Settings | `@frame_ms` | `@gpu_ms` | `@sub_cpu_ms` | `@sub_instr` (M) | Ginst/s | Draws | Active / Total Replay | Flags / Staleness |"
     )
     lines.append(
-        "|---|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|"
+        "|---|---|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|"
     )
     for r in selected:
         f = r.frames
@@ -1572,7 +1668,7 @@ def render_markdown(
         chain_col = f"`{r.chain[:12]}`" if r.chain != "unknown" else "`unknown`"
         set_col = format_settings_compact(r.settings)
         lines.append(
-            f"| **{r.game}** | `{r.title_id or '-'}` | {r.date_str} | `{r.replay_mode}` | {host_col} | {chain_col} | {set_col} | "
+            f"| **{r.game}** | `{r.title_id or '-'}` | {r.date_str} | `{r.opmode}` | `{r.replay_mode}` | {host_col} | {chain_col} | {set_col} | "
             f"{fms} | {fmt_opt(f.gpu_ms)} | {fmt_opt(f.sub_cpu_ms)} | {sub_m} | "
             f"{fmt_opt(f.ginst_per_s)} | {fmt_opt(f.draws, '{:.0f}')} | {act_str} | {flags} |"
         )
@@ -1756,6 +1852,7 @@ def record_to_json(rec: CaptureRecord) -> Dict[str, object]:
         "host_sha256": rec.host_sha256 or None,
         "dmsh_chain": rec.chain,
         "enc_thread": rec.enc_thread,
+        "opmode": rec.opmode,
         "replay_mode": rec.replay_mode,
         "settings": rec.settings,
         "settings_summary": format_settings_compact(rec.settings),
