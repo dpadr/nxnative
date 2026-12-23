@@ -165,9 +165,9 @@ class TestPassdumpCensus(unittest.TestCase):
             "[pass] F1 W 1 st1 reg0 tid=5 real ser=999 fmt=55 1024x1 view_sl=0 array=1 target=9 shader wants target 9",
             "[pass] F1 E 1 pass ends in rp_flush:1",
             "[pass] F1 Z 1 c ser=10 lv0 sl0 store why=6 by=- slot=0",
-            # Direct A->A clean
+            # Direct A->A clean (explicit samples an attachment reason)
             "[pass] F1 P 2 c0 ser=10 fmt=70 1000x1000 ms1 lv0 sl0 load mtl=0x1",
-            "[pass] F1 E 2 pass ends in rp_flush:1",
+            "[pass] F1 M 2 a draw in the continued pass samples an attachment; split here",
             "[pass] F1 Z 2 c ser=10 lv0 sl0 store why=6 by=- slot=0",
             "[pass] F1 P 3 c0 ser=10 fmt=70 1000x1000 ms1 lv0 sl0 load mtl=0x1",
             "[pass] F1 E 3 pass ends in rp_flush:1",
@@ -195,6 +195,43 @@ class TestPassdumpCensus(unittest.TestCase):
             self.assertAlmostEqual(res["sub_depth"]["preattach_mb"], 8.0)
             self.assertEqual(res["sub_depth"]["drop_cnt"], 1.0)
             self.assertAlmostEqual(res["sub_depth"]["drop_mb"], 8.0)
+
+    def test_rt_texu_strict_filter_and_dead_load(self):
+        # 1) Direct A->A with generic rp_flush (no bindless-buffer / samples an attachment / texu_unknown)
+        #    must NOT be counted as RT_TEXU.
+        # 2) DeadLoad: pass 1 loads unwritten c0 (4 MB, wm=0xfffffff0 -> slot 0 masked off) and
+        #    unwritten d fmt=260 (4 BPP depth plane = 4 MB, dt=0 dw=0).
+        #    Pass 2 loads unwritten c0 with wm=0xf (written -> NOT dead) and d with dt=1 (tested -> NOT dead).
+        lines = [
+            "[pass] F1 P 1 c0 ser=10 fmt=70 1000x1000 ms1 lv0 sl0 load mtl=0x1",
+            "[pass] F1 P 1 d ser=20 fmt=260 1000x1000 load",
+            "[pass] F1 D 1 prim=4 vc=6 inst=1 blend=0 wm=0xfffffff0 dt=0 dw=0 df=4 st=1",
+            "[pass] F1 d 1 bv=0 bi=0 first=0 vs=a fs=b dt=0 dw=0",
+            "[pass] F1 E 1 pass ends in rp_flush:10",
+            "[pass] F1 Z 1 c ser=10 lv0 sl0 dontcare why=0 by=- slot=0",
+            "[pass] F1 U 1 c ser=10 lv0 sl0 runtime=unwritten reason=none state=1 load=1",
+            "[pass] F1 Z 1 d ser=20 lv0 sl0 dontcare why=0 by=- slot=0",
+            "[pass] F1 U 1 d ser=20 lv0 sl0 runtime=unwritten reason=none state=1 load=1",
+            "[pass] F1 P 2 c0 ser=10 fmt=70 1000x1000 ms1 lv0 sl0 load mtl=0x1",
+            "[pass] F1 P 2 d ser=20 fmt=260 1000x1000 load",
+            "[pass] F1 D 2 prim=4 vc=6 inst=1 blend=0 wm=0xf dt=1 dw=0 df=4 st=0",
+            "[pass] F1 d 2 bv=0 bi=0 first=0 vs=a fs=b dt=1 dw=0",
+            "[pass] F1 E 2 pass ends in rp_flush:10",
+            "[pass] F1 Z 2 c ser=10 lv0 sl0 store why=6 by=- slot=0",
+            "[pass] F1 U 2 c ser=10 lv0 sl0 runtime=unwritten reason=none state=1 load=1",
+            "[pass] F1 Z 2 d ser=20 lv0 sl0 store why=6 by=- slot=0",
+            "[pass] F1 U 2 d ser=20 lv0 sl0 runtime=unwritten reason=none state=1 load=1",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            log = _write_log(Path(td), "game.log", lines)
+            passes, nf = pc.parse_passdump_log(log)
+            res = pc.analyze_passes(passes, nf)
+            self.assertEqual(res["rt_texu"]["clean_cnt"], 0.0)
+            self.assertEqual(res["rt_texu"]["unknown_cnt"], 0.0)
+            self.assertEqual(res["dead_load"]["c_cnt"], 1.0)
+            self.assertAlmostEqual(res["dead_load"]["c_mb"], 4.0)
+            self.assertEqual(res["dead_load"]["d_cnt"], 1.0)
+            self.assertAlmostEqual(res["dead_load"]["d_mb"], 4.0)
 
     def test_dead_stores_and_parked_and_unexplained(self):
         lines = [

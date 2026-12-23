@@ -64,7 +64,9 @@ RE_P_ATTLESS = re.compile(r"^(\d+)\s+attachment-less\s+(\d+)x(\d+)")
 RE_L_LAYERED = re.compile(r"^(\d+)\s+layered pass:\s+(\d+)\s+layers")
 RE_L_SLICE = re.compile(r"^(\d+)\s+slice-merged pass:\s+layers\s+(\d+)-(\d+)")
 RE_Z_STORE = re.compile(r"^(\d+)\s+([cds])\s+ser=(\d+)\s+lv(\d+)\s+sl(\d+)\s+(\S+)\s+why=(\d+)")
-RE_U_STATE = re.compile(r"^(\d+)\s+([cds])\s+ser=(\d+)\s+lv(\d+)\s+sl(\d+)\s+runtime=(\S+)")
+RE_U_STATE = re.compile(r"^(\d+)\s+([cds])\s+ser=(\d+)\s+lv(\d+)\s+sl(\d+)\s+runtime=(\S+).*?\bload=(\d+)")
+RE_D_STATE = re.compile(r"^(\d+)\s+.*\bwm=(0x[0-9a-fA-F]+|\d+)\b.*\bdt=(\d+)\s+dw=(\d+)")
+RE_d_DEPTH = re.compile(r"^(\d+)\s+.*\bdt=(\d+)\s+dw=(\d+)")
 RE_R_READ = re.compile(r"^(\d+)\s+st(\d+)\s+ser=(\d+)")
 RE_W_BIND = re.compile(r"^(\d+)\s+st(\d+)\s+reg\d+\s+tid=\d+\s+(\S+)\s+ser=(\d+).*target=(\d+)")
 RE_T_COPY = re.compile(r"^src=(\d+)\s+lv\d+\s+sl\d+.*dst=(\d+)")
@@ -87,6 +89,7 @@ class Attachment:
     load_action: str = "load"
     store_action: str = "store"
     written: bool = True
+    u_unwritten_load: bool = False
 
     def key(self) -> Tuple[str, int, int, int]:
         return (self.kind, self.ser, self.lv, self.sl)
@@ -119,6 +122,9 @@ class PassInfo:
     texu_after: bool = False
     has_rast_discard: bool = False
     has_sbufp_rw: bool = False
+    wm_or: int = 0
+    any_dt_dw: bool = False
+    has_fbfetch: bool = False
 
     def all_atts(self) -> List[Attachment]:
         return self.colors + ([self.depth] if self.depth else [])
@@ -239,6 +245,26 @@ def parse_passdump_log(log_path: Path) -> Tuple[List[PassInfo], int]:
                     p = by_pid.get(int(tok))
                     if p:
                         p.draws += 1
+                        if tag == "d":
+                            md2 = RE_d_DEPTH.match(body)
+                            if md2 and (md2.group(2) == "1" or md2.group(3) == "1"):
+                                p.any_dt_dw = True
+
+            elif tag == "D":
+                mD = RE_D_STATE.match(body)
+                if mD:
+                    p = by_pid.get(int(mD.group(1)))
+                    if p:
+                        p.wm_or |= int(mD.group(2), 0)
+                        if mD.group(3) == "1" or mD.group(4) == "1":
+                            p.any_dt_dw = True
+
+            elif tag == "N":
+                tok = body.split(None, 1)[0]
+                if tok.isdigit() and ("from the tile" in body or "feedback" in body or "fbfetch" in body):
+                    p = by_pid.get(int(tok))
+                    if p:
+                        p.has_fbfetch = True
 
             elif tag == "g":
                 tok = body.split(None, 1)[0]
@@ -313,15 +339,17 @@ def parse_passdump_log(log_path: Path) -> Tuple[List[PassInfo], int]:
             elif tag == "U":
                 mu = RE_U_STATE.match(body)
                 if mu:
-                    pid, kind, ser, lv, sl, rt = (
+                    pid, kind, ser, lv, sl, rt, uload = (
                         int(mu.group(1)), mu.group(2), int(mu.group(3)),
-                        int(mu.group(4)), int(mu.group(5)), mu.group(6),
+                        int(mu.group(4)), int(mu.group(5)), mu.group(6), int(mu.group(7)),
                     )
                     p = by_pid.get(pid)
                     if p:
                         for a in p.all_atts():
                             if a.kind == kind and a.ser == ser and a.lv == lv and a.sl == sl:
                                 a.written = (rt == "written")
+                                if rt == "unwritten" and uload == 1:
+                                    a.u_unwritten_load = True
 
             elif tag == "o":
                 mo = RE_O_OP.match(body)
@@ -351,14 +379,15 @@ def parse_passdump_log(log_path: Path) -> Tuple[List[PassInfo], int]:
                     rast_discard_on = False
 
             elif tag == "j":
+                tok = body.split(None, 1)[0]
+                p = by_pid.get(int(tok)) if tok.isdigit() else None
                 if " discard=1" in body or " rast_discard=1" in body:
-                    tok = body.split(None, 1)[0]
-                    if tok.isdigit():
-                        p = by_pid.get(int(tok))
-                        if p:
-                            p.has_rast_discard = True
-                        else:
-                            rast_discard_on = True
+                    if p:
+                        p.has_rast_discard = True
+                    else:
+                        rast_discard_on = True
+                if " feedback=1" in body and p:
+                    p.has_fbfetch = True
 
             elif tag == "B":
                 if " sbufp " in body and (" rw " in body or body.endswith(" rw")):
@@ -525,6 +554,9 @@ def analyze_passes(passes: Sequence[PassInfo], n_frames: int, top_unexplained: i
                 explained_idx.add(i)
                 continue
             has_unk = p1.texu_unknown or p1.texu_after or p2.texu_unknown
+            is_texu_reason = ("bindless-buffer" in p1.close_reason) or ("samples an attachment" in p1.close_reason)
+            if not (has_unk or is_texu_reason):
+                continue
             inter_reads = {s for _, s in p1.reads_after} | {src for src, _ in p1.copies_after}
             if has_unk:
                 rt_texu_unk_cnt += 1
@@ -617,6 +649,21 @@ def analyze_passes(passes: Sequence[PassInfo], n_frames: int, top_unexplained: i
                 dd_eofd_cnt += 1
                 dd_eofd_bytes += att.nbytes(p.layers)
 
+    # 4b. Dead Loads (unwritten attachment loaded when no draw writes color slot / tests or writes depth)
+    dl_c_cnt = dl_c_bytes = 0
+    dl_d_cnt = dl_d_bytes = 0
+    for p in passes:
+        if not p.has_fbfetch:
+            for a in p.colors:
+                if a.u_unwritten_load and ((p.wm_or >> (a.slot * 4)) & 0xF) == 0:
+                    dl_c_cnt += 1
+                    dl_c_bytes += a.nbytes(p.layers)
+        if p.depth is not None and p.depth.kind == "d" and p.depth.u_unwritten_load and not p.any_dt_dw:
+            a = p.depth
+            bpp = 4 if a.fmt == 260 else MTL_BPP.get(a.fmt, 4)
+            dl_d_cnt += 1
+            dl_d_bytes += bpp * a.w * a.h * max(1, a.ms) * max(1, p.layers)
+
     # 5. Z-Prepass / HSR
     zpre_clean_cnt = zpre_clean_draws = 0
     zpre_read_cnt = zpre_read_draws = 0
@@ -688,6 +735,10 @@ def analyze_passes(passes: Sequence[PassInfo], n_frames: int, top_unexplained: i
             "dd_clr_cnt": per_f(dd_clr_cnt), "dd_clr_mb": mb(dd_clr_bytes),
             "dd_eofd_cnt": per_f(dd_eofd_cnt), "dd_eofd_mb": mb(dd_eofd_bytes),
         },
+        "dead_load": {
+            "c_cnt": per_f(dl_c_cnt), "c_mb": mb(dl_c_bytes),
+            "d_cnt": per_f(dl_d_cnt), "d_mb": mb(dl_d_bytes),
+        },
         "parked": {
             "op_end_direct_cnt": per_f(op_end_direct_cnt), "op_end_direct_mb": mb(op_end_direct_bytes),
             "mdx_cnt": per_f(mdx_cnt), "mdx_mb": mb(mdx_bytes), "mdx_with_report": per_f(mdx_with_report),
@@ -730,10 +781,10 @@ def format_markdown(rows: List[Tuple[str, dict]]) -> str:
     lines: List[str] = []
     lines.append("# Passdump Corpus Census")
     lines.append("")
-    lines.append("| Passdump | Passes | Total MB/f | Hoist P1 | Hoist P3 | Hoist P4 | Hoist Haz | RT_TEXU (unk/cln) | SubDepth (pre+drp) | DeadStore (Clr/EOFd) | OP_END A→A | mdx_mask | pass_split | Z-Pre (cln/rd d) |")
-    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("| Passdump | Passes | Total MB/f | Hoist P1 | Hoist P3 | Hoist P4 | Hoist Haz | RT_TEXU (unk/cln) | SubDepth (pre+drp) | DeadStore (Clr/EOFd) | DeadLoad (C/D) | OP_END A→A | mdx_mask | pass_split | Z-Pre (cln/rd d) |")
+    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for label, r in rows:
-        h, tx, sd, ds, pk = r["hoist"], r["rt_texu"], r["sub_depth"], r["dead_store"], r["parked"]
+        h, tx, sd, ds, dl, pk = r["hoist"], r["rt_texu"], r["sub_depth"], r["dead_store"], r["dead_load"], r["parked"]
         sd_mb = round(sd["preattach_mb"] + sd["drop_mb"], 2)
         lines.append(
             f"| {label} | {r['passes']:.0f} | {r['total_mb_f']:.1f} "
@@ -744,6 +795,7 @@ def format_markdown(rows: List[Tuple[str, dict]]) -> str:
             f"| {tx['unknown_mb']:.1f}/{tx['clean_mb']:.1f} "
             f"| {sd_mb:.1f} ({sd['preattach_cnt']:.0f}+{sd['drop_cnt']:.0f}) "
             f"| {ds['dd_clr_mb']:.1f}/{ds['dd_eofd_mb']:.1f} "
+            f"| {dl['c_mb']:.1f}/{dl['d_mb']:.1f} "
             f"| {pk['op_end_direct_mb']:.1f} ({pk['op_end_direct_cnt']:.0f}) "
             f"| {pk['mdx_mb']:.1f} ({pk['mdx_cnt']:.0f}) "
             f"| {pk['pass_split_mb']:.1f} ({pk['pass_split_cnt']:.0f}) "
@@ -768,12 +820,13 @@ def format_tsv(rows: List[Tuple[str, dict]]) -> str:
         "rt_texu_unk_cnt", "rt_texu_unk_mb", "rt_texu_cln_cnt", "rt_texu_cln_mb",
         "sub_depth_pre_cnt", "sub_depth_pre_mb", "sub_depth_drp_cnt", "sub_depth_drp_mb",
         "dd_clr_cnt", "dd_clr_mb", "dd_eofd_cnt", "dd_eofd_mb",
+        "dead_load_c_cnt", "dead_load_c_mb", "dead_load_d_cnt", "dead_load_d_mb",
         "op_end_direct_cnt", "op_end_direct_mb", "mdx_cnt", "mdx_mb",
         "pass_split_cnt", "pass_split_mb", "zpre_clean_draws", "zpre_read_draws",
     ]
     out = ["\t".join(cols)]
     for label, r in rows:
-        h, tx, sd, ds, pk = r["hoist"], r["rt_texu"], r["sub_depth"], r["dead_store"], r["parked"]
+        h, tx, sd, ds, dl, pk = r["hoist"], r["rt_texu"], r["sub_depth"], r["dead_store"], r["dead_load"], r["parked"]
         vals = [
             label, r["frames"], r["passes"], r["total_mb_f"],
             h["phase1_cnt"], h["phase1_mb"], h["phase3_cnt"], h["phase3_mb"],
@@ -781,6 +834,7 @@ def format_tsv(rows: List[Tuple[str, dict]]) -> str:
             tx["unknown_cnt"], tx["unknown_mb"], tx["clean_cnt"], tx["clean_mb"],
             sd["preattach_cnt"], sd["preattach_mb"], sd["drop_cnt"], sd["drop_mb"],
             ds["dd_clr_cnt"], ds["dd_clr_mb"], ds["dd_eofd_cnt"], ds["dd_eofd_mb"],
+            dl["c_cnt"], dl["c_mb"], dl["d_cnt"], dl["d_mb"],
             pk["op_end_direct_cnt"], pk["op_end_direct_mb"], pk["mdx_cnt"], pk["mdx_mb"],
             pk["pass_split_cnt"], pk["pass_split_mb"], pk["zpre_clean_draws"], pk["zpre_read_draws"],
         ]
