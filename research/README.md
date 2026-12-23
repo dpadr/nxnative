@@ -8,6 +8,7 @@ Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.
 
 | You want to know | Use | Reads |
 |---|---|---|
+| Everything needed to bring a new game to full diagnostic readiness (keys, passdump, census, CPU, GPU, memory) | [full-game-profile.md](full-game-profile.md) | ROM/NSP + live capture run |
 | How many shaders a translator change would touch, in which games and stages | [census](census/README.md) | a built shader library |
 | How much bigger the translation is than the guest code, and where it grows | [shaderstats](shaderstats/README.md), [layer-ledger](layer-ledger/README.md) | library + guest packages (+ a capture for layer-ledger) |
 | How Base, Phi, U-stack and +AB-9 compare against guest SASS (SM86/SM53) on a hotset | [hotset-5way](hotset-5way/README.md) | hotset MSL + `fsbench` stats + guest packages |
