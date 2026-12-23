@@ -12,6 +12,13 @@ def insert(source, anchor, code):
     return source.replace(anchor, code + "\n" + anchor)
 
 
+def insert_any(source, anchors, code):
+    for anchor in anchors:
+        if source.count(anchor) == 1:
+            return source.replace(anchor, code + "\n" + anchor)
+    raise ValueError(f"unsupported host revision at {anchors[0]}")
+
+
 def instrument(source):
     split = "static void draw_issue(" in source
     anchor = ("static void *rp_begin_ex_ref(int clear_only);" if split else
@@ -24,8 +31,11 @@ def instrument(source):
         'newBufferWithLength:(VIS_SLOTS + (getenv("DM_WORK_VIS") ? 8192 : 0)) * 8')
     includes = ("capture.inc", "visibility.inc", "bandwidth.inc")
     source = insert(source, anchor, "\n".join((HERE / name).read_text() for name in includes))
-    source = insert(source, "    g_enc = enc_r_begin_pass(pd);",
-                    "    gw_bandwidth(pd);\n    gw_prepare(pd);")
+    source = insert_any(source, (
+        "    g_enc = enc_r_begin_pass_ex(pd, clear_only == 1, rp_reuse ? att_mask : 0x3ffu);",
+        "    g_enc = enc_r_begin_pass_ex(pd, clear_only == 1);",
+        "    g_enc = enc_r_begin_pass(pd);",
+    ), "    gw_bandwidth(pd);\n    gw_prepare(pd);")
     source = insert(source, "static inline void enc_b_copy_buffer(",
                     "static int gw_active(void); static FILE *gw_file; static int gw_submission;")
     copy = "[e copyFromBuffer:s sourceOffset:so toBuffer:d destinationOffset:doff size:n];"
