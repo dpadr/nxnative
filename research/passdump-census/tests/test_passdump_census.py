@@ -114,6 +114,49 @@ class TestPassdumpCensus(unittest.TestCase):
             self.assertIn("0draw", h["blockers"])
             self.assertIn("UPDATE_UB", h["blockers"])
 
+    def test_hoist_rast_discard_and_sbufp_rw_hazard(self):
+        # A (1) -> B (2, with barrier + rasterizer discard 1 / sbufp rw) -> A (3)
+        # Without rast_discard / sbufp rw, B's barrier would classify this as Hoist P3;
+        # with either signal, it must be classified as Hoist Haz.
+        base_a1 = [
+            "[pass] F1 P 1 c0 ser=100 fmt=70 1000x500 ms1 lv0 sl0 clear mtl=0x1",
+            "[pass] F1 d 1 draw",
+            "[pass] F1 E 1 pass ends in rp_flush:1",
+            "[pass] F1 Z 1 c ser=100 lv0 sl0 store why=6 by=- slot=0",
+        ]
+        base_a2 = [
+            "[pass] F1 P 3 c0 ser=100 fmt=70 1000x500 ms1 lv0 sl0 load mtl=0x1",
+            "[pass] F1 d 3 draw",
+            "[pass] F1 E 3 pass ends in rp_flush:1",
+            "[pass] F1 Z 3 c ser=100 lv0 sl0 store why=6 by=- slot=0",
+        ]
+        case_rd = base_a1 + [
+            "[pass] F1 Y rasterizer discard 1",
+            "[pass] F1 P 2 c0 ser=200 fmt=70 256x256 ms1 lv0 sl0 load mtl=0x2",
+            "[pass] F1 I 2 barrier bits 0x12 (render pass open)",
+            "[pass] F1 d 2 draw",
+            "[pass] F1 Y rasterizer discard 0",
+            "[pass] F1 E 2 pass ends in rp_flush:1",
+            "[pass] F1 Z 2 c ser=200 lv0 sl0 store why=6 by=- slot=0",
+        ] + base_a2
+        case_sbufp = base_a1 + [
+            "[pass] F1 P 2 c0 ser=200 fmt=70 256x256 ms1 lv0 sl0 load mtl=0x2",
+            "[pass] F1 B 2 st0 sbufp reg0 real addr=0x805b7c13d0 size=384000 rw direct=1024 sparse=0",
+            "[pass] F1 I 2 barrier bits 0x12 (render pass open)",
+            "[pass] F1 d 2 draw",
+            "[pass] F1 E 2 pass ends in rp_flush:1",
+            "[pass] F1 Z 2 c ser=200 lv0 sl0 store why=6 by=- slot=0",
+        ] + base_a2
+        with tempfile.TemporaryDirectory() as td:
+            for name, lines in (("rd", case_rd), ("sbufp", case_sbufp)):
+                log = _write_log(Path(td), f"{name}/game.log", lines)
+                passes, nf = pc.parse_passdump_log(log)
+                h = pc.analyze_passes(passes, nf)["hoist"]
+                self.assertEqual(h["phase3_cnt"], 0.0, msg=name)
+                self.assertEqual(h["phase1_cnt"], 0.0, msg=name)
+                self.assertEqual(h["hazard_cnt"], 1.0, msg=name)
+                self.assertAlmostEqual(h["hazard_mb"], 4.0, msg=name)
+
     def test_rt_texu_and_sub_depth(self):
         # 1000x1000 RGBA8 (4 MB) + D32F (4 MB)
         lines = [
