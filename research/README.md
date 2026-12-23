@@ -9,12 +9,12 @@ Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.
 | You want to know | Use | Reads |
 |---|---|---|
 | Everything needed to bring a new game to full diagnostic readiness (keys, passdump, census, CPU, GPU, memory) | [full-game-profile.md](full-game-profile.md) | ROM/NSP + live capture run |
-| How many shaders a translator change would touch, in which games and stages | [census](census/README.md) | a built shader library |
-| How much bigger the translation is than the guest code, and where it grows | [shaderstats](shaderstats/README.md), [layer-ledger](layer-ledger/README.md) | library + guest packages (+ a capture for layer-ledger) |
+| Unified cross-game snapshot database, coverage matrix, gaps, and SQL queries across all research censuses | [corpus](corpus/README.md) | committed census TSV/JSON/MD snapshots (+ optional `LIBRARY.md` / `catalog.db`) |
+| Sanitary text input routes (`*.keys`) per game for reproducible captures and passdumps | [routes](routes/README.md) | `research/routes/<title_id>/*.keys` (paired with local `save_*`) |
+| How many shaders a translator change would touch, in which games and stages (plus texture-format census) | [census](census/README.md) | a built shader library |
+| How much bigger the translation is than the guest code, N-arm hotset comparisons, and bit-exact MSL bloat passes | [shaderstats](shaderstats/README.md), [layer-ledger](layer-ledger/README.md) | library + guest packages (+ a capture for layer-ledger) |
 | What guest Switch 2 (SM86) and Switch 1 (SM53) SASS looks like across games (opcodes, regs, raw-mem, FP16, barriers) | [sm86](sm86/README.md) | guest shader packages (`BTCDBTCD`) + `shader_map.tsv` |
-| How Base, Phi, U-stack and +AB-9 compare against guest SASS (SM86/SM53) on a hotset | [hotset-5way](hotset-5way/README.md) | hotset MSL + `fsbench` stats + guest packages |
-| How TL, `half`, UMA and instruction-bloat passes score across hotsets and stratified corpora | [t401-agx-bench](t401-agx-bench/README.md) | shader libraries + `catalog.db` + `fsbench` |
-| What a change costs in one hot shader, and whether its output is identical | [fsbench](fsbench/README.md) | one shader from a library + a scene |
+| What a change costs in one hot shader, stratified corpus sampling, and whether its output is identical | [fsbench](fsbench/README.md) | one shader from a library + a scene |
 | Whether a vertex-output strip rule is exact, and what it reaches | [outscan](outscan/outscan.py) | a library (docstring) |
 | What dmhost asks Metal for, draw by draw, without changing the host | [mtlshim](mtlshim/README.md) | a running dmhost |
 | Where every GPU nanosecond of a frame goes, pass by pass | [frame-capture](frame-capture/README.md) | a capture run (host patches) |
@@ -47,14 +47,14 @@ A frame-time question starts at the other end: a run, then frame-capture (which 
 
 | Folder | What it does |
 |---|---|
-| [census](census/README.md) | Counts translator idioms in every shader of a library (including phi locals and FTZ flushes), one driver per game, and the per-game corpus summary |
-| [shaderstats](shaderstats/README.md) | Static size and shape: AIR instructions per guest instruction, SASS mix against MSL idioms, raw-lookup tags |
+| [corpus](corpus/README.md) | Central SQLite corpus DB & CLI (`corpus.py`) joining MSL census, SM86/SM53 SASS, passdump traffic, frame-eff, CPU, memory, and routes snapshots |
+| [routes](routes/README.md) | Sanitary text-only input scripts (`*.keys`) and route notes per title ID (paired with local `save_*` folders) |
+| [census](census/README.md) | Counts translator idioms in every shader of a library (including phi locals and FTZ flushes), library key extraction (`imgx.py`, `stagemap.py`), texture-format census (`tex_format_census.py`), and the per-game corpus summary |
+| [shaderstats](shaderstats/README.md) | Static size and shape: AIR instructions per guest instruction, SASS mix against MSL idioms, raw-lookup tags, N-arm hotset comparator (`compare_arms.py`), and bit-exact IB-1..4 MSL passes (`dmsh_ibloat.py`) |
 | [sm86](sm86/README.md) | Batch offline SM86 (Ampere) and SM53 (Maxwell) SASS census decoder, AGX stats joiner, and cross-game corpus summary |
 | [layer-ledger](layer-ledger/README.md) | One row per shader and layer, SASS → Ryujinx IR → SPIR-V → MSL → AIR → AGX, to see where a shader grows; IR dump patch for a research copy of the translator |
-| [fsbench](fsbench/README.md) | Compiles and times one translated shader alone on a full-screen draw; compiler stats (pixel, vertex, compute, mesh), variants checked for identical output |
+| [fsbench](fsbench/README.md) | Compiles and times one translated shader alone on a full-screen draw; compiler stats (pixel, vertex, compute, mesh), stratified corpus sampler (`stratified_sample.py`), variants checked for identical output |
 | [outscan](outscan/outscan.py) | Static reach of an exact vertex-output strip rule |
-| [hotset-5way](hotset-5way/README.md) | 5-way hotset analysis (Guest SM86/SM53 vs Base vs Phi vs U-stack vs +AB-9): MSL transform generator, paired-VS comparator, and offline Maxwell SM53 decoder |
-| [t401-agx-bench](t401-agx-bench/README.md) | T-401 AGX analysis and benchmark suite: stratified full-corpus samplers, multi-arm hotset scorecards (MKW, OoT, PRAGMATA), texture-format census, composable MSL instruction-bloat passes (`dmsh_ibloat.py`), and `fsbench` GPU perf harnesses |
 
 ### Runs on the Mac host
 
@@ -78,15 +78,14 @@ A frame-time question starts at the other end: a run, then frame-capture (which 
 | [diskscan](diskscan/README.md) | The largest files under the folders you name, ranked within seconds; read-only |
 | [rq_progress.py](rq_progress.py) | Lightweight atomic JSON progress writer (`RQ_PROGRESS` / `DMSH_PROGRESS`) shared by long-running research scripts |
 
-### Experiment records
+### Studies (Experiment records)
 
-Kept for their method and numbers, not maintained; their scripts carry the paths of the machines they ran on.
+Preserved under `research/studies/` for their standalone probes, method, and M2 numbers; not actively maintained.
 
 | Folder | Question and answer |
 |---|---|
-| [raw-lookup-ab](raw-lookup-ab/README.md) | Does a cheaper raw-VA lookup body cut spill? No: the non-inlined call is the cost (T-350) |
-| [uma](uma/README.md) | Does sharing guest memory improve frame time? The [OoT pilot](uma/performance/README.md) showed no measurable speedup with flat backing, and system-wide wired memory nearly doubled (T-349) |
-| [textures](textures/README.md) | How fast are buffer-backed textures? Linear views had higher median dispatch times relative to the paired private controls in all six M2 test cases (T-356) |
+| [studies/uma](studies/uma/README.md) | Does sharing guest memory improve frame time? The [OoT pilot](studies/uma/performance/README.md) showed no measurable speedup with flat backing while system-wide wired memory nearly doubled (T-349); T-350 also showed a cheaper raw-VA lookup body does not cut spill because the non-inlined call itself is the cost |
+| [studies/textures](studies/textures/README.md) | How fast are buffer-backed textures? Linear views had higher median dispatch times relative to the paired private controls in all six M2 test cases (T-356) |
 
 ## Conventions
 
