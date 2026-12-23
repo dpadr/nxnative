@@ -31,7 +31,7 @@ A fragment that writes depth or stencil gets a depth / stencil attachment in `st
 
 On every launch, `fsbench` prints a single host-pin banner to `stderr` (leaving `stdout` TSV output untouched):
 `fsbench: host-pin <commit> (chain=<chain>, host-fc=<defaults>, active-fc=<effective>)`.
-`stats`, `run`, `mstats`, `vstats`, and `cstats` automatically apply the pinned steady-state host function-constant defaults (`216=1,217=0,218=1,219=1,221=0,223=1`) to every constant declared by the shader (matching each constant's declared Metal type: `bool`, `uint`, `int`). `FSBENCH_FC` overrides individual keys (e.g. `FSBENCH_FC=217=3`); set `FSBENCH_FC=raw` or `FSBENCH_HOST_FC=0` to opt out of the host defaults.
+`stats`, `run`, `mstats`, `vstats`, and `cstats` automatically apply the pinned steady-state host function-constant defaults (`216=1,217=0,218=1,219=1,221=0,223=1,236=0`) to every constant declared by the shader (matching each constant's declared Metal type: `bool`, `uint`, `int`). `FSBENCH_FC` overrides individual keys (e.g. `FSBENCH_FC=217=3`); set `FSBENCH_FC=raw` or `FSBENCH_HOST_FC=0` to opt out of the host defaults.
 
 `crun` compares each written buffer or image in place, and where words differ, also as a multiset of 32-bit words. Some kernels differ from themselves between dispatches (atomic appends in a scheduling order, racing writes), so judge a variant against the first library run against a copy of itself: Ocarina of Time's foliage kernels 510c344f and e855420a differ from themselves in 8–17 words of millions, as many by value as in place.
 

@@ -14,9 +14,9 @@ import argparse, glob, json, os, re, struct, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
-FSBENCH_HOST_COMMIT = '4e4de321f'
-FSBENCH_HOST_CHAIN = 'de9fa25c6c23'
-FSBENCH_HOST_FC = '216=1,217=0,218=1,219=1,221=0,223=1'
+FSBENCH_HOST_COMMIT = 'a7d528c76'
+FSBENCH_HOST_CHAIN = '704fe5a1b6bd'
+FSBENCH_HOST_FC = '216=1,217=0,218=1,219=1,221=0,223=1,236=0'
 METAL = ['xcrun', '-sdk', 'macosx', 'metal', '-c', '-O1', '-fpreserve-invariance', '-fwrapv', '-fbracket-depth=1024']   # dmsh_build.MAC_METAL + METAL_DEPTH
 
 def compile_msl(src, lib, extra=()):

@@ -1,6 +1,6 @@
 # Frame Execution Efficiency census (`frame-eff`, T-422)
 
-Lightweight Phase 0 probe against current `origin/main` (`f1cc3fddc`, chain `4f30b7b394ac`).
+Lightweight Phase 0 probe against current `origin/main` (`a7d528c76`, chain `704fe5a1b6bd`).
 Completely off by default (`g_eff_on` fast-path check; zero allocations in hot paths).
 
 ## Relation to `frame-capture` (T-301)

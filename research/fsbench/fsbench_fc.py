@@ -15,7 +15,7 @@ Only the unspecialized fallback (a pipeline compiled before its key is known) ru
 FALLBACK_FC only when that path is what you are measuring, and say so in the output.
 Re-check this file when nvn_mtl.m's specialization changes (grep DMSH_*_FC in nvn_mtl.m).
 """
-HOST_COMMIT = "4e4de321f"
-HOST_CHAIN = "de9fa25c6c23"
-IN_GAME_FC = "216=1,217=0,218=1,219=1,221=0,223=1"
+HOST_COMMIT = "a7d528c76"
+HOST_CHAIN = "704fe5a1b6bd"
+IN_GAME_FC = "216=1,217=0,218=1,219=1,221=0,223=1,236=0"
 FALLBACK_FC = "216=1"
