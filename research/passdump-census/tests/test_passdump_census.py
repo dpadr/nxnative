@@ -326,6 +326,24 @@ class TestPassdumpCensus(unittest.TestCase):
                     self.assertIn("# Passdump Corpus Census", out)
                     self.assertIn("0400AAAA00000000/scene_a", out)
 
+    def test_detect_device(self):
+        with tempfile.TemporaryDirectory() as td:
+            d1 = Path(td) / "from_log"
+            log1 = _write_log(d1, "game.log", ["[dm] [nvn-mtl] Metal device Apple M2"])
+            self.assertEqual(pc.detect_device(capture_dir=d1, log_path=log1), "Apple M2")
+
+            d2 = Path(td) / "from_launch"
+            d2.mkdir()
+            (d2 / "launch.txt").write_text(
+                "machdep.cpu.brand_string: Apple M4 Max\nhw.memsize: 68719476736\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(pc.detect_device(capture_dir=d2), "Apple M4 Max (64 GB)")
+
+            d3 = Path(td) / "empty"
+            d3.mkdir()
+            self.assertEqual(pc.detect_device(capture_dir=d3), "unknown")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-23T14:09:11",
+  "generated_at": "2026-12-23T14:21:04",
   "selected": [
     {
       "game": "OoT",
@@ -13,6 +13,7 @@
       "dmsh_chain": "b8e43bbd5791",
       "enc_thread": true,
       "opmode": "unknown",
+      "device": "Apple M2",
       "replay_mode": "nq_worker",
       "settings": {
         "fps": 60,
@@ -137,6 +138,7 @@
       "dmsh_chain": "6d3e8a560ec9",
       "enc_thread": true,
       "opmode": "unknown",
+      "device": "Apple M2",
       "replay_mode": "nq_worker",
       "settings": {
         "window": "headless",
@@ -261,6 +263,7 @@
       "dmsh_chain": "03ac5fcb11a4",
       "enc_thread": true,
       "opmode": "handheld",
+      "device": "Apple M2",
       "replay_mode": "nq_worker",
       "settings": {
         "drawable": "2560x1440",
@@ -383,6 +386,7 @@
       "dmsh_chain": "6d3e8a560ec9",
       "enc_thread": true,
       "opmode": "unknown",
+      "device": "Apple M2",
       "replay_mode": "nq_worker",
       "settings": {
         "window": "headless",
@@ -508,6 +512,7 @@
       "dmsh_chain": "43f8f5171ee2",
       "enc_thread": true,
       "opmode": "handheld",
+      "device": "Apple M2",
       "replay_mode": "nq_worker",
       "settings": {
         "drawable": "2560x1440",
@@ -637,6 +642,7 @@
       "dmsh_chain": "4e5fb1704c52",
       "enc_thread": true,
       "opmode": "unknown",
+      "device": "Apple M2",
       "replay_mode": "nq_worker",
       "settings": {
         "window": "headless",
@@ -763,6 +769,7 @@
       "dmsh_chain": "10a16563458b",
       "enc_thread": true,
       "opmode": "docked",
+      "device": "Apple M2",
       "replay_mode": "nq_worker",
       "settings": {
         "drawable": "2560x1440",
@@ -885,6 +892,7 @@
       "dmsh_chain": "61b12039b76a",
       "enc_thread": true,
       "opmode": "handheld",
+      "device": "Apple M2",
       "replay_mode": "nq_worker",
       "settings": {
         "drawable": "2560x1440",
@@ -1007,6 +1015,7 @@
       "dmsh_chain": "26dc2fa9477c",
       "enc_thread": true,
       "opmode": "unknown",
+      "device": "Apple M2",
       "replay_mode": "sync_mtl_exec",
       "settings": {
         "qos_map": 1,
@@ -1133,6 +1142,7 @@
       "dmsh_chain": "26dc2fa9477c",
       "enc_thread": true,
       "opmode": "unknown",
+      "device": "Apple M2",
       "replay_mode": "sync_mtl_exec",
       "settings": {
         "qos_map": 1,
@@ -1250,6 +1260,7 @@
       "dmsh_chain": "e675a6edbfc5",
       "enc_thread": true,
       "opmode": "handheld",
+      "device": "Apple M2",
       "replay_mode": "sync_mtl_exec",
       "settings": {
         "drawable": "2560x1440",
@@ -1377,6 +1388,7 @@
       "dmsh_chain": "e675a6edbfc5",
       "enc_thread": true,
       "opmode": "handheld",
+      "device": "Apple M2",
       "replay_mode": "sync_mtl_exec",
       "settings": {
         "drawable": "2560x1440",
@@ -1504,6 +1516,7 @@
       "dmsh_chain": "e675a6edbfc5",
       "enc_thread": true,
       "opmode": "handheld",
+      "device": "Apple M2",
       "replay_mode": "sync_mtl_exec",
       "settings": {
         "drawable": "2560x1440",
@@ -1631,6 +1644,7 @@
       "dmsh_chain": "e675a6edbfc5",
       "enc_thread": true,
       "opmode": "unknown",
+      "device": "Apple M2",
       "replay_mode": "sync_mtl_exec",
       "settings": {
         "drawable": "2560x1440",
