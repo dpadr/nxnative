@@ -4,7 +4,7 @@ A self-contained, single-Mac runbook for bringing any built Switch 1 / Switch 2 
 
 - **Step 1 (Fast Pass — minutes, one live capture):** Capture route, CPU, GPU/passes, memory, and shader hotset keys/location on your Mac, then update the fast corpora.
 - **Step 2 (Optional Offline Pass — on your Mac when ready):** Full-library MSL shader census and guest SM86/SM53 SASS decode.
-- **Step 3 (Submit to the Corpus):** Regenerate `research/corpus/README.md` and submit only the sanitary text summaries + `.keys` route.
+- **Step 3 (Submit to the Corpus):** Regenerate `research/corpus/README.md` and submit only the sanitary text summaries.
 
 ---
 
@@ -34,9 +34,8 @@ Capture **all** fast runtime diagnostics from a single representative **gameplay
 *(Optional deeper GPU profiling after initial triage: Metal System Trace `.trace` via [frame-capture](frame-capture/README.md) for GPU busy vs idle split, [frame-eff](frame-eff/README.md) for pass-close/barrier/residency overhead, and [fsbench](fsbench/README.md) for per-shader microbenchmarking.)*
 
 ### Update the Fast Corpora
-1. **Add the sanitary route** (`*.keys` + `README.md` describing the location/scene/save preconditions — **never** `save_*` or game assets) into [research/routes/](routes/README.md)`<title_id>/`.
-2. **Keep the non-sanitary capture artifacts local** in your game work/testpack folder (`save_<scene>/`, `cb/`, `pso_archive/`, `pso_user.tsv` hotset keys + scene location).
-3. **Run the fast corpus miners:**
+1. **Keep local capture artifacts & uncommitted gameplay routes in your local game work/testpack folder** (`gameplay.keys`, `save_<scene>/`, `README.md`, `cb/`, `pso_archive/`, `pso_user.tsv` hotset keys + scene location). Upstream smoke routes belong in `dm/games/<title_id>/smoke.tsv` on `main`.
+2. **Run the fast corpus miners:**
    - Passdump census: [research/passdump-census/](passdump-census/README.md) → updates `research/passdump-census/corpus/summary.{md,tsv}`
    - Memory census: [research/mem-census/](mem-census/README.md) → updates `research/mem-census/reports/`
    - CPU census: [research/cpu_census.py](cpu_census.py) → updates `research/corpus/reports/cpu_census.{md,json}`
@@ -66,4 +65,4 @@ Run locally on your machine whenever you want static cross-game coverage across 
    python3 research/corpus/corpus.py game <title_id>
    python3 research/corpus/corpus.py gaps
    ```
-3. **Submit only sanitary files** (updated `summary.{md,tsv}`, `reports/`, `research/routes/<title_id>/{*.keys,README.md}`, and regenerated `research/corpus/README.md`). Never commit ROMs, shaders, `save_*` files, `.trace` captures, or `corpus.db`.
+3. **Submit only sanitary files** (updated `summary.{md,tsv}`, `reports/`, and regenerated `research/corpus/README.md`). Never commit ROMs, shaders, `save_*` files, `.trace` captures, or `corpus.db`.

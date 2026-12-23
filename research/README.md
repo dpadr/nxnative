@@ -10,7 +10,6 @@ Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.
 |---|---|---|
 | Everything needed to bring a new game to full diagnostic readiness (keys, passdump, census, CPU, GPU, memory) | [full-game-profile.md](full-game-profile.md) | ROM/NSP + live capture run |
 | Unified cross-game snapshot database, coverage matrix, gaps, and SQL queries across all research censuses | [corpus](corpus/README.md) | committed census TSV/JSON/MD snapshots (+ optional `LIBRARY.md` / `catalog.db`) |
-| Sanitary text input routes (`*.keys`) per game for reproducible captures and passdumps | [routes](routes/README.md) | `research/routes/<title_id>/*.keys` (paired with local `save_*`) |
 | How many shaders a translator change would touch, in which games and stages (plus texture-format census) | [census](census/README.md) | a built shader library |
 | How much bigger the translation is than the guest code, N-arm hotset comparisons, and bit-exact MSL bloat passes | [shaderstats](shaderstats/README.md), [layer-ledger](layer-ledger/README.md) | library + guest packages (+ a capture for layer-ledger) |
 | What guest Switch 2 (SM86) and Switch 1 (SM53) SASS looks like across games (opcodes, regs, raw-mem, FP16, barriers) | [sm86](sm86/README.md) | guest shader packages (`BTCDBTCD`) + `shader_map.tsv` |
@@ -47,8 +46,7 @@ A frame-time question starts at the other end: a run, then frame-capture (which 
 
 | Folder | What it does |
 |---|---|
-| [corpus](corpus/README.md) | Central SQLite corpus DB & CLI (`corpus.py`) joining MSL census, SM86/SM53 SASS, passdump traffic, frame-eff, CPU, memory, and routes snapshots |
-| [routes](routes/README.md) | Sanitary text-only input scripts (`*.keys`) and route notes per title ID (paired with local `save_*` folders) |
+| [corpus](corpus/README.md) | Central SQLite corpus DB & CLI (`corpus.py`) joining MSL census, SM86/SM53 SASS, passdump traffic, frame-eff, CPU, memory, and profile/local routes |
 | [census](census/README.md) | Counts translator idioms in every shader of a library (including phi locals and FTZ flushes), library key extraction (`imgx.py`, `stagemap.py`), texture-format census (`tex_format_census.py`), and the per-game corpus summary |
 | [shaderstats](shaderstats/README.md) | Static size and shape: AIR instructions per guest instruction, SASS mix against MSL idioms, raw-lookup tags, N-arm hotset comparator (`compare_arms.py`), and bit-exact IB-1..4 MSL passes (`dmsh_ibloat.py`) |
 | [sm86](sm86/README.md) | Batch offline SM86 (Ampere) and SM53 (Maxwell) SASS census decoder, AGX stats joiner, and cross-game corpus summary |

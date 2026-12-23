@@ -110,10 +110,11 @@ def _make_synthetic_research(root: Path) -> Tuple[Path, Path]:
         "| oot-kk | 300 | 8.10 | 118.0 | 3.9 | 25.1 | 99.2% | 470.2 | 0.100 | 1085 | 5 | TRIGGER |\n",
         encoding="utf-8",
     )
-    # 7. routes
-    (root / "routes/0400486024DEC000").mkdir(parents=True)
-    (root / "routes/0400486024DEC000/README.md").write_text("# OoT routes\n", encoding="utf-8")
-    (root / "routes/0400486024DEC000/route4.keys").write_text("0:A\n", encoding="utf-8")
+    # 7. upstream profile smoke route (dm/games/<tid>/smoke.tsv)
+    smoke_dir = root.parent / "dm/games/0400486024DEC000"
+    smoke_dir.mkdir(parents=True)
+    (smoke_dir / "README.md").write_text("# OoT\n", encoding="utf-8")
+    (smoke_dir / "smoke.tsv").write_text("0\tA\n", encoding="utf-8")
 
     # 8. Synthetic LIBRARY.md with a second game to test gap detection
     lib = root / "LIBRARY.md"
