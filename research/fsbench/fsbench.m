@@ -77,12 +77,12 @@ static void archive_add(MTLRenderPipelineDescriptor *rpd, MTLComputePipelineDesc
     if (!ok || ![g_arc serializeToURL:[NSURL fileURLWithPath:@(path)] error:&e]) { fprintf(stderr, "archive: %s\n", e.description.UTF8String); exit(1); }
 }
 
-// T-390: steady-state host FC parity + visible host-pin banner (dm/gfx/nvn/nvn_mtl.m + dmsh_chain.h at origin/main 4e4de321f).
+// T-390: steady-state host FC parity + visible host-pin banner (dm/gfx/nvn/nvn_mtl.m + dmsh_chain.h at origin/main a7d528c76).
 // By default fsbench applies FSBENCH_HOST_FC to every declared function constant (matching steady-state in-game specialization);
 // FSBENCH_FC overrides individual keys (e.g. FSBENCH_FC=217=3), and FSBENCH_FC=raw or FSBENCH_HOST_FC=0 opts out of the host defaults.
-#define FSBENCH_HOST_COMMIT "4e4de321f"
-#define FSBENCH_HOST_CHAIN  "de9fa25c6c23"
-#define FSBENCH_HOST_FC     "216=1,217=0,218=1,219=1,221=0,223=1"
+#define FSBENCH_HOST_COMMIT "a7d528c76"
+#define FSBENCH_HOST_CHAIN  "704fe5a1b6bd"
+#define FSBENCH_HOST_FC     "216=1,217=0,218=1,219=1,221=0,223=1,236=0"
 
 static NSDictionary<NSNumber *, NSNumber *> *fc_effective(void) {
     NSMutableDictionary<NSNumber *, NSNumber *> *m = [NSMutableDictionary dictionary];
