@@ -15,6 +15,7 @@ def need(v):
     if not os.environ.get(v): sys.exit(f'pairbench: set {v} (see README)')
     return os.environ[v]
 sys.path.insert(0, os.environ.get('PAIR_SHADER_LIB', os.path.join(HERE, '..', '..', 'dm', 'tools'))); import shader_lib
+sys.path.insert(0, os.path.join(HERE, '..')); from rq_progress import Progress
 RUNS = need('PAIR_RUNS'); FRAME = need('PAIR_FRAME'); FB = need('PAIR_FB'); F = os.path.join(HERE, 'fsbench.py'); PY = os.environ.get('PAIR_PY', sys.executable)
 IMG = {'base': need('PAIR_REF'), 'r2': os.environ.get('PAIR_R2', os.environ['PAIR_REF'])}   # PAIR_REF: the reference image in --var mode (e.g. R2+N3+O12)
 runs, out = sys.argv[1].split(','), sys.argv[2]; mx = int(sys.argv[sys.argv.index('--max') + 1]) if '--max' in sys.argv else 10 ** 9
@@ -37,6 +38,9 @@ for r in runs:
         if m: draws[m[2]] += 1; where.setdefault(m[2], (r, m[1]))
 done = {l.split('\t')[0] for l in open(out + '/summary.tsv')} if os.path.exists(out + '/summary.tsv') else set()
 n = 0
+_cands = [k for k, _ in draws.most_common() if k not in done and (KEYS is None or k in KEYS)]
+prog = Progress('pairbench', min(mx, len(_cands)), unit='shaders')
+prog.update(0, force=True)
 with open(out + '/summary.tsv', 'a') as S:
     for k, d in draws.most_common():
         if n >= mx: break
@@ -81,5 +85,7 @@ with open(out + '/summary.tsv', 'a') as S:
         if res is None:
             S.write(f'{k}\t{r}\t{d}\tconstant reference: the first arm renders one value on every pixel (degenerate scene, not timed)\n'); S.flush(); print(f'{k[:8]} {r}: constant reference, skipped', flush=True); continue
         S.write(f'{k}\t{r}\t{d}\t{res[0][0]}\t{res[1][0]}\t{res[0][1]}\t{res[1][1]}\t{res[0][2]}\n'); S.flush(); n += 1   # T-269: cols 4/5 = variant vs ref in run order (col 8: rf = ref first), cols 6/7 = diff per order
+        prog.update(n)
         print(f'{k[:8]} {r} draws {d}: second vs first {res[0][0]} | first vs second {res[1][0]} | {res[0][1]}', flush=True)
+prog.update(n, force=True)
 print(f'{n} timed into {out}/summary.tsv')
