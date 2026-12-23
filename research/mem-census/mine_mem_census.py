@@ -86,6 +86,7 @@ TARGET_GAMES = [
     ("040000B0196AA000", "Red Dead Redemption", 2, ["rdr", "red dead", "040000b0196aa000"]),
     ("04007EF01F8AE000", "FE Fortune's Weave", 2, ["fe-fw", "fe fortunes", "04007ef01f8ae000"]),
     ("0400E88025B1A000", "Star Fox", 2, ["starfox", "star fox", "0400e88025b1a000"]),
+    ("040041E0212AE000", "Fast Fusion", 2, ["fast fusion", "fast-fusion", "fastfusion", "040041e0212ae000", "capture-race"]),
     # Switch 1 heavy / major
     ("010019A01E2F2000", "Metroid Prime 4", 1, ["metroid", "mp4", "010019a01e2f2000"]),
     ("0100F2C0115B6000", "Zelda: TotK", 1, ["totk", "0100f2c0115b6000"]),

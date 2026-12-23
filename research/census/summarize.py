@@ -47,6 +47,10 @@ GAMES = {
     '0100F2C0115B6000': ('0100F2C0115B6000', 'Zelda: Tears of the Kingdom'),
     '0400FF500E34A001': ('0400FF500E34A001', 'Xenoblade Chronicles DE (Switch 2)'),
     '010020D01AD24000': ('010020D01AD24000', 'Animal Well'),
+    '040041E0212AE000': ('040041E0212AE000', 'Fast Fusion'),
+    '0100B04011742000': ('0100B04011742000', 'Monster Hunter Rise'),
+    '0100DCA0064A6000': ('0100DCA0064A6000', "Luigi's Mansion 3"),
+    '0400E88025B1A000': ('0400E88025B1A000', 'Star Fox'),
 }
 
 

@@ -14,77 +14,234 @@
       "extra_mem_keys": {}
     },
     "log": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t182-stage-narrow-ab/game.log",
-      "mtime": "12-23 03:15",
-      "size_mb": 0.83,
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/oot_0400486024DEC000/game.log",
+      "mtime": "12-23 13:02",
+      "size_mb": 0.06,
       "heap_gb": 6.2,
       "heap_region_gb": 8.0,
-      "alias_mapped_gb": 2.5,
-      "alias_up_to_gb": 4.0,
+      "alias_mapped_gb": 2.0,
+      "alias_up_to_gb": 2.5,
       "app_pool_gb": 9.0,
-      "mode1_files": 139,
+      "mode1_files": null,
       "mode1_gb": 138.25,
       "wrap_mb": null,
       "virt_pools": 0,
       "virt_pool_sizes": [],
       "sparse_heaps": null,
       "sparse_tiles": null,
-      "sys_mem_samples": 4,
-      "sys_mem_max_frame": 1200,
-      "min_free_mb": 142,
-      "peak_wired_mb": 6073,
-      "peak_compressed_mb": 2050,
-      "peak_res_set_mb": 3636,
-      "mem_up_to_frame": 1200,
-      "peak_resident_mb": 3639,
-      "peak_gpu_alloc_mb": 3710,
-      "peak_res_objs": 5667,
-      "peak_serial_objs": 2652,
-      "peak_pools": 3772,
-      "restop_line": null,
-      "restop_why": null,
-      "restop_total_objs": null,
-      "restop_total_mb": null,
-      "rec_working_set_mb": null,
-      "restop_gpu_alloc_mb": null,
-      "tex_cnt_mb": null,
-      "heap_cnt_mb": null,
-      "sbuf_cnt_mb": null,
-      "pbuf_cnt_mb": null,
-      "restop_top_objects": [],
-      "restop_formats": [],
-      "restop_multi_tex_addrs": null,
-      "restop_multi_tex_extra": null,
-      "restop_multi_tex_mb": null,
-      "restop_descriptors": null,
-      "restop_descriptors_retired": null,
-      "restop_tex_live_cnt_mb": null,
-      "restop_tex_retired_cnt_mb": null,
-      "restop_tex_deferred_cnt_mb": null,
-      "restop_tex_unnamed_cnt_mb": null,
-      "restop_small_objs": null,
+      "sys_mem_samples": 1,
+      "sys_mem_max_frame": 300,
+      "min_free_mb": 177,
+      "peak_wired_mb": 2030,
+      "peak_compressed_mb": 1879,
+      "peak_res_set_mb": 685,
+      "mem_up_to_frame": 300,
+      "peak_resident_mb": 4412,
+      "peak_gpu_alloc_mb": 2438,
+      "peak_res_objs": 213,
+      "peak_serial_objs": 25,
+      "peak_pools": 2370,
+      "restop_line": "[dm] [nvn-mtl] DM_CTL restop: the residency set holds 213 objects, 685 MB (Metal's recommended working set 12124 MB, GPU allocated 2438 MB): textures 129, 368 MB; heaps 46, 72 MB; shared buffers 25, 108 MB; private buffers 13, 135 MB; the largest:",
+      "restop_why": "[nvn-mtl] DM_CTL restop",
+      "restop_total_objs": 213,
+      "restop_total_mb": 685,
+      "rec_working_set_mb": 12124,
+      "restop_gpu_alloc_mb": 2438,
+      "tex_cnt_mb": [
+        129,
+        368
+      ],
+      "heap_cnt_mb": [
+        46,
+        72
+      ],
+      "sbuf_cnt_mb": [
+        25,
+        108
+      ],
+      "pbuf_cnt_mb": [
+        13,
+        135
+      ],
+      "restop_top_objects": [
+        {
+          "kind": "shared_buffer",
+          "mb": 48,
+          "label": "shared buf +0x303c000"
+        },
+        {
+          "kind": "private_buffer",
+          "mb": 32,
+          "label": "private buf +0x2000000"
+        },
+        {
+          "kind": "private_buffer",
+          "mb": 16,
+          "label": "private buf +0x1061b80"
+        },
+        {
+          "kind": "private_buffer",
+          "mb": 16,
+          "label": "private buf +0x1061b80"
+        },
+        {
+          "kind": "private_buffer",
+          "mb": 16,
+          "label": "private buf +0x1061b80"
+        }
+      ],
+      "restop_formats": [
+        {
+          "format_id": 10,
+          "format": "R8Unorm",
+          "count": 47,
+          "mb": 243
+        },
+        {
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "count": 27,
+          "mb": 63
+        },
+        {
+          "format_id": 92,
+          "format": "RG11B10Float",
+          "count": 6,
+          "mb": 22
+        },
+        {
+          "format_id": 71,
+          "format": "RGBA8Unorm_sRGB",
+          "count": 7,
+          "mb": 18
+        },
+        {
+          "format_id": 90,
+          "format": "RGB10A2Unorm",
+          "count": 2,
+          "mb": 8
+        },
+        {
+          "format_id": 186,
+          "format": "ASTC_4x4_sRGB",
+          "count": 16,
+          "mb": 7
+        },
+        {
+          "format_id": 140,
+          "format": "BC4_RUnorm",
+          "count": 21,
+          "mb": 2
+        },
+        {
+          "format_id": 30,
+          "format": "RG8Unorm",
+          "count": 1,
+          "mb": 1
+        },
+        {
+          "format_id": 72,
+          "format": "RGBA8Snorm",
+          "count": 1,
+          "mb": 0
+        },
+        {
+          "format_id": 204,
+          "format": "ASTC_4x4_LDR",
+          "count": 1,
+          "mb": 0
+        }
+      ],
+      "restop_multi_tex_addrs": 1,
+      "restop_multi_tex_extra": 4,
+      "restop_multi_tex_mb": 2,
+      "restop_descriptors": 4867,
+      "restop_descriptors_retired": 690,
+      "restop_tex_live_cnt_mb": [
+        129,
+        368
+      ],
+      "restop_tex_retired_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_deferred_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_unnamed_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_small_objs": {
+        "buf_shared": [
+          11,
+          280
+        ],
+        "buf_private": [
+          7,
+          256
+        ],
+        "tex_shared": [
+          0,
+          0
+        ],
+        "tex_private": [
+          46,
+          1682
+        ],
+        "total_cnt": 64,
+        "total_kb": 2218
+      },
       "restop_pool_residency": null,
       "restop_gmem_only_detail": null,
-      "restop_double_held_total": null,
-      "restop_single_stored": null,
-      "restop_host_extras": null,
-      "pkg_first_uploads": null,
-      "pkg_reuploads": null,
-      "pkg_beside": null,
+      "restop_double_held_total": [
+        46,
+        15.3,
+        17.6,
+        1.0
+      ],
+      "restop_single_stored": {
+        "gpu_only_cna": [
+          51,
+          115.6
+        ],
+        "gpu_only_cpu": [
+          2,
+          8.1
+        ],
+        "gpu_only_virt": [
+          0,
+          0.0
+        ],
+        "zero_copy": [
+          30,
+          0.4
+        ],
+        "d24s8_d32fs8": [
+          0,
+          0.0,
+          0.0
+        ]
+      },
+      "restop_host_extras": "waiting recycled heaps 0 (0.0 MB); packaged spares 0 (0.0 MB); upload staging slots 48.0 MB; arena blocks 2 (8.0 MB); geometry scratch 0.0 MB; host-internal textures 0 (0.0 MB) + present snapshots 0.0 MB; edge snapshots 0.6 MB; shader library data 6461 (439.3 MB)",
+      "pkg_first_uploads": 1,
+      "pkg_reuploads": 0,
+      "pkg_beside": 188,
       "reg_tex_cpu_writes": 4,
       "reg_tex_cpu_last_n": 4,
-      "multi_tex_storage_lines": 0,
+      "multi_tex_storage_lines": 1,
       "alias_take_over_lines": 0,
       "image_heap_lines": 0,
       "recycled_rt_heaps_lines": 0,
       "mlock_lines": 0,
       "copy_tex_lines": 0,
       "dirty_page_miss": 0,
-      "gmem_map_pools": 1916,
+      "gmem_map_pools": 1912,
       "gmem_map_only_lines": 0,
       "direct_pool_lines": 0,
       "mem_pressure_lines": 0,
-      "staging_swaps": 12
+      "staging_swaps": 1
     },
     "frames": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t182-stage-narrow-ab/frames.tsv",
@@ -92,60 +249,60 @@
       "max_frame": 2439,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          326.866,
-          252.0378,
-          406.483
-        ],
-        "@faults": [
-          0.0,
-          0.0902,
-          92.0
+        "@passes": [
+          126.0,
+          97.6827,
+          465.0
         ],
         "@mprotect_pages": [
           0.0,
           21.6313,
           15993.0
         ],
-        "@upload_gpu_ms": [
+        "@faults": [
           0.0,
-          0.0341,
-          40.195
-        ],
-        "@rt_store_mb": [
-          281.451,
-          220.9547,
-          849.558
-        ],
-        "@upload_ms": [
-          0.0,
-          0.0793,
-          43.991
-        ],
-        "@draws": [
-          2212.5,
-          1732.9664,
-          7632.0
+          0.0902,
+          92.0
         ],
         "@reuploads": [
           0.0,
           0.0,
           0.0
         ],
+        "@draws": [
+          2212.5,
+          1732.9664,
+          7632.0
+        ],
+        "@rt_store_mb": [
+          281.451,
+          220.9547,
+          849.558
+        ],
+        "@rt_load_mb": [
+          326.866,
+          252.0378,
+          406.483
+        ],
         "@gpu_ms": [
           26.567,
           23.6631,
           224.179
         ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.0341,
+          40.195
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0793,
+          43.991
+        ],
         "@mprotect_ms": [
           0.0,
           0.0026,
           1.685
-        ],
-        "@passes": [
-          126.0,
-          97.6827,
-          465.0
         ]
       }
     },
@@ -188,12 +345,12 @@
       "extra_mem_keys": {}
     },
     "log": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t459-v21-pragmata-ab-20261223-014859/03_base/game.log",
-      "mtime": "12-23 01:56",
-      "size_mb": 0.2,
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/pragmata_0400C76024710000/game.log",
+      "mtime": "12-23 13:03",
+      "size_mb": 0.07,
       "heap_gb": 0.12,
       "heap_region_gb": 0.12,
-      "alias_mapped_gb": 7.26,
+      "alias_mapped_gb": 6.77,
       "alias_up_to_gb": 38.41,
       "app_pool_gb": 9.0,
       "mode1_files": null,
@@ -203,123 +360,294 @@
       "virt_pool_sizes": [],
       "sparse_heaps": null,
       "sparse_tiles": null,
-      "sys_mem_samples": 8,
-      "sys_mem_max_frame": 2700,
-      "min_free_mb": 83,
-      "peak_wired_mb": 4947,
-      "peak_compressed_mb": 571,
-      "peak_res_set_mb": 3104,
-      "mem_up_to_frame": 2700,
-      "peak_resident_mb": 4856,
-      "peak_gpu_alloc_mb": 3161,
-      "peak_res_objs": 2621,
-      "peak_serial_objs": 1989,
-      "peak_pools": 634,
-      "restop_line": null,
-      "restop_why": null,
-      "restop_total_objs": null,
-      "restop_total_mb": null,
-      "rec_working_set_mb": null,
-      "restop_gpu_alloc_mb": null,
-      "tex_cnt_mb": null,
-      "heap_cnt_mb": null,
-      "sbuf_cnt_mb": null,
-      "pbuf_cnt_mb": null,
-      "restop_top_objects": [],
-      "restop_formats": [],
-      "restop_multi_tex_addrs": null,
-      "restop_multi_tex_extra": null,
-      "restop_multi_tex_mb": null,
-      "restop_descriptors": null,
-      "restop_descriptors_retired": null,
-      "restop_tex_live_cnt_mb": null,
-      "restop_tex_retired_cnt_mb": null,
-      "restop_tex_deferred_cnt_mb": null,
-      "restop_tex_unnamed_cnt_mb": null,
-      "restop_small_objs": null,
+      "sys_mem_samples": 2,
+      "sys_mem_max_frame": 600,
+      "min_free_mb": 267,
+      "peak_wired_mb": 3825,
+      "peak_compressed_mb": 1641,
+      "peak_res_set_mb": 2960,
+      "mem_up_to_frame": 600,
+      "peak_resident_mb": 2667,
+      "peak_gpu_alloc_mb": 2833,
+      "peak_res_objs": 620,
+      "peak_serial_objs": 200,
+      "peak_pools": 177,
+      "restop_line": "[dm] [nvn-mtl] DM_CTL restop: the residency set holds 608 objects, 2960 MB (Metal's recommended working set 12124 MB, GPU allocated 2786 MB): textures 274, 997 MB; heaps 234, 982 MB; shared buffers 96, 963 MB; private buffers 4, 16 MB; the largest:",
+      "restop_why": "[nvn-mtl] DM_CTL restop",
+      "restop_total_objs": 608,
+      "restop_total_mb": 2960,
+      "rec_working_set_mb": 12124,
+      "restop_gpu_alloc_mb": 2786,
+      "tex_cnt_mb": [
+        274,
+        997
+      ],
+      "heap_cnt_mb": [
+        234,
+        982
+      ],
+      "sbuf_cnt_mb": [
+        96,
+        963
+      ],
+      "pbuf_cnt_mb": [
+        4,
+        16
+      ],
+      "restop_top_objects": [
+        {
+          "kind": "shared_buffer",
+          "mb": 264,
+          "label": "shared buf +0x10800000"
+        },
+        {
+          "kind": "heap",
+          "mb": 166,
+          "label": "heap (166 MB)"
+        },
+        {
+          "kind": "texture",
+          "mb": 162,
+          "format_id": 260,
+          "format": "Depth32Float_Stencil8",
+          "label": "tex 1024x1024x32 Depth32Float_Stencil8"
+        },
+        {
+          "kind": "shared_buffer",
+          "mb": 109,
+          "label": "shared buf +0x6d60000"
+        },
+        {
+          "kind": "shared_buffer",
+          "mb": 103,
+          "label": "shared buf +0x6710000"
+        }
+      ],
+      "restop_formats": [
+        {
+          "format_id": 260,
+          "format": "Depth32Float_Stencil8",
+          "count": 17,
+          "mb": 344
+        },
+        {
+          "format_id": 92,
+          "format": "RG11B10Float",
+          "count": 134,
+          "mb": 304
+        },
+        {
+          "format_id": 53,
+          "format": "R32Uint",
+          "count": 20,
+          "mb": 54
+        },
+        {
+          "format_id": 115,
+          "format": "RGBA16Float",
+          "count": 15,
+          "mb": 47
+        },
+        {
+          "format_id": 103,
+          "format": "RG32Uint",
+          "count": 8,
+          "mb": 45
+        },
+        {
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "count": 10,
+          "mb": 40
+        },
+        {
+          "format_id": 71,
+          "format": "RGBA8Unorm_sRGB",
+          "count": 8,
+          "mb": 33
+        },
+        {
+          "format_id": 90,
+          "format": "RGB10A2Unorm",
+          "count": 10,
+          "mb": 30
+        },
+        {
+          "format_id": 252,
+          "format": "Depth32Float",
+          "count": 11,
+          "mb": 23
+        },
+        {
+          "format_id": 112,
+          "format": "RGBA16Snorm",
+          "count": 4,
+          "mb": 20
+        },
+        {
+          "format_id": 55,
+          "format": "R32Float",
+          "count": 11,
+          "mb": 18
+        },
+        {
+          "format_id": 80,
+          "format": "BGRA8Unorm",
+          "count": 2,
+          "mb": 11
+        }
+      ],
+      "restop_multi_tex_addrs": 2,
+      "restop_multi_tex_extra": 2,
+      "restop_multi_tex_mb": 1,
+      "restop_descriptors": 960,
+      "restop_descriptors_retired": 0,
+      "restop_tex_live_cnt_mb": [
+        273,
+        997
+      ],
+      "restop_tex_retired_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_deferred_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_unnamed_cnt_mb": [
+        1,
+        0
+      ],
+      "restop_small_objs": {
+        "buf_shared": [
+          26,
+          845
+        ],
+        "buf_private": [
+          20,
+          624
+        ],
+        "tex_shared": [
+          1,
+          0
+        ],
+        "tex_private": [
+          33,
+          1056
+        ],
+        "total_cnt": 80,
+        "total_kb": 2525
+      },
       "restop_pool_residency": null,
       "restop_gmem_only_detail": null,
-      "restop_double_held_total": null,
-      "restop_single_stored": null,
-      "restop_host_extras": null,
-      "pkg_first_uploads": null,
-      "pkg_reuploads": null,
-      "pkg_beside": null,
+      "restop_double_held_total": [
+        11,
+        16.9,
+        13.7,
+        0.0
+      ],
+      "restop_single_stored": {
+        "gpu_only_cna": [
+          0,
+          0.0
+        ],
+        "gpu_only_cpu": [
+          6,
+          25.5
+        ],
+        "gpu_only_virt": [
+          256,
+          1041.8
+        ],
+        "zero_copy": [
+          0,
+          0.0
+        ],
+        "d24s8_d32fs8": [
+          5,
+          310.9,
+          232.0
+        ]
+      },
+      "restop_host_extras": "waiting recycled heaps 0 (0.0 MB); packaged spares 0 (0.0 MB); upload staging slots 16.0 MB; arena blocks 2 (8.0 MB); geometry scratch 0.0 MB; host-internal textures 1 (0.0 MB) + present snapshots 0.0 MB; edge snapshots 0.0 MB; shader library data 73 (1.2 MB)",
+      "pkg_first_uploads": 11,
+      "pkg_reuploads": 0,
+      "pkg_beside": 0,
       "reg_tex_cpu_writes": 4,
       "reg_tex_cpu_last_n": 4,
-      "multi_tex_storage_lines": 0,
+      "multi_tex_storage_lines": 1,
       "alias_take_over_lines": 0,
       "image_heap_lines": 0,
       "recycled_rt_heaps_lines": 0,
       "mlock_lines": 0,
       "copy_tex_lines": 0,
       "dirty_page_miss": 0,
-      "gmem_map_pools": 133,
+      "gmem_map_pools": 28,
       "gmem_map_only_lines": 0,
       "direct_pool_lines": 0,
       "mem_pressure_lines": 0,
-      "staging_swaps": 7
+      "staging_swaps": 0
     },
     "frames": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t459-v21-pragmata-ab-20261223-014859/03_base/frames.tsv",
-      "mtime": "12-23 01:56",
-      "max_frame": 3654,
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/p12-prag-ov-warm-B-20261223-130343/frames.tsv",
+      "mtime": "12-23 13:09",
+      "max_frame": 3602,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          78.713,
-          84.4724,
-          159.917
-        ],
-        "@faults": [
-          0.0,
-          0.4456,
-          637.0
+        "@passes": [
+          45.0,
+          53.7042,
+          152.0
         ],
         "@mprotect_pages": [
           0.0,
-          5.9019,
-          4244.0
+          5.584,
+          2052.0
         ],
-        "@upload_gpu_ms": [
+        "@faults": [
           0.0,
-          0.0086,
-          5.584
-        ],
-        "@rt_store_mb": [
-          72.041,
-          84.3369,
-          162.192
-        ],
-        "@upload_ms": [
-          0.0,
-          0.0338,
-          28.742
-        ],
-        "@draws": [
-          364.0,
-          580.4775,
-          2790.0
+          0.3212,
+          212.0
         ],
         "@reuploads": [
           0.0,
-          0.0334,
-          8.0
+          0.0484,
+          23.0
+        ],
+        "@draws": [
+          365.0,
+          575.7623,
+          2790.0
+        ],
+        "@rt_store_mb": [
+          71.576,
+          83.8452,
+          162.192
+        ],
+        "@rt_load_mb": [
+          78.713,
+          84.0662,
+          159.917
         ],
         "@gpu_ms": [
-          15.481,
-          18.4895,
-          60.242
+          15.245,
+          17.7488,
+          113.457
+        ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.0098,
+          5.177
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0298,
+          24.866
         ],
         "@mprotect_ms": [
           0.0,
-          0.0023,
-          0.9
-        ],
-        "@passes": [
-          45.0,
-          54.3016,
-          152.0
+          0.002,
+          0.506
         ]
       }
     },
@@ -355,13 +683,13 @@
       "extra_mem_keys": {}
     },
     "log": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/scratch/ab-cp2077-rp-hoist-direct-20261222/game.log",
-      "mtime": "12-22 17:49",
-      "size_mb": 0.42,
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/cyberpunk-2077_0400DDB020648000/game.log",
+      "mtime": "12-23 13:02",
+      "size_mb": 0.09,
       "heap_gb": null,
       "heap_region_gb": null,
       "alias_mapped_gb": 6.28,
-      "alias_up_to_gb": 42.66,
+      "alias_up_to_gb": 38.65,
       "app_pool_gb": 9.0,
       "mode1_files": null,
       "mode1_gb": null,
@@ -370,62 +698,233 @@
       "virt_pool_sizes": [],
       "sparse_heaps": null,
       "sparse_tiles": null,
-      "sys_mem_samples": 16,
-      "sys_mem_max_frame": 5400,
-      "min_free_mb": 34,
-      "peak_wired_mb": 8900,
-      "peak_compressed_mb": 4850,
-      "peak_res_set_mb": 6592,
-      "mem_up_to_frame": 5400,
-      "peak_resident_mb": 13495,
-      "peak_gpu_alloc_mb": 7141,
-      "peak_res_objs": 10909,
-      "peak_serial_objs": 3511,
-      "peak_pools": 101,
-      "restop_line": null,
-      "restop_why": null,
-      "restop_total_objs": null,
-      "restop_total_mb": null,
-      "rec_working_set_mb": null,
-      "restop_gpu_alloc_mb": null,
-      "tex_cnt_mb": null,
-      "heap_cnt_mb": null,
-      "sbuf_cnt_mb": null,
-      "pbuf_cnt_mb": null,
-      "restop_top_objects": [],
-      "restop_formats": [],
-      "restop_multi_tex_addrs": null,
-      "restop_multi_tex_extra": null,
-      "restop_multi_tex_mb": null,
-      "restop_descriptors": null,
-      "restop_descriptors_retired": null,
-      "restop_tex_live_cnt_mb": null,
-      "restop_tex_retired_cnt_mb": null,
-      "restop_tex_deferred_cnt_mb": null,
-      "restop_tex_unnamed_cnt_mb": null,
-      "restop_small_objs": null,
+      "sys_mem_samples": 1,
+      "sys_mem_max_frame": 300,
+      "min_free_mb": 202,
+      "peak_wired_mb": 4964,
+      "peak_compressed_mb": 1516,
+      "peak_res_set_mb": 3733,
+      "mem_up_to_frame": 300,
+      "peak_resident_mb": 8543,
+      "peak_gpu_alloc_mb": 3630,
+      "peak_res_objs": 2319,
+      "peak_serial_objs": 471,
+      "peak_pools": 95,
+      "restop_line": "[dm] [nvn-mtl] DM_CTL restop: the residency set holds 2262 objects, 3733 MB (Metal's recommended working set 12124 MB, GPU allocated 3492 MB): textures 681, 1316 MB; heaps 467, 1015 MB; shared buffers 1105, 1209 MB; private buffers 9, 192 MB; the largest:",
+      "restop_why": "[nvn-mtl] DM_CTL restop",
+      "restop_total_objs": 2262,
+      "restop_total_mb": 3733,
+      "rec_working_set_mb": 12124,
+      "restop_gpu_alloc_mb": 3492,
+      "tex_cnt_mb": [
+        681,
+        1316
+      ],
+      "heap_cnt_mb": [
+        467,
+        1015
+      ],
+      "sbuf_cnt_mb": [
+        1105,
+        1209
+      ],
+      "pbuf_cnt_mb": [
+        9,
+        192
+      ],
+      "restop_top_objects": [
+        {
+          "kind": "shared_buffer",
+          "mb": 112,
+          "label": "shared buf +0x7000000"
+        },
+        {
+          "kind": "shared_buffer",
+          "mb": 60,
+          "label": "shared buf +0x3c00000"
+        },
+        {
+          "kind": "shared_buffer",
+          "mb": 48,
+          "label": "shared buf +0x3000000"
+        },
+        {
+          "kind": "shared_buffer",
+          "mb": 40,
+          "label": "shared buf +0x2804000"
+        },
+        {
+          "kind": "texture",
+          "mb": 32,
+          "format_id": 53,
+          "format": "R32Uint",
+          "label": "tex 2560x1 R32Uint"
+        }
+      ],
+      "restop_formats": [
+        {
+          "format_id": 92,
+          "format": "RG11B10Float",
+          "count": 151,
+          "mb": 353
+        },
+        {
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "count": 95,
+          "mb": 212
+        },
+        {
+          "format_id": 53,
+          "format": "R32Uint",
+          "count": 36,
+          "mb": 187
+        },
+        {
+          "format_id": 71,
+          "format": "RGBA8Unorm_sRGB",
+          "count": 17,
+          "mb": 70
+        },
+        {
+          "format_id": 252,
+          "format": "Depth32Float",
+          "count": 21,
+          "mb": 65
+        },
+        {
+          "format_id": 90,
+          "format": "RGB10A2Unorm",
+          "count": 21,
+          "mb": 61
+        },
+        {
+          "format_id": 115,
+          "format": "RGBA16Float",
+          "count": 27,
+          "mb": 57
+        },
+        {
+          "format_id": 65,
+          "format": "RG16Float",
+          "count": 27,
+          "mb": 50
+        },
+        {
+          "format_id": 10,
+          "format": "R8Unorm",
+          "count": 61,
+          "mb": 37
+        },
+        {
+          "format_id": 250,
+          "format": "Depth16Unorm",
+          "count": 7,
+          "mb": 36
+        },
+        {
+          "format_id": 260,
+          "format": "Depth32Float_Stencil8",
+          "count": 7,
+          "mb": 30
+        },
+        {
+          "format_id": 25,
+          "format": "R16Float",
+          "count": 19,
+          "mb": 28
+        }
+      ],
+      "restop_multi_tex_addrs": 63,
+      "restop_multi_tex_extra": 263,
+      "restop_multi_tex_mb": 415,
+      "restop_descriptors": 2389,
+      "restop_descriptors_retired": 460,
+      "restop_tex_live_cnt_mb": [
+        664,
+        1281
+      ],
+      "restop_tex_retired_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_deferred_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_unnamed_cnt_mb": [
+        17,
+        34
+      ],
+      "restop_small_objs": {
+        "buf_shared": [
+          148,
+          7660
+        ],
+        "buf_private": [
+          85,
+          1456
+        ],
+        "tex_shared": [
+          4,
+          1
+        ],
+        "tex_private": [
+          154,
+          1833
+        ],
+        "total_cnt": 391,
+        "total_kb": 10950
+      },
       "restop_pool_residency": null,
       "restop_gmem_only_detail": null,
-      "restop_double_held_total": null,
-      "restop_single_stored": null,
-      "restop_host_extras": null,
-      "pkg_first_uploads": 4674,
-      "pkg_reuploads": 1190,
-      "pkg_beside": 285554,
+      "restop_double_held_total": [
+        178,
+        223.0,
+        74.0,
+        0.1
+      ],
+      "restop_single_stored": {
+        "gpu_only_cna": [
+          4,
+          31.9
+        ],
+        "gpu_only_cpu": [
+          18,
+          0.1
+        ],
+        "gpu_only_virt": [
+          448,
+          930.7
+        ],
+        "zero_copy": [
+          16,
+          0.5
+        ],
+        "d24s8_d32fs8": [
+          0,
+          0.0,
+          0.0
+        ]
+      },
+      "restop_host_extras": "waiting recycled heaps 14 (58.7 MB); packaged spares 0 (0.0 MB); upload staging slots 192.0 MB; arena blocks 2 (8.0 MB); geometry scratch 0.0 MB; host-internal textures 17 (37.6 MB) + present snapshots 0.0 MB; edge snapshots 0.1 MB; shader library data 605 (26.6 MB)",
+      "pkg_first_uploads": 281,
+      "pkg_reuploads": 46,
+      "pkg_beside": 3906,
       "reg_tex_cpu_writes": 8,
       "reg_tex_cpu_last_n": 4,
-      "multi_tex_storage_lines": 0,
+      "multi_tex_storage_lines": 1,
       "alias_take_over_lines": 0,
       "image_heap_lines": 0,
       "recycled_rt_heaps_lines": 0,
       "mlock_lines": 0,
       "copy_tex_lines": 0,
       "dirty_page_miss": 0,
-      "gmem_map_pools": 72,
+      "gmem_map_pools": 73,
       "gmem_map_only_lines": 0,
       "direct_pool_lines": 0,
       "mem_pressure_lines": 1,
-      "staging_swaps": 50
+      "staging_swaps": 4
     },
     "frames": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/scratch/ab-cp2077-rp-hoist-direct-20261222/frames.tsv",
@@ -433,60 +932,60 @@
       "max_frame": 5599,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          130.793,
-          128.1862,
-          335.335
-        ],
-        "@faults": [
-          2.0,
-          11.6636,
-          13980.0
+        "@passes": [
+          104.0,
+          85.7155,
+          165.0
         ],
         "@mprotect_pages": [
           5.0,
           38.5794,
           30076.0
         ],
-        "@upload_gpu_ms": [
-          0.0,
-          0.266,
-          47.273
-        ],
-        "@rt_store_mb": [
-          124.424,
-          119.8549,
-          294.788
-        ],
-        "@upload_ms": [
-          0.0,
-          0.0978,
-          53.987
-        ],
-        "@draws": [
-          2294.5,
-          1394.2226,
-          26330.0
+        "@faults": [
+          2.0,
+          11.6636,
+          13980.0
         ],
         "@reuploads": [
           0.0,
           0.2253,
           137.0
         ],
+        "@draws": [
+          2294.5,
+          1394.2226,
+          26330.0
+        ],
+        "@rt_store_mb": [
+          124.424,
+          119.8549,
+          294.788
+        ],
+        "@rt_load_mb": [
+          130.793,
+          128.1862,
+          335.335
+        ],
         "@gpu_ms": [
           46.9895,
           45.5151,
           135.843
         ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.266,
+          47.273
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0978,
+          53.987
+        ],
         "@mprotect_ms": [
           0.0335,
           0.0607,
           19.531
-        ],
-        "@passes": [
-          104.0,
-          85.7155,
-          165.0
         ]
       }
     },
@@ -525,9 +1024,9 @@
       "extra_mem_keys": {}
     },
     "log": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t443-baseline-dk-1222-1012/game.log",
-      "mtime": "12-22 10:15",
-      "size_mb": 0.17,
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/dkb_040074A01BF12000/game.log",
+      "mtime": "12-23 13:03",
+      "size_mb": 0.05,
       "heap_gb": 8.94,
       "heap_region_gb": 9.0,
       "alias_mapped_gb": null,
@@ -540,51 +1039,226 @@
       "virt_pool_sizes": [],
       "sparse_heaps": null,
       "sparse_tiles": null,
-      "sys_mem_samples": 5,
-      "sys_mem_max_frame": 2100,
-      "min_free_mb": 62,
-      "peak_wired_mb": 4128,
-      "peak_compressed_mb": 4861,
-      "peak_res_set_mb": 1749,
-      "mem_up_to_frame": 2100,
-      "peak_resident_mb": 5770,
-      "peak_gpu_alloc_mb": 2894,
-      "peak_res_objs": 3612,
-      "peak_serial_objs": 1867,
-      "peak_pools": 3093,
-      "restop_line": null,
-      "restop_why": null,
-      "restop_total_objs": null,
-      "restop_total_mb": null,
-      "rec_working_set_mb": null,
-      "restop_gpu_alloc_mb": null,
-      "tex_cnt_mb": null,
-      "heap_cnt_mb": null,
-      "sbuf_cnt_mb": null,
-      "pbuf_cnt_mb": null,
-      "restop_top_objects": [],
-      "restop_formats": [],
-      "restop_multi_tex_addrs": null,
-      "restop_multi_tex_extra": null,
-      "restop_multi_tex_mb": null,
-      "restop_descriptors": null,
-      "restop_descriptors_retired": null,
-      "restop_tex_live_cnt_mb": null,
-      "restop_tex_retired_cnt_mb": null,
-      "restop_tex_deferred_cnt_mb": null,
-      "restop_tex_unnamed_cnt_mb": null,
-      "restop_small_objs": null,
+      "sys_mem_samples": 1,
+      "sys_mem_max_frame": 300,
+      "min_free_mb": 1953,
+      "peak_wired_mb": 2061,
+      "peak_compressed_mb": 1664,
+      "peak_res_set_mb": 385,
+      "mem_up_to_frame": 300,
+      "peak_resident_mb": 1894,
+      "peak_gpu_alloc_mb": 1306,
+      "peak_res_objs": 139,
+      "peak_serial_objs": 118,
+      "peak_pools": 468,
+      "restop_line": "[dm] [nvn-mtl] DM_CTL restop: the residency set holds 135 objects, 385 MB (Metal's recommended working set 12124 MB, GPU allocated 1299 MB): textures 67, 186 MB; heaps 33, 131 MB; shared buffers 32, 55 MB; private buffers 3, 12 MB; the largest:",
+      "restop_why": "[nvn-mtl] DM_CTL restop",
+      "restop_total_objs": 135,
+      "restop_total_mb": 385,
+      "rec_working_set_mb": 12124,
+      "restop_gpu_alloc_mb": 1299,
+      "tex_cnt_mb": [
+        67,
+        186
+      ],
+      "heap_cnt_mb": [
+        33,
+        131
+      ],
+      "sbuf_cnt_mb": [
+        32,
+        55
+      ],
+      "pbuf_cnt_mb": [
+        3,
+        12
+      ],
+      "restop_top_objects": [
+        {
+          "kind": "heap",
+          "mb": 26,
+          "label": "heap (26 MB)"
+        },
+        {
+          "kind": "texture",
+          "mb": 23,
+          "format_id": 260,
+          "format": "Depth32Float_Stencil8",
+          "label": "tex 2880x1620 Depth32Float_Stencil8"
+        },
+        {
+          "kind": "heap",
+          "mb": 20,
+          "label": "heap (20 MB)"
+        },
+        {
+          "kind": "texture",
+          "mb": 18,
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "label": "tex 2880x1620 RGBA8Unorm"
+        },
+        {
+          "kind": "texture",
+          "mb": 18,
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "label": "tex 2880x1620 RGBA8Unorm"
+        }
+      ],
+      "restop_formats": [
+        {
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "count": 6,
+          "mb": 81
+        },
+        {
+          "format_id": 92,
+          "format": "RG11B10Float",
+          "count": 21,
+          "mb": 27
+        },
+        {
+          "format_id": 260,
+          "format": "Depth32Float_Stencil8",
+          "count": 1,
+          "mb": 23
+        },
+        {
+          "format_id": 250,
+          "format": "Depth16Unorm",
+          "count": 1,
+          "mb": 16
+        },
+        {
+          "format_id": 10,
+          "format": "R8Unorm",
+          "count": 12,
+          "mb": 10
+        },
+        {
+          "format_id": 252,
+          "format": "Depth32Float",
+          "count": 3,
+          "mb": 10
+        },
+        {
+          "format_id": 25,
+          "format": "R16Float",
+          "count": 4,
+          "mb": 4
+        },
+        {
+          "format_id": 90,
+          "format": "RGB10A2Unorm",
+          "count": 1,
+          "mb": 4
+        },
+        {
+          "format_id": 152,
+          "format": "BC7_RGBAUnorm",
+          "count": 5,
+          "mb": 2
+        },
+        {
+          "format_id": 115,
+          "format": "RGBA16Float",
+          "count": 4,
+          "mb": 2
+        },
+        {
+          "format_id": 55,
+          "format": "R32Float",
+          "count": 1,
+          "mb": 2
+        },
+        {
+          "format_id": 194,
+          "format": "ASTC_8x8_sRGB",
+          "count": 3,
+          "mb": 0
+        }
+      ],
+      "restop_multi_tex_addrs": 2,
+      "restop_multi_tex_extra": 8,
+      "restop_multi_tex_mb": 0,
+      "restop_descriptors": 5273,
+      "restop_descriptors_retired": 2650,
+      "restop_tex_live_cnt_mb": [
+        66,
+        178
+      ],
+      "restop_tex_retired_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_deferred_cnt_mb": [
+        1,
+        7
+      ],
+      "restop_tex_unnamed_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_small_objs": {
+        "buf_shared": [
+          11,
+          293
+        ],
+        "buf_private": [
+          6,
+          288
+        ],
+        "tex_shared": [
+          0,
+          0
+        ],
+        "tex_private": [
+          18,
+          398
+        ],
+        "total_cnt": 35,
+        "total_kb": 979
+      },
       "restop_pool_residency": null,
       "restop_gmem_only_detail": null,
-      "restop_double_held_total": null,
-      "restop_single_stored": null,
-      "restop_host_extras": null,
-      "pkg_first_uploads": 866,
+      "restop_double_held_total": [
+        10,
+        1.2,
+        1.2,
+        0.0
+      ],
+      "restop_single_stored": {
+        "gpu_only_cna": [
+          47,
+          178.2
+        ],
+        "gpu_only_cpu": [
+          5,
+          2.9
+        ],
+        "gpu_only_virt": [
+          0,
+          0.0
+        ],
+        "zero_copy": [
+          4,
+          8.2
+        ],
+        "d24s8_d32fs8": [
+          1,
+          26.4,
+          18.3
+        ]
+      },
+      "restop_host_extras": "waiting recycled heaps 0 (0.0 MB); packaged spares 0 (0.0 MB); upload staging slots 12.0 MB; arena blocks 4 (16.0 MB); geometry scratch 0.0 MB; host-internal textures 1 (9.0 MB) + present snapshots 0.0 MB; edge snapshots 0.1 MB; shader library data 4514 (221.7 MB)",
+      "pkg_first_uploads": 10,
       "pkg_reuploads": 0,
-      "pkg_beside": 1684,
+      "pkg_beside": 274,
       "reg_tex_cpu_writes": 6,
       "reg_tex_cpu_last_n": 4,
-      "multi_tex_storage_lines": 0,
+      "multi_tex_storage_lines": 1,
       "alias_take_over_lines": 0,
       "image_heap_lines": 0,
       "recycled_rt_heaps_lines": 0,
@@ -595,7 +1269,7 @@
       "gmem_map_only_lines": 0,
       "direct_pool_lines": 0,
       "mem_pressure_lines": 0,
-      "staging_swaps": 4
+      "staging_swaps": 0
     },
     "frames": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/scratch/dk-shfl-14a8aaf3-ab/runs/B2/frames.tsv",
@@ -603,60 +1277,60 @@
       "max_frame": 3408,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          147.46,
-          126.4533,
-          379.74
-        ],
-        "@faults": [
-          0.0,
-          0.6562,
-          551.0
+        "@passes": [
+          86.0,
+          81.2145,
+          1027.0
         ],
         "@mprotect_pages": [
           0.0,
           4.8424,
           6902.0
         ],
-        "@upload_gpu_ms": [
+        "@faults": [
           0.0,
-          0.004,
-          6.805
-        ],
-        "@rt_store_mb": [
-          174.979,
-          166.558,
-          383.772
-        ],
-        "@upload_ms": [
-          0.0,
-          0.0086,
-          13.287
-        ],
-        "@draws": [
-          8389.0,
-          5423.4201,
-          32552.0
+          0.6562,
+          551.0
         ],
         "@reuploads": [
           0.0,
           0.0,
           0.0
         ],
+        "@draws": [
+          8389.0,
+          5423.4201,
+          32552.0
+        ],
+        "@rt_store_mb": [
+          174.979,
+          166.558,
+          383.772
+        ],
+        "@rt_load_mb": [
+          147.46,
+          126.4533,
+          379.74
+        ],
         "@gpu_ms": [
           12.355,
           11.2445,
           214.817
         ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.004,
+          6.805
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0086,
+          13.287
+        ],
         "@mprotect_ms": [
           0.0,
           0.003,
           0.907
-        ],
-        "@passes": [
-          86.0,
-          81.2145,
-          1027.0
         ]
       }
     },
@@ -693,13 +1367,13 @@
       "extra_mem_keys": {}
     },
     "log": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t459-diag-sr-20261223-010051/game.log",
-      "mtime": "12-23 01:02",
-      "size_mb": 0.26,
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/splatoon-raiders_0400380020056000/game.log",
+      "mtime": "12-23 13:02",
+      "size_mb": 0.05,
       "heap_gb": 2.61,
       "heap_region_gb": 4.75,
-      "alias_mapped_gb": 5.27,
-      "alias_up_to_gb": 6.5,
+      "alias_mapped_gb": 2.5,
+      "alias_up_to_gb": 2.76,
       "app_pool_gb": 9.0,
       "mode1_files": null,
       "mode1_gb": null,
@@ -708,51 +1382,226 @@
       "virt_pool_sizes": [],
       "sparse_heaps": null,
       "sparse_tiles": null,
-      "sys_mem_samples": 11,
-      "sys_mem_max_frame": 3300,
-      "min_free_mb": 153,
-      "peak_wired_mb": 9332,
-      "peak_compressed_mb": 4895,
-      "peak_res_set_mb": 7337,
-      "mem_up_to_frame": 3300,
-      "peak_resident_mb": 13689,
-      "peak_gpu_alloc_mb": 11369,
-      "peak_res_objs": 8763,
-      "peak_serial_objs": 4784,
-      "peak_pools": 7941,
-      "restop_line": null,
-      "restop_why": null,
-      "restop_total_objs": null,
-      "restop_total_mb": null,
-      "rec_working_set_mb": null,
-      "restop_gpu_alloc_mb": null,
-      "tex_cnt_mb": null,
-      "heap_cnt_mb": null,
-      "sbuf_cnt_mb": null,
-      "pbuf_cnt_mb": null,
-      "restop_top_objects": [],
-      "restop_formats": [],
-      "restop_multi_tex_addrs": null,
-      "restop_multi_tex_extra": null,
-      "restop_multi_tex_mb": null,
-      "restop_descriptors": null,
-      "restop_descriptors_retired": null,
-      "restop_tex_live_cnt_mb": null,
-      "restop_tex_retired_cnt_mb": null,
-      "restop_tex_deferred_cnt_mb": null,
-      "restop_tex_unnamed_cnt_mb": null,
-      "restop_small_objs": null,
+      "sys_mem_samples": 1,
+      "sys_mem_max_frame": 300,
+      "min_free_mb": 115,
+      "peak_wired_mb": 2303,
+      "peak_compressed_mb": 905,
+      "peak_res_set_mb": 605,
+      "mem_up_to_frame": 300,
+      "peak_resident_mb": 4092,
+      "peak_gpu_alloc_mb": 3141,
+      "peak_res_objs": 159,
+      "peak_serial_objs": 68,
+      "peak_pools": 4563,
+      "restop_line": "[dm] [nvn-mtl] DM_CTL restop: the residency set holds 159 objects, 605 MB (Metal's recommended working set 12124 MB, GPU allocated 3141 MB): textures 107, 320 MB; heaps 24, 221 MB; shared buffers 25, 51 MB; private buffers 3, 12 MB; the largest:",
+      "restop_why": "[nvn-mtl] DM_CTL restop",
+      "restop_total_objs": 159,
+      "restop_total_mb": 605,
+      "rec_working_set_mb": 12124,
+      "restop_gpu_alloc_mb": 3141,
+      "tex_cnt_mb": [
+        107,
+        320
+      ],
+      "heap_cnt_mb": [
+        24,
+        221
+      ],
+      "sbuf_cnt_mb": [
+        25,
+        51
+      ],
+      "pbuf_cnt_mb": [
+        3,
+        12
+      ],
+      "restop_top_objects": [
+        {
+          "kind": "texture",
+          "mb": 31,
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "label": "tex 3840x2160 RGBA8Unorm"
+        },
+        {
+          "kind": "texture",
+          "mb": 31,
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "label": "tex 3840x2160 RGBA8Unorm"
+        },
+        {
+          "kind": "texture",
+          "mb": 31,
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "label": "tex 3840x2160 RGBA8Unorm"
+        },
+        {
+          "kind": "heap",
+          "mb": 30,
+          "label": "heap (30 MB)"
+        },
+        {
+          "kind": "heap",
+          "mb": 30,
+          "label": "heap (30 MB)"
+        }
+      ],
+      "restop_formats": [
+        {
+          "format_id": 92,
+          "format": "RG11B10Float",
+          "count": 14,
+          "mb": 177
+        },
+        {
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "count": 4,
+          "mb": 97
+        },
+        {
+          "format_id": 10,
+          "format": "R8Unorm",
+          "count": 1,
+          "mb": 20
+        },
+        {
+          "format_id": 115,
+          "format": "RGBA16Float",
+          "count": 3,
+          "mb": 7
+        },
+        {
+          "format_id": 90,
+          "format": "RGB10A2Unorm",
+          "count": 1,
+          "mb": 7
+        },
+        {
+          "format_id": 65,
+          "format": "RG16Float",
+          "count": 6,
+          "mb": 4
+        },
+        {
+          "format_id": 140,
+          "format": "BC4_RUnorm",
+          "count": 47,
+          "mb": 2
+        },
+        {
+          "format_id": 194,
+          "format": "ASTC_8x8_sRGB",
+          "count": 24,
+          "mb": 0
+        },
+        {
+          "format_id": 134,
+          "format": "BC3_RGBA",
+          "count": 1,
+          "mb": 0
+        },
+        {
+          "format_id": 12,
+          "format": "R8Snorm",
+          "count": 1,
+          "mb": 0
+        },
+        {
+          "format_id": 55,
+          "format": "R32Float",
+          "count": 1,
+          "mb": 0
+        },
+        {
+          "format_id": 131,
+          "format": "BC1_RGBA_sRGB",
+          "count": 1,
+          "mb": 0
+        }
+      ],
+      "restop_multi_tex_addrs": 0,
+      "restop_multi_tex_extra": 0,
+      "restop_multi_tex_mb": 0,
+      "restop_descriptors": 8432,
+      "restop_descriptors_retired": 115,
+      "restop_tex_live_cnt_mb": [
+        106,
+        293
+      ],
+      "restop_tex_retired_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_deferred_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_unnamed_cnt_mb": [
+        1,
+        26
+      ],
+      "restop_small_objs": {
+        "buf_shared": [
+          10,
+          229
+        ],
+        "buf_private": [
+          0,
+          0
+        ],
+        "tex_shared": [
+          0,
+          0
+        ],
+        "tex_private": [
+          70,
+          1761
+        ],
+        "total_cnt": 80,
+        "total_kb": 1990
+      },
       "restop_pool_residency": null,
       "restop_gmem_only_detail": null,
-      "restop_double_held_total": null,
-      "restop_single_stored": null,
-      "restop_host_extras": null,
-      "pkg_first_uploads": null,
-      "pkg_reuploads": null,
-      "pkg_beside": null,
+      "restop_double_held_total": [
+        77,
+        7.9,
+        7.7,
+        0.0
+      ],
+      "restop_single_stored": {
+        "gpu_only_cna": [
+          26,
+          286.9
+        ],
+        "gpu_only_cpu": [
+          2,
+          0.0
+        ],
+        "gpu_only_virt": [
+          0,
+          0.0
+        ],
+        "zero_copy": [
+          1,
+          20.0
+        ],
+        "d24s8_d32fs8": [
+          0,
+          0.0,
+          0.0
+        ]
+      },
+      "restop_host_extras": "waiting recycled heaps 0 (0.0 MB); packaged spares 0 (0.0 MB); upload staging slots 12.0 MB; arena blocks 2 (8.0 MB); geometry scratch 0.0 MB; host-internal textures 1 (30.2 MB) + present snapshots 0.0 MB; edge snapshots 1.1 MB; shader library data 4165 (223.3 MB)",
+      "pkg_first_uploads": 14,
+      "pkg_reuploads": 0,
+      "pkg_beside": 1,
       "reg_tex_cpu_writes": 0,
       "reg_tex_cpu_last_n": 0,
-      "multi_tex_storage_lines": 0,
+      "multi_tex_storage_lines": 1,
       "alias_take_over_lines": 0,
       "image_heap_lines": 0,
       "recycled_rt_heaps_lines": 0,
@@ -763,68 +1612,68 @@
       "gmem_map_only_lines": 0,
       "direct_pool_lines": 0,
       "mem_pressure_lines": 0,
-      "staging_swaps": 14
+      "staging_swaps": 0
     },
     "frames": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t443-sr-ad-note-mask-1222-2242/frames.tsv",
-      "mtime": "12-22 22:43",
-      "max_frame": 3725,
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t456-t457-sr-ab-1222-2347/t457/frames.tsv",
+      "mtime": "12-22 23:53",
+      "max_frame": 3404,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          341.695,
-          906.773,
-          13457.364
-        ],
-        "@faults": [
-          0.0,
-          0.4959,
-          1346.0
+        "@passes": [
+          66.0,
+          71.7259,
+          595.0
         ],
         "@mprotect_pages": [
           0.0,
-          22.9787,
-          15870.0
+          25.1897,
+          15502.0
         ],
-        "@upload_gpu_ms": [
+        "@faults": [
           0.0,
-          0.1995,
-          26.941
-        ],
-        "@rt_store_mb": [
-          230.931,
-          328633948759.9646,
-          17592186044415.926
-        ],
-        "@upload_ms": [
-          0.0,
-          0.0515,
-          59.543
-        ],
-        "@draws": [
-          1563.0,
-          1593.5359,
-          13749.0
+          0.543,
+          1301.0
         ],
         "@reuploads": [
           0.0,
-          0.0009,
+          0.0006,
           2.0
         ],
+        "@draws": [
+          1502.0,
+          1556.7652,
+          13586.0
+        ],
+        "@rt_store_mb": [
+          197.879,
+          351277145275.1218,
+          17592186044407.836
+        ],
+        "@rt_load_mb": [
+          212.837,
+          811.7043,
+          6423.754
+        ],
         "@gpu_ms": [
-          14.4565,
-          14.978,
-          117.172
+          14.385,
+          14.6821,
+          115.038
+        ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.1893,
+          21.109
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0676,
+          60.5
         ],
         "@mprotect_ms": [
           0.0,
-          0.0054,
-          4.145
-        ],
-        "@passes": [
-          68.0,
-          74.7464,
-          572.0
+          0.0076,
+          4.914
         ]
       }
     },
@@ -944,60 +1793,60 @@
       "max_frame": 2588,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          421.509,
-          406.5972,
-          456.487
-        ],
-        "@faults": [
-          0.0,
-          14.4085,
-          1510.0
+        "@passes": [
+          114.0,
+          114.7278,
+          155.0
         ],
         "@mprotect_pages": [
           0.0,
           40.3242,
           3036.0
         ],
-        "@upload_gpu_ms": [
+        "@faults": [
           0.0,
-          0.033,
-          2.553
-        ],
-        "@rt_store_mb": [
-          465.217,
-          459.1316,
-          496.858
-        ],
-        "@upload_ms": [
-          0.0,
-          0.1003,
-          17.597
-        ],
-        "@draws": [
-          1779.0,
-          1676.412,
-          2262.0
+          14.4085,
+          1510.0
         ],
         "@reuploads": [
           0.0,
           0.0,
           0.0
         ],
+        "@draws": [
+          1779.0,
+          1676.412,
+          2262.0
+        ],
+        "@rt_store_mb": [
+          465.217,
+          459.1316,
+          496.858
+        ],
+        "@rt_load_mb": [
+          421.509,
+          406.5972,
+          456.487
+        ],
         "@gpu_ms": [
           20.615,
           21.308,
           42.722
         ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.033,
+          2.553
+        ],
+        "@upload_ms": [
+          0.0,
+          0.1003,
+          17.597
+        ],
         "@mprotect_ms": [
           0.0,
           0.0219,
           1.66
-        ],
-        "@passes": [
-          114.0,
-          114.7278,
-          155.0
         ]
       }
     },
@@ -1034,8 +1883,293 @@
         "tex_dirty_upload": "on"
       }
     },
-    "log": null,
-    "frames": null,
+    "log": {
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/kirby-air-riders_040077201BE50000/game.log",
+      "mtime": "12-23 13:01",
+      "size_mb": 0.06,
+      "heap_gb": null,
+      "heap_region_gb": null,
+      "alias_mapped_gb": 2.27,
+      "alias_up_to_gb": 4.52,
+      "app_pool_gb": 9.0,
+      "mode1_files": null,
+      "mode1_gb": null,
+      "wrap_mb": null,
+      "virt_pools": 0,
+      "virt_pool_sizes": [],
+      "sparse_heaps": null,
+      "sparse_tiles": null,
+      "sys_mem_samples": 1,
+      "sys_mem_max_frame": 300,
+      "min_free_mb": 352,
+      "peak_wired_mb": 2468,
+      "peak_compressed_mb": 1031,
+      "peak_res_set_mb": 610,
+      "mem_up_to_frame": 300,
+      "peak_resident_mb": 2600,
+      "peak_gpu_alloc_mb": 1384,
+      "peak_res_objs": 56,
+      "peak_serial_objs": 101,
+      "peak_pools": 82,
+      "restop_line": "[dm] [nvn-mtl] DM_CTL restop: the residency set holds 56 objects, 610 MB (Metal's recommended working set 12124 MB, GPU allocated 1384 MB): textures 23, 113 MB; heaps 4, 48 MB; shared buffers 27, 441 MB; private buffers 2, 8 MB; the largest:",
+      "restop_why": "[nvn-mtl] DM_CTL restop",
+      "restop_total_objs": 56,
+      "restop_total_mb": 610,
+      "rec_working_set_mb": 12124,
+      "restop_gpu_alloc_mb": 1384,
+      "tex_cnt_mb": [
+        23,
+        113
+      ],
+      "heap_cnt_mb": [
+        4,
+        48
+      ],
+      "sbuf_cnt_mb": [
+        27,
+        441
+      ],
+      "pbuf_cnt_mb": [
+        2,
+        8
+      ],
+      "restop_top_objects": [
+        {
+          "kind": "shared_buffer",
+          "mb": 128,
+          "label": "shared buf +0x8004000"
+        },
+        {
+          "kind": "shared_buffer",
+          "mb": 64,
+          "label": "shared buf +0x4004000"
+        },
+        {
+          "kind": "shared_buffer",
+          "mb": 64,
+          "label": "shared buf +0x4004000"
+        },
+        {
+          "kind": "shared_buffer",
+          "mb": 64,
+          "label": "shared buf +0x4004000"
+        },
+        {
+          "kind": "shared_buffer",
+          "mb": 20,
+          "label": "shared buf +0x1404000"
+        }
+      ],
+      "restop_formats": [
+        {
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "count": 8,
+          "mb": 43
+        },
+        {
+          "format_id": 10,
+          "format": "R8Unorm",
+          "count": 4,
+          "mb": 22
+        },
+        {
+          "format_id": 30,
+          "format": "RG8Unorm",
+          "count": 3,
+          "mb": 11
+        },
+        {
+          "format_id": 260,
+          "format": "Depth32Float_Stencil8",
+          "count": 1,
+          "mb": 10
+        },
+        {
+          "format_id": 90,
+          "format": "RGB10A2Unorm",
+          "count": 1,
+          "mb": 7
+        },
+        {
+          "format_id": 92,
+          "format": "RG11B10Float",
+          "count": 1,
+          "mb": 7
+        },
+        {
+          "format_id": 71,
+          "format": "RGBA8Unorm_sRGB",
+          "count": 1,
+          "mb": 7
+        },
+        {
+          "format_id": 153,
+          "format": "BC7_RGBAUnorm_sRGB",
+          "count": 3,
+          "mb": 1
+        },
+        {
+          "format_id": 190,
+          "format": "ASTC_6x6_sRGB",
+          "count": 1,
+          "mb": 0
+        }
+      ],
+      "restop_multi_tex_addrs": 0,
+      "restop_multi_tex_extra": 0,
+      "restop_multi_tex_mb": 0,
+      "restop_descriptors": 27354,
+      "restop_descriptors_retired": 7,
+      "restop_tex_live_cnt_mb": [
+        23,
+        113
+      ],
+      "restop_tex_retired_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_deferred_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_unnamed_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_small_objs": {
+        "buf_shared": [
+          7,
+          133
+        ],
+        "buf_private": [
+          0,
+          0
+        ],
+        "tex_shared": [
+          0,
+          0
+        ],
+        "tex_private": [
+          7,
+          33
+        ],
+        "total_cnt": 14,
+        "total_kb": 166
+      },
+      "restop_pool_residency": null,
+      "restop_gmem_only_detail": null,
+      "restop_double_held_total": [
+        4,
+        1.5,
+        2.0,
+        0.0
+      ],
+      "restop_single_stored": {
+        "gpu_only_cna": [
+          7,
+          91.3
+        ],
+        "gpu_only_cpu": [
+          12,
+          34.3
+        ],
+        "gpu_only_virt": [
+          0,
+          0.0
+        ],
+        "zero_copy": [
+          0,
+          0.0
+        ],
+        "d24s8_d32fs8": [
+          1,
+          12.9,
+          8.4
+        ]
+      },
+      "restop_host_extras": "waiting recycled heaps 0 (0.0 MB); packaged spares 0 (0.0 MB); upload staging slots 8.0 MB; arena blocks 2 (8.0 MB); geometry scratch 0.0 MB; host-internal textures 0 (0.0 MB) + present snapshots 0.0 MB; edge snapshots 0.1 MB; shader library data 1570 (36.0 MB)",
+      "pkg_first_uploads": 4,
+      "pkg_reuploads": 0,
+      "pkg_beside": 0,
+      "reg_tex_cpu_writes": 7,
+      "reg_tex_cpu_last_n": 4,
+      "multi_tex_storage_lines": 1,
+      "alias_take_over_lines": 0,
+      "image_heap_lines": 0,
+      "recycled_rt_heaps_lines": 0,
+      "mlock_lines": 0,
+      "copy_tex_lines": 0,
+      "dirty_page_miss": 0,
+      "gmem_map_pools": null,
+      "gmem_map_only_lines": 0,
+      "direct_pool_lines": 0,
+      "mem_pressure_lines": 0,
+      "staging_swaps": 0
+    },
+    "frames": {
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/kirby-air-riders_040077201BE50000/frames.tsv",
+      "mtime": "12-23 13:01",
+      "max_frame": 625,
+      "steady_state": true,
+      "stats": {
+        "@passes": [
+          5.0,
+          5.0,
+          5.0
+        ],
+        "@mprotect_pages": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "@faults": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "@reuploads": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "@draws": [
+          4.0,
+          3.865,
+          4.0
+        ],
+        "@rt_store_mb": [
+          49.658,
+          49.658,
+          59.546
+        ],
+        "@rt_load_mb": [
+          29.883,
+          29.883,
+          29.883
+        ],
+        "@gpu_ms": [
+          3.3725,
+          3.2159,
+          3.788
+        ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.0003,
+          0.091
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0004,
+          0.14
+        ],
+        "@mprotect_ms": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
     "ready": {
       "keys": [
         "t360_live_fc.keys",
@@ -1072,13 +2206,13 @@
       "extra_mem_keys": {}
     },
     "log": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/scratch/ab-orbitals-rt-sub-depth-v2-20261222/game.log",
-      "mtime": "12-22 00:25",
-      "size_mb": 0.27,
+      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/orbitals_040032B023CA4000/game.log",
+      "mtime": "12-23 13:03",
+      "size_mb": 0.04,
       "heap_gb": null,
       "heap_region_gb": null,
-      "alias_mapped_gb": 2.5,
-      "alias_up_to_gb": 3.75,
+      "alias_mapped_gb": 0.25,
+      "alias_up_to_gb": 1.25,
       "app_pool_gb": 9.0,
       "mode1_files": null,
       "mode1_gb": null,
@@ -1087,51 +2221,224 @@
       "virt_pool_sizes": [],
       "sparse_heaps": null,
       "sparse_tiles": null,
-      "sys_mem_samples": 11,
-      "sys_mem_max_frame": 6600,
-      "min_free_mb": 69,
-      "peak_wired_mb": 4553,
-      "peak_compressed_mb": 3380,
-      "peak_res_set_mb": 2492,
-      "mem_up_to_frame": 6600,
-      "peak_resident_mb": 5869,
-      "peak_gpu_alloc_mb": 4147,
-      "peak_res_objs": 24664,
-      "peak_serial_objs": 1514,
-      "peak_pools": 851,
-      "restop_line": null,
-      "restop_why": null,
-      "restop_total_objs": null,
-      "restop_total_mb": null,
-      "rec_working_set_mb": null,
-      "restop_gpu_alloc_mb": null,
-      "tex_cnt_mb": null,
-      "heap_cnt_mb": null,
-      "sbuf_cnt_mb": null,
-      "pbuf_cnt_mb": null,
-      "restop_top_objects": [],
-      "restop_formats": [],
-      "restop_multi_tex_addrs": null,
-      "restop_multi_tex_extra": null,
-      "restop_multi_tex_mb": null,
-      "restop_descriptors": null,
-      "restop_descriptors_retired": null,
-      "restop_tex_live_cnt_mb": null,
-      "restop_tex_retired_cnt_mb": null,
-      "restop_tex_deferred_cnt_mb": null,
-      "restop_tex_unnamed_cnt_mb": null,
-      "restop_small_objs": null,
+      "sys_mem_samples": 1,
+      "sys_mem_max_frame": 300,
+      "min_free_mb": 1967,
+      "peak_wired_mb": 1723,
+      "peak_compressed_mb": 1602,
+      "peak_res_set_mb": 131,
+      "mem_up_to_frame": 300,
+      "peak_resident_mb": 1361,
+      "peak_gpu_alloc_mb": 430,
+      "peak_res_objs": 132,
+      "peak_serial_objs": 123,
+      "peak_pools": 73,
+      "restop_line": "[dm] [nvn-mtl] DM_CTL restop: the residency set holds 132 objects, 131 MB (Metal's recommended working set 12124 MB, GPU allocated 430 MB): textures 102, 72 MB; heaps 8, 18 MB; shared buffers 22, 40 MB; private buffers 0, 0 MB; the largest:",
+      "restop_why": "[nvn-mtl] DM_CTL restop",
+      "restop_total_objs": 132,
+      "restop_total_mb": 131,
+      "rec_working_set_mb": 12124,
+      "restop_gpu_alloc_mb": 430,
+      "tex_cnt_mb": [
+        102,
+        72
+      ],
+      "heap_cnt_mb": [
+        8,
+        18
+      ],
+      "sbuf_cnt_mb": [
+        22,
+        40
+      ],
+      "pbuf_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_top_objects": [
+        {
+          "kind": "shared_buffer",
+          "mb": 10,
+          "label": "shared buf +0xa00000"
+        },
+        {
+          "kind": "texture",
+          "mb": 10,
+          "format_id": 55,
+          "format": "R32Float",
+          "label": "tex 2621440x1 R32Float"
+        },
+        {
+          "kind": "heap",
+          "mb": 8,
+          "label": "heap (8 MB)"
+        },
+        {
+          "kind": "texture",
+          "mb": 7,
+          "format_id": 80,
+          "format": "BGRA8Unorm",
+          "label": "tex 1920x1088 BGRA8Unorm"
+        },
+        {
+          "kind": "heap",
+          "mb": 4,
+          "label": "heap (4 MB)"
+        }
+      ],
+      "restop_formats": [
+        {
+          "format_id": 10,
+          "format": "R8Unorm",
+          "count": 7,
+          "mb": 20
+        },
+        {
+          "format_id": 80,
+          "format": "BGRA8Unorm",
+          "count": 18,
+          "mb": 16
+        },
+        {
+          "format_id": 55,
+          "format": "R32Float",
+          "count": 5,
+          "mb": 12
+        },
+        {
+          "format_id": 70,
+          "format": "RGBA8Unorm",
+          "count": 5,
+          "mb": 7
+        },
+        {
+          "format_id": 81,
+          "format": "BGRA8Unorm_sRGB",
+          "count": 29,
+          "mb": 5
+        },
+        {
+          "format_id": 54,
+          "format": "R32Sint",
+          "count": 10,
+          "mb": 5
+        },
+        {
+          "format_id": 125,
+          "format": "RGBA32Float",
+          "count": 8,
+          "mb": 4
+        },
+        {
+          "format_id": 123,
+          "format": "RGBA32Uint",
+          "count": 5,
+          "mb": 2
+        },
+        {
+          "format_id": 115,
+          "format": "RGBA16Float",
+          "count": 4,
+          "mb": 0
+        },
+        {
+          "format_id": 60,
+          "format": "RG16Unorm",
+          "count": 1,
+          "mb": 0
+        },
+        {
+          "format_id": 65,
+          "format": "RG16Float",
+          "count": 1,
+          "mb": 0
+        },
+        {
+          "format_id": 30,
+          "format": "RG8Unorm",
+          "count": 1,
+          "mb": 0
+        }
+      ],
+      "restop_multi_tex_addrs": 0,
+      "restop_multi_tex_extra": 0,
+      "restop_multi_tex_mb": 0,
+      "restop_descriptors": 421,
+      "restop_descriptors_retired": 128,
+      "restop_tex_live_cnt_mb": [
+        102,
+        72
+      ],
+      "restop_tex_retired_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_deferred_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_tex_unnamed_cnt_mb": [
+        0,
+        0
+      ],
+      "restop_small_objs": {
+        "buf_shared": [
+          6,
+          69
+        ],
+        "buf_private": [
+          5,
+          80
+        ],
+        "tex_shared": [
+          0,
+          0
+        ],
+        "tex_private": [
+          59,
+          321
+        ],
+        "total_cnt": 70,
+        "total_kb": 470
+      },
       "restop_pool_residency": null,
       "restop_gmem_only_detail": null,
-      "restop_double_held_total": null,
-      "restop_single_stored": null,
-      "restop_host_extras": null,
-      "pkg_first_uploads": null,
-      "pkg_reuploads": null,
-      "pkg_beside": null,
+      "restop_double_held_total": [
+        0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "restop_single_stored": {
+        "gpu_only_cna": [
+          10,
+          25.5
+        ],
+        "gpu_only_cpu": [
+          59,
+          6.1
+        ],
+        "gpu_only_virt": [
+          0,
+          0.0
+        ],
+        "zero_copy": [
+          33,
+          16.0
+        ],
+        "d24s8_d32fs8": [
+          0,
+          0.0,
+          0.0
+        ]
+      },
+      "restop_host_extras": "waiting recycled heaps 0 (0.0 MB); packaged spares 0 (0.0 MB); upload staging slots 0.0 MB; arena blocks 1 (4.0 MB); geometry scratch 0.0 MB; host-internal textures 0 (0.0 MB) + present snapshots 0.0 MB; edge snapshots 0.0 MB; shader library data 16 (0.3 MB)",
+      "pkg_first_uploads": 0,
+      "pkg_reuploads": 0,
+      "pkg_beside": 0,
       "reg_tex_cpu_writes": 7,
       "reg_tex_cpu_last_n": 4,
-      "multi_tex_storage_lines": 0,
+      "multi_tex_storage_lines": 1,
       "alias_take_over_lines": 0,
       "image_heap_lines": 0,
       "recycled_rt_heaps_lines": 0,
@@ -1142,7 +2449,7 @@
       "gmem_map_only_lines": 0,
       "direct_pool_lines": 0,
       "mem_pressure_lines": 0,
-      "staging_swaps": 11
+      "staging_swaps": 0
     },
     "frames": {
       "path": "/Users/d/Games/OOT/0400486024DEC000-work/scratch/ab-orbitals-rt-sub-depth-v2-20261222/frames.tsv",
@@ -1150,60 +2457,60 @@
       "max_frame": 7211,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          193.163,
-          278.6082,
-          1902.713
-        ],
-        "@faults": [
-          2.0,
-          4.6366,
-          1030.0
+        "@passes": [
+          41.0,
+          54.3847,
+          294.0
         ],
         "@mprotect_pages": [
           4.0,
           24.4595,
           13922.0
         ],
-        "@upload_gpu_ms": [
-          0.0,
-          0.0475,
-          74.62
-        ],
-        "@rt_store_mb": [
-          239.634,
-          298.2087,
-          1789.257
-        ],
-        "@upload_ms": [
-          0.0,
-          0.0087,
-          6.945
-        ],
-        "@draws": [
-          80.0,
-          1046.8598,
-          10114.0
+        "@faults": [
+          2.0,
+          4.6366,
+          1030.0
         ],
         "@reuploads": [
           0.0,
           0.0279,
           24.0
         ],
+        "@draws": [
+          80.0,
+          1046.8598,
+          10114.0
+        ],
+        "@rt_store_mb": [
+          239.634,
+          298.2087,
+          1789.257
+        ],
+        "@rt_load_mb": [
+          193.163,
+          278.6082,
+          1902.713
+        ],
         "@gpu_ms": [
           14.541,
           18.8693,
           69.922
         ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.0475,
+          74.62
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0087,
+          6.945
+        ],
         "@mprotect_ms": [
           0.016,
           0.0385,
           2.554
-        ],
-        "@passes": [
-          41.0,
-          54.3847,
-          294.0
         ]
       }
     },
@@ -1325,60 +2632,60 @@
       "max_frame": 5575,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          309.337,
-          392.822,
-          718.168
-        ],
-        "@faults": [
-          0.0,
-          15.5006,
-          1402.0
+        "@passes": [
+          198.0,
+          199.427,
+          597.0
         ],
         "@mprotect_pages": [
           0.0,
           38.0379,
           3585.0
         ],
-        "@upload_gpu_ms": [
+        "@faults": [
           0.0,
-          0.0206,
-          3.036
-        ],
-        "@rt_store_mb": [
-          261.889,
-          336.7274,
-          673.204
-        ],
-        "@upload_ms": [
-          0.0,
-          0.0366,
-          12.849
-        ],
-        "@draws": [
-          1057.0,
-          1165.3806,
-          8419.0
+          15.5006,
+          1402.0
         ],
         "@reuploads": [
           0.0,
           0.0,
           0.0
         ],
+        "@draws": [
+          1057.0,
+          1165.3806,
+          8419.0
+        ],
+        "@rt_store_mb": [
+          261.889,
+          336.7274,
+          673.204
+        ],
+        "@rt_load_mb": [
+          309.337,
+          392.822,
+          718.168
+        ],
         "@gpu_ms": [
           18.358,
           17.2742,
           35.523
         ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.0206,
+          3.036
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0366,
+          12.849
+        ],
         "@mprotect_ms": [
           0.0,
           0.0168,
           1.42
-        ],
-        "@passes": [
-          198.0,
-          199.427,
-          597.0
         ]
       }
     },
@@ -1613,9 +2920,9 @@
       "extra_mem_keys": {}
     },
     "log": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t378-starfox-20261217-215033/game.log",
-      "mtime": "12-17 21:54",
-      "size_mb": 0.65,
+      "path": "/Volumes/2TB/nxnative-external/t401-captures/starfox-passdump/game.log",
+      "mtime": "12-23 12:52",
+      "size_mb": 3.31,
       "heap_gb": null,
       "heap_region_gb": null,
       "alias_mapped_gb": 6.76,
@@ -1629,16 +2936,16 @@
       "sparse_heaps": null,
       "sparse_tiles": null,
       "sys_mem_samples": 9,
-      "sys_mem_max_frame": 6900,
-      "min_free_mb": 118,
-      "peak_wired_mb": 4649,
-      "peak_compressed_mb": 5419,
-      "peak_res_set_mb": 2447,
-      "mem_up_to_frame": 6900,
-      "peak_resident_mb": 8331,
-      "peak_gpu_alloc_mb": 4267,
-      "peak_res_objs": 403,
-      "peak_serial_objs": 370,
+      "sys_mem_max_frame": 6300,
+      "min_free_mb": 90,
+      "peak_wired_mb": 4399,
+      "peak_compressed_mb": 6364,
+      "peak_res_set_mb": 2466,
+      "mem_up_to_frame": 6300,
+      "peak_resident_mb": 8418,
+      "peak_gpu_alloc_mb": 4274,
+      "peak_res_objs": 410,
+      "peak_serial_objs": 384,
       "peak_pools": 77,
       "restop_line": null,
       "restop_why": null,
@@ -1683,103 +2990,107 @@
       "gmem_map_only_lines": 0,
       "direct_pool_lines": 0,
       "mem_pressure_lines": 0,
-      "staging_swaps": 41
+      "staging_swaps": 38
     },
     "frames": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t378-starfox-20261217-215033/frames.tsv",
-      "mtime": "12-17 21:54",
-      "max_frame": 9364,
+      "path": "/Volumes/2TB/nxnative-external/t401-captures/starfox-passdump/frames.tsv",
+      "mtime": "12-23 12:52",
+      "max_frame": 7076,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          205.141,
-          201.5255,
-          655.843
-        ],
-        "@faults": [
-          0.0,
-          0.5828,
-          855.0
+        "@passes": [
+          36.0,
+          35.6326,
+          60.0
         ],
         "@mprotect_pages": [
           0.0,
-          10.6504,
-          29757.0
+          13.6152,
+          29773.0
         ],
-        "@upload_gpu_ms": [
+        "@faults": [
           0.0,
-          0.0135,
-          32.126
-        ],
-        "@rt_store_mb": [
-          226.532,
-          227.1528,
-          707.618
-        ],
-        "@upload_ms": [
-          0.0,
-          0.048,
-          244.353
-        ],
-        "@draws": [
-          603.0,
-          561.84,
-          1139.0
+          0.3413,
+          437.0
         ],
         "@reuploads": [
           0.0,
           0.0,
           0.0
         ],
+        "@draws": [
+          591.0,
+          465.1662,
+          1138.0
+        ],
+        "@rt_store_mb": [
+          226.532,
+          230.6694,
+          707.618
+        ],
+        "@rt_load_mb": [
+          205.141,
+          208.0413,
+          655.843
+        ],
         "@gpu_ms": [
-          12.199,
-          12.3888,
-          35.557
+          11.99,
+          12.4719,
+          39.147
+        ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.0149,
+          32.482
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0914,
+          342.216
         ],
         "@mprotect_ms": [
           0.0,
-          0.0049,
-          4.389
-        ],
-        "@passes": [
-          36.0,
-          37.5282,
-          61.0
+          0.003,
+          1.66
         ]
       }
     },
     "ready": {
-      "keys": [],
-      "saves": [],
+      "keys": [
+        "gameplay.keys"
+      ],
+      "saves": [
+        "save_gameplay"
+      ],
       "libs": [
         "b-61b12039b76a.img"
       ],
       "has_dm": true,
       "has_runcmd": false,
       "pso_archives": [],
-      "ready": false
+      "ready": true
     }
   },
   {
-    "tid": "010019A01E2F2000",
-    "name": "Metroid Prime 4",
-    "sw": 1,
+    "tid": "040041E0212AE000",
+    "name": "Fast Fusion",
+    "sw": 2,
     "tsv_src": "prov",
-    "tsv_path": "/Volumes/2TB/nxnative-external/Metroid Prime 4/010019A01E2F2000_build/runprofile/010019A01E2F2000/game.tsv",
+    "tsv_path": "/Volumes/2TB/nxnative-external/Fast Fusion/040041E0212AE000_build/profile/040041E0212AE000/game.tsv",
     "tsv": {
-      "mem_reserve": "0x100000000",
+      "mem_reserve": "0x270000000",
       "mem_alias": "0x10000000",
       "mem_stack": "0x10000000",
-      "app_pool": "0xCD500000",
+      "app_pool": "0x240000000",
       "sys_resource": "0x0",
       "extra_mem_keys": {}
     },
     "log": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t373-mp4-20261216-225756/game.log",
-      "mtime": "12-16 23:03",
-      "size_mb": 0.43,
-      "heap_gb": 3.14,
-      "heap_region_gb": 3.25,
+      "path": "/Volumes/2TB/nxnative-external/Fast Fusion/040041E0212AE000-work/capture-race/game.log",
+      "mtime": "12-23 12:56",
+      "size_mb": 5.61,
+      "heap_gb": 8.94,
+      "heap_region_gb": 9.0,
       "alias_mapped_gb": null,
       "alias_up_to_gb": null,
       "app_pool_gb": null,
@@ -1790,18 +3101,18 @@
       "virt_pool_sizes": [],
       "sparse_heaps": null,
       "sparse_tiles": null,
-      "sys_mem_samples": 21,
-      "sys_mem_max_frame": 17700,
-      "min_free_mb": 75,
-      "peak_wired_mb": 3938,
-      "peak_compressed_mb": 1709,
-      "peak_res_set_mb": 2020,
-      "mem_up_to_frame": 17700,
-      "peak_resident_mb": 4179,
-      "peak_gpu_alloc_mb": 2423,
-      "peak_res_objs": 980,
-      "peak_serial_objs": 1196,
-      "peak_pools": 140,
+      "sys_mem_samples": 4,
+      "sys_mem_max_frame": 1200,
+      "min_free_mb": 66,
+      "peak_wired_mb": 7389,
+      "peak_compressed_mb": 2289,
+      "peak_res_set_mb": 4979,
+      "mem_up_to_frame": 1200,
+      "peak_resident_mb": 5625,
+      "peak_gpu_alloc_mb": 5154,
+      "peak_res_objs": 703,
+      "peak_serial_objs": 718,
+      "peak_pools": 19,
       "restop_line": null,
       "restop_why": null,
       "restop_total_objs": null,
@@ -1829,9 +3140,9 @@
       "restop_double_held_total": null,
       "restop_single_stored": null,
       "restop_host_extras": null,
-      "pkg_first_uploads": 824,
-      "pkg_reuploads": 7365,
-      "pkg_beside": 3,
+      "pkg_first_uploads": null,
+      "pkg_reuploads": null,
+      "pkg_beside": null,
       "reg_tex_cpu_writes": 0,
       "reg_tex_cpu_last_n": 0,
       "multi_tex_storage_lines": 0,
@@ -1845,74 +3156,244 @@
       "gmem_map_only_lines": 0,
       "direct_pool_lines": 0,
       "mem_pressure_lines": 0,
-      "staging_swaps": 16
+      "staging_swaps": 51
     },
     "frames": {
-      "path": "/Users/d/Games/OOT/0400486024DEC000-work/runs/t373-mp4-20261216-225756/frames.tsv",
-      "mtime": "12-16 23:03",
-      "max_frame": 17837,
+      "path": "/Volumes/2TB/nxnative-external/Fast Fusion/040041E0212AE000-work/capture-race/frames.tsv",
+      "mtime": "12-23 12:55",
+      "max_frame": 2848,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          47.162,
-          71.8484,
-          267.164
+        "@passes": [
+          91.0,
+          77.0592,
+          442.0
+        ],
+        "@mprotect_pages": [
+          1.0,
+          66.9325,
+          70744.0
         ],
         "@faults": [
           0.0,
-          0.0027,
-          18.0
-        ],
-        "@mprotect_pages": [
-          0.0,
-          2.1656,
-          6970.0
-        ],
-        "@upload_gpu_ms": [
-          0.0,
-          0.1423,
-          10.911
-        ],
-        "@rt_store_mb": [
-          51.589,
-          67.0279,
-          240.186
-        ],
-        "@upload_ms": [
-          0.0,
-          0.0271,
-          93.749
-        ],
-        "@draws": [
-          28.0,
-          179.7264,
-          1086.0
+          0.3982,
+          8.0
         ],
         "@reuploads": [
           0.0,
-          0.4197,
-          6.0
+          0.0,
+          0.0
+        ],
+        "@draws": [
+          2145.0,
+          1830.4735,
+          2992.0
+        ],
+        "@rt_store_mb": [
+          203.429,
+          195.7001,
+          799.706
+        ],
+        "@rt_load_mb": [
+          212.647,
+          198.9089,
+          789.122
         ],
         "@gpu_ms": [
-          3.38,
-          5.411,
-          17.491
+          13.4505,
+          12.6253,
+          74.691
+        ],
+        "@upload_gpu_ms": [
+          0.195,
+          0.1949,
+          56.22
+        ],
+        "@upload_ms": [
+          0.0,
+          0.1063,
+          166.616
         ],
         "@mprotect_ms": [
-          0.0,
-          0.0005,
-          0.645
-        ],
-        "@passes": [
-          24.0,
-          29.3459,
-          129.0
+          0.006,
+          0.0116,
+          6.066
         ]
       }
     },
     "ready": {
-      "keys": [],
+      "keys": [
+        "race.keys"
+      ],
       "saves": [],
+      "libs": [
+        "b-704fe5a1b6bd.img"
+      ],
+      "has_dm": true,
+      "has_runcmd": false,
+      "pso_archives": [
+        "pso_archive"
+      ],
+      "ready": true
+    }
+  },
+  {
+    "tid": "010019A01E2F2000",
+    "name": "Metroid Prime 4",
+    "sw": 1,
+    "tsv_src": "prov",
+    "tsv_path": "/Volumes/2TB/nxnative-external/Metroid Prime 4/010019A01E2F2000_build/runprofile/010019A01E2F2000/game.tsv",
+    "tsv": {
+      "mem_reserve": "0x100000000",
+      "mem_alias": "0x10000000",
+      "mem_stack": "0x10000000",
+      "app_pool": "0xCD500000",
+      "sys_resource": "0x0",
+      "extra_mem_keys": {}
+    },
+    "log": {
+      "path": "/Volumes/2TB/nxnative-external/t401-captures/mp4-passdump/game.log",
+      "mtime": "12-23 13:01",
+      "size_mb": 2.52,
+      "heap_gb": 3.14,
+      "heap_region_gb": 3.25,
+      "alias_mapped_gb": null,
+      "alias_up_to_gb": null,
+      "app_pool_gb": null,
+      "mode1_files": null,
+      "mode1_gb": null,
+      "wrap_mb": null,
+      "virt_pools": 0,
+      "virt_pool_sizes": [],
+      "sparse_heaps": null,
+      "sparse_tiles": null,
+      "sys_mem_samples": 15,
+      "sys_mem_max_frame": 16800,
+      "min_free_mb": 79,
+      "peak_wired_mb": 3189,
+      "peak_compressed_mb": 1710,
+      "peak_res_set_mb": 1395,
+      "mem_up_to_frame": 16800,
+      "peak_resident_mb": 3617,
+      "peak_gpu_alloc_mb": 1779,
+      "peak_res_objs": 593,
+      "peak_serial_objs": 702,
+      "peak_pools": 135,
+      "restop_line": null,
+      "restop_why": null,
+      "restop_total_objs": null,
+      "restop_total_mb": null,
+      "rec_working_set_mb": null,
+      "restop_gpu_alloc_mb": null,
+      "tex_cnt_mb": null,
+      "heap_cnt_mb": null,
+      "sbuf_cnt_mb": null,
+      "pbuf_cnt_mb": null,
+      "restop_top_objects": [],
+      "restop_formats": [],
+      "restop_multi_tex_addrs": null,
+      "restop_multi_tex_extra": null,
+      "restop_multi_tex_mb": null,
+      "restop_descriptors": null,
+      "restop_descriptors_retired": null,
+      "restop_tex_live_cnt_mb": null,
+      "restop_tex_retired_cnt_mb": null,
+      "restop_tex_deferred_cnt_mb": null,
+      "restop_tex_unnamed_cnt_mb": null,
+      "restop_small_objs": null,
+      "restop_pool_residency": null,
+      "restop_gmem_only_detail": null,
+      "restop_double_held_total": null,
+      "restop_single_stored": null,
+      "restop_host_extras": null,
+      "pkg_first_uploads": 473,
+      "pkg_reuploads": 6500,
+      "pkg_beside": 0,
+      "reg_tex_cpu_writes": 0,
+      "reg_tex_cpu_last_n": 0,
+      "multi_tex_storage_lines": 0,
+      "alias_take_over_lines": 0,
+      "image_heap_lines": 0,
+      "recycled_rt_heaps_lines": 0,
+      "mlock_lines": 0,
+      "copy_tex_lines": 0,
+      "dirty_page_miss": 0,
+      "gmem_map_pools": null,
+      "gmem_map_only_lines": 0,
+      "direct_pool_lines": 0,
+      "mem_pressure_lines": 0,
+      "staging_swaps": 6
+    },
+    "frames": {
+      "path": "/Volumes/2TB/nxnative-external/t401-captures/mp4-passdump/frames.tsv",
+      "mtime": "12-23 13:01",
+      "max_frame": 16868,
+      "steady_state": true,
+      "stats": {
+        "@passes": [
+          24.0,
+          30.9559,
+          112.0
+        ],
+        "@mprotect_pages": [
+          0.0,
+          1.7262,
+          6924.0
+        ],
+        "@faults": [
+          0.0,
+          0.0025,
+          17.0
+        ],
+        "@reuploads": [
+          0.0,
+          0.3872,
+          1.0
+        ],
+        "@draws": [
+          28.0,
+          218.9445,
+          1098.0
+        ],
+        "@rt_store_mb": [
+          51.589,
+          4247012209.8764,
+          17592186044414.627
+        ],
+        "@rt_load_mb": [
+          47.162,
+          75.4708,
+          284.436
+        ],
+        "@gpu_ms": [
+          3.278,
+          6.2803,
+          16.008
+        ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.1559,
+          9.656
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0176,
+          34.09
+        ],
+        "@mprotect_ms": [
+          0.0,
+          0.0003,
+          0.624
+        ]
+      }
+    },
+    "ready": {
+      "keys": [
+        "gameplay_docked.keys"
+      ],
+      "saves": [
+        "save_docked"
+      ],
       "libs": [],
       "has_dm": true,
       "has_runcmd": true,
@@ -2016,60 +3497,60 @@
       "max_frame": 2766,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          129.926,
-          112.0548,
-          217.967
-        ],
-        "@faults": [
-          1.0,
-          3.2473,
-          1082.0
+        "@passes": [
+          94.0,
+          90.9461,
+          253.0
         ],
         "@mprotect_pages": [
           2.0,
           8.557,
           3059.0
         ],
-        "@upload_gpu_ms": [
-          0.0,
-          0.0037,
-          2.68
-        ],
-        "@rt_store_mb": [
-          127.023,
-          109.4324,
-          191.392
-        ],
-        "@upload_ms": [
-          0.0,
-          0.0047,
-          2.826
-        ],
-        "@draws": [
-          285.0,
-          530.2979,
-          1592.0
+        "@faults": [
+          1.0,
+          3.2473,
+          1082.0
         ],
         "@reuploads": [
           0.0,
           0.0049,
           3.0
         ],
+        "@draws": [
+          285.0,
+          530.2979,
+          1592.0
+        ],
+        "@rt_store_mb": [
+          127.023,
+          109.4324,
+          191.392
+        ],
+        "@rt_load_mb": [
+          129.926,
+          112.0548,
+          217.967
+        ],
         "@gpu_ms": [
           10.719,
           8.9486,
           19.731
         ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.0037,
+          2.68
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0047,
+          2.826
+        ],
         "@mprotect_ms": [
           0.011,
           0.0156,
           1.606
-        ],
-        "@passes": [
-          94.0,
-          90.9461,
-          253.0
         ]
       }
     },
@@ -2497,60 +3978,60 @@
       "max_frame": 5178,
       "steady_state": true,
       "stats": {
-        "@rt_load_mb": [
-          141.828,
-          101.4996,
-          555.763
-        ],
-        "@faults": [
-          0.0,
-          2.8942,
-          1121.0
+        "@passes": [
+          50.0,
+          33.1203,
+          83.0
         ],
         "@mprotect_pages": [
           0.0,
           12.1951,
           10767.0
         ],
-        "@upload_gpu_ms": [
+        "@faults": [
           0.0,
-          0.0194,
-          6.953
-        ],
-        "@rt_store_mb": [
-          126.484,
-          96.0779,
-          548.692
-        ],
-        "@upload_ms": [
-          0.0,
-          0.0905,
-          231.613
-        ],
-        "@draws": [
-          272.0,
-          2548.1781,
-          11329.0
+          2.8942,
+          1121.0
         ],
         "@reuploads": [
           0.0,
           0.5872,
           46.0
         ],
+        "@draws": [
+          272.0,
+          2548.1781,
+          11329.0
+        ],
+        "@rt_store_mb": [
+          126.484,
+          96.0779,
+          548.692
+        ],
+        "@rt_load_mb": [
+          141.828,
+          101.4996,
+          555.763
+        ],
         "@gpu_ms": [
           14.345,
           10.882,
           55.703
         ],
+        "@upload_gpu_ms": [
+          0.0,
+          0.0194,
+          6.953
+        ],
+        "@upload_ms": [
+          0.0,
+          0.0905,
+          231.613
+        ],
         "@mprotect_ms": [
           0.0,
           0.0088,
           1.999
-        ],
-        "@passes": [
-          50.0,
-          33.1203,
-          83.0
         ]
       }
     },
