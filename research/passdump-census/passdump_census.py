@@ -117,6 +117,8 @@ class PassInfo:
     dispatches_after: int = 0
     reads_after: Set[Tuple[int, int]] = dataclasses.field(default_factory=set)
     texu_after: bool = False
+    has_rast_discard: bool = False
+    has_sbufp_rw: bool = False
 
     def all_atts(self) -> List[Attachment]:
         return self.colors + ([self.depth] if self.depth else [])
@@ -156,6 +158,7 @@ def parse_passdump_log(log_path: Path) -> Tuple[List[PassInfo], int]:
     by_pid: Dict[int, PassInfo] = {}
     cur: Optional[PassInfo] = None
     in_pass = False
+    rast_discard_on = False
     frames_with_p: Set[int] = set()
 
     def get_pass(pid: int, frame: int) -> PassInfo:
@@ -184,6 +187,8 @@ def parse_passdump_log(log_path: Path) -> Tuple[List[PassInfo], int]:
                     cur = get_pass(pid, frame)
                     in_pass = True
                     frames_with_p.add(frame)
+                    if rast_discard_on:
+                        cur.has_rast_discard = True
                     cur.colors.append(Attachment(
                         kind="c", slot=int(mc.group(2)), ser=int(mc.group(3)),
                         fmt=int(mc.group(4)), w=int(mc.group(5)), h=int(mc.group(6)),
@@ -197,6 +202,8 @@ def parse_passdump_log(log_path: Path) -> Tuple[List[PassInfo], int]:
                     cur = get_pass(pid, frame)
                     in_pass = True
                     frames_with_p.add(frame)
+                    if rast_discard_on:
+                        cur.has_rast_discard = True
                     cur.depth = Attachment(
                         kind=md.group(2), slot=0, ser=int(md.group(3)),
                         fmt=int(md.group(4)), w=int(md.group(5)), h=int(md.group(6)),
@@ -209,6 +216,8 @@ def parse_passdump_log(log_path: Path) -> Tuple[List[PassInfo], int]:
                     cur = get_pass(pid, frame)
                     in_pass = True
                     frames_with_p.add(frame)
+                    if rast_discard_on:
+                        cur.has_rast_discard = True
                     continue
 
             elif tag == "L":
@@ -333,6 +342,33 @@ def parse_passdump_log(log_path: Path) -> Tuple[List[PassInfo], int]:
                 if cur and (body.startswith("report ") or body.startswith("report_value ")):
                     cur.reports_after += 1
 
+            elif tag == "Y":
+                if "rasterizer discard 1" in body or "rast_discard=1" in body:
+                    rast_discard_on = True
+                    if in_pass and cur:
+                        cur.has_rast_discard = True
+                elif "rasterizer discard 0" in body or "rast_discard=0" in body:
+                    rast_discard_on = False
+
+            elif tag == "j":
+                if " discard=1" in body or " rast_discard=1" in body:
+                    tok = body.split(None, 1)[0]
+                    if tok.isdigit():
+                        p = by_pid.get(int(tok))
+                        if p:
+                            p.has_rast_discard = True
+                        else:
+                            rast_discard_on = True
+
+            elif tag == "B":
+                if " sbufp " in body and (" rw " in body or body.endswith(" rw")):
+                    tok = body.split(None, 1)[0]
+                    p = by_pid.get(int(tok)) if tok.isdigit() else None
+                    if p:
+                        p.has_sbufp_rw = True
+                    elif cur:
+                        cur.has_sbufp_rw = True
+
     return passes, max(1, len(frames_with_p))
 
 
@@ -398,8 +434,13 @@ def analyze_passes(passes: Sequence[PassInfo], n_frames: int, top_unexplained: i
                 mid_written.add(dst)
         a2_reads = {s for _, s in passes[nxt].reads}
 
-        # True data hazard: B reads A1's writes, or A2 reads B's writes, or B writes A1's RTs
-        if (mid_reads & a1_written) or (a2_reads & mid_written) or (mid_written & passes[i].att_sers()):
+        # True data hazard: B reads A1's writes, or A2 reads B's writes, or B writes A1's RTs,
+        # or any A / intervening pass runs rasterizer discard 1 or writable sbufp (rw)
+        has_ssbo_or_discard = any(
+            p.has_rast_discard or p.has_sbufp_rw
+            for p in (passes[i], *mid, passes[nxt])
+        )
+        if (mid_reads & a1_written) or (a2_reads & mid_written) or (mid_written & passes[i].att_sers()) or has_ssbo_or_discard:
             hoist["hazard_cnt"] += 1
             hoist["hazard_bytes"] += saved
             explained_idx.add(i)
