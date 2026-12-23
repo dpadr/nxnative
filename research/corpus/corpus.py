@@ -9,7 +9,7 @@ whenever any source file is newer than the database:
   - research/mem-census/reports/memory_census_pass1.json -> memory
   - research/corpus/reports/cpu_census.json       -> cpu
   - research/frame-eff/reports/phase0_census.md   -> frame_eff
-  - research/routes/<title_id>/*.keys             -> routes
+  - dm/games/<title_id>/smoke.tsv (+ --library)   -> routes
   - Optional --library PATH (LIBRARY.md)          -> enriches games metadata
 
 Python 3.9+, standard library + sqlite3 only, zero hardcoded local paths.
@@ -71,7 +71,7 @@ def source_paths(research_dir: Path = RESEARCH_DIR, library_path: Optional[Path]
         "memory": research_dir / "mem-census/reports/memory_census_pass1.json",
         "cpu": research_dir / "corpus/reports/cpu_census.json",
         "frame_eff": research_dir / "frame-eff/reports/phase0_census.md",
-        "routes_dir": research_dir / "routes",
+        "dm_games_dir": research_dir.parent / "dm/games",
     }
     if library_path is not None:
         paths["library"] = library_path
@@ -81,9 +81,9 @@ def source_paths(research_dir: Path = RESEARCH_DIR, library_path: Optional[Path]
 def newest_source_mtime(research_dir: Path = RESEARCH_DIR, library_path: Optional[Path] = None) -> float:
     newest = 0.0
     for key, p in source_paths(research_dir, library_path).items():
-        if key == "routes_dir":
+        if key == "dm_games_dir":
             if p.is_dir():
-                for child in p.rglob("*"):
+                for child in p.glob("*/smoke.tsv"):
                     if child.is_file():
                         newest = max(newest, child.stat().st_mtime)
         elif p.is_file():
@@ -615,20 +615,25 @@ def build_db(
                 rows,
             )
 
-        # 7. routes (research/routes/<title_id>/*.keys)
-        rdir = srcs["routes_dir"]
-        if rdir.is_dir():
-            rows = []
-            for gdir in sorted(rdir.iterdir()):
-                if not gdir.is_dir() or not TID_RE.match(gdir.name):
-                    continue
-                tid = gdir.name.upper()
-                ensure_game(tid)
-                has_readme = 1 if (gdir / "README.md").is_file() else 0
-                keys_files = sorted(gdir.glob("*.keys"))
-                for kf in keys_files:
-                    rel = kf.relative_to(research_dir).as_posix()
-                    rows.append((tid, kf.stem, rel, has_readme))
+        # 7. routes (upstream dm/games/<title_id>/smoke.tsv + local LIBRARY.md testpack routes)
+        dm_games_dir = srcs["dm_games_dir"]
+        rows = []
+        if dm_games_dir.is_dir():
+            for tid in sorted(games.keys()):
+                smoke = dm_games_dir / tid / "smoke.tsv"
+                if smoke.is_file():
+                    has_readme = 1 if (dm_games_dir / tid / "README.md").is_file() else 0
+                    rows.append((tid, "smoke", f"dm/games/{tid}/smoke.tsv", has_readme))
+        for tid, g in sorted(games.items()):
+            lr = (g.get("lib_routes") or "").strip()
+            if lr and lr.lower() not in ("no route", "none", "-"):
+                m = re.search(r"testpack\s*\(([^)]+)\)", lr)
+                if m:
+                    for item in m.group(1).split(","):
+                        name = item.strip()
+                        if name and name != "…":
+                            rows.append((tid, name.removesuffix(".keys"), f"local-testpack:{name}", 1))
+        if rows:
             con.executemany(
                 "INSERT OR REPLACE INTO routes VALUES (?,?,?,?)",
                 rows,
@@ -1028,7 +1033,7 @@ Unified SQLite index (`corpus.db`, gitignored and auto-rebuilt on demand) joinin
 | `memory` | [`research/mem-census/reports/memory_census_pass1.json`](../mem-census/reports/memory_census_pass1.json) |
 | `cpu` | [`research/corpus/reports/cpu_census.json`](reports/cpu_census.json) ([`cpu_census.md`](reports/cpu_census.md)) |
 | `frame_eff` | [`research/frame-eff/reports/phase0_census.md`](../frame-eff/reports/phase0_census.md) |
-| `routes` | [`research/routes/`](../routes/README.md) (`*.keys` + `README.md`) |
+| `routes` | `dm/games/<title_id>/smoke.tsv` (+ local testpack routes when `--library` is passed) |
 | `games` | Unified title ID index (enriched when `--library <LIBRARY.md>` is passed) |
 
 ## Usage
