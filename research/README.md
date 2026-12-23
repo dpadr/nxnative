@@ -17,10 +17,14 @@ Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.
 | Whether a vertex-output strip rule is exact, and what it reaches | [outscan](outscan/outscan.py) | a library (docstring) |
 | What dmhost asks Metal for, draw by draw, without changing the host | [mtlshim](mtlshim/README.md) | a running dmhost |
 | Where every GPU nanosecond of a frame goes, pass by pass | [frame-capture](frame-capture/README.md) | a capture run (host patches) |
+| Why render passes end, how often `MTLStageAll` barriers fire, and what residency commits cost | [frame-eff](frame-eff/README.md) | a capture run (host probe) |
+| How much indexed geometry, visibility coverage, and render-pass bandwidth a frame spends | [gpu-work](gpu-work/README.md) | a capture run (host probe) |
 | Which render-pass splits and load/store optimizations reach which games (MB/frame) | [passdump-census](passdump-census/README.md) | passdump `game.log` captures |
+| Where `nq_worker`, encode, and host CPU time go across games | [cpu_census.py](cpu_census.py) | macOS `sample` + `frames.tsv` / `game.log` |
 | Whether B beat A in game, with an interval | [abstats](abstats/README.md) | run folders |
 | How hard the GPU worked, at what clock, power and heat, and what else was going on | [gpustate](gpustate/README.md) | run folder + Metal System Trace |
 | Where the process's memory is, and what the pager or residency sets cost | [memstats](memstats/README.md) | run folder |
+| How memory layout, residency sets, texture aliasing, and uploads compare across games | [mem-census](mem-census/README.md) | `game.tsv` + `game.log` / `frames.tsv` |
 | Which files are taking the disk space | [diskscan](diskscan/README.md) | folders you name |
 
 ## How they fit together
@@ -55,10 +59,14 @@ A frame-time question starts at the other end: a run, then frame-capture (which 
 | Folder | What it does |
 |---|---|
 | [frame-capture](frame-capture/README.md) | `DM_NVN_CMDLOG` capture of a frame window: every command-buffer operation, GPU timestamps per encoder, CPU encode and submit, GPU counters; joined into a per-pass timeline. Host side as patches |
+| [frame-eff](frame-eff/README.md) | Lightweight `instrument.py` + `eff.inc` host probe for multi-frame render-pass close reasons, `MTLStageAll` barrier rates, encoder/commit counts, and `MTLResidencySet` commit latency |
+| [gpu-work](gpu-work/README.md) | Per-frame host probe (`instrument.py`) and readers for indexed geometry reuse, Metal visibility sample counts, depth-elimination A/B, and uncompressed load/store/resolve bandwidth |
 | [passdump-census](passdump-census/README.md) | Offline render-pass split and load/store traffic census (MB/frame) over passdump `game.log` captures: `A→B→A` hoist, `RT_TEXU`, `[C]↔[C,D]` depth continuation, dead stores, parked directions, and top unexplained close reasons |
+| [cpu_census.py](cpu_census.py) | Cross-game CPU census over macOS `sample` captures and sibling `frames.tsv` / `game.log` files, ranking `nq_worker`, `dm-encode`, `dm-ub-copy`, and game-thread host hotspots |
 | [abstats](abstats/README.md) | A/B verdicts from host runs: separate-run blocks, in-run toggles (`DM_AB`), the window model, clock gates |
 | [gpustate](gpustate/README.md) | GPU busy from Metal System Trace, clock, watts and energy per arm, run conditions (paging, heat, power, other load) |
 | [memstats](memstats/README.md) | Guest pager census, process memory by kind, residency-set churn |
+| [mem-census](mem-census/README.md) | Cross-game memory layout, UMA/residency, texture aliasing, and `DM_CTL restop` / memory pressure census miner over `game.tsv`, `game.log`, and `frames.tsv` |
 | [mtlshim](mtlshim/README.md) | A dylib inserted into an unmodified dmhost: per-draw pipeline state and pipeline recipes |
 
 ### Machines
@@ -66,6 +74,7 @@ A frame-time question starts at the other end: a run, then frame-capture (which 
 | Folder | What it does |
 |---|---|
 | [diskscan](diskscan/README.md) | The largest files under the folders you name, ranked within seconds; read-only |
+| [rq_progress.py](rq_progress.py) | Lightweight atomic JSON progress writer (`RQ_PROGRESS` / `DMSH_PROGRESS`) shared by long-running research scripts |
 
 ### Experiment records
 
