@@ -99,3 +99,10 @@ What earlier titles needed beyond sections 1–5 is filed by mechanism: textures
 | `MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog` | Metal validation without aborting |
 
 A first-frame bring-up that worked for Mario: screenshot is black → `TEXDUMP` shows which targets have content → `PASSDUMP` the pass that writes the window → `HILITE` its fragment shader → `CBDUMP` its uniforms → read the translated `.metal` of its vertex shader.
+
+## 8. Choosing the IR level for shader passes
+
+Place every shader translation or optimization pass at the **earliest IR level where the needed information is still explicit**: instruction emission → SSA (`Optimizer` / `Simplification` / CFG before `GotoElimination`) → `StructuredIr` → SPIR-V codegen → MSL post-pass (`dmsh_build.py` / `dmsh_rewrite.py`, last resort for Metal-only constructs such as `dm_sb_fits` function constants or host ABI wiring).
+
+- **More accurate and sounder:** in real SSA (`BasicBlock`, `PhiNode`, `ImmediateDominator`), values are single-assignment and blocks end in a single branch, eliminating post-SSA/regex aliasing, mutable-flag, and post-dominance bugs by construction. Simplifications at this level also feed Ryujinx's built-in `ConstantFolding`, `PropagateCopy`, `PropagatePhi`, and `DCE` automatically.
+- **Cleaner and far less code:** operating after `PhiFunctions.Remove` / `GotoElimination` (or on emitted MSL text) forces reverse-engineering SSA, liveness, and control-flow joins the compiler already had, multiplying code size 3–6× — for example, lifting `FMNMX`/`FTZ` folding to `Simplification.cs` and loop-Phi pruning to pre-`GotoElimination` SSA shrank ~1,520 lines of post-SSA AST/regex code to ~360 lines while improving both precision and AGX register counts.
