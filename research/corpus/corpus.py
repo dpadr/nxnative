@@ -6,7 +6,7 @@ whenever any source file is newer than the database:
   - research/census/corpus/summary.tsv            -> shader_msl
   - research/sm86/corpus/summary.tsv              -> shader_sm86
   - research/passdump-census/corpus/summary.tsv   -> passdumps
-  - research/mem-census/reports/memory_census_pass1.json -> memory
+  - research/mem-census/reports/memory_census_pass2.json (fallback pass1) -> memory
   - research/corpus/reports/cpu_census.json       -> cpu
   - research/frame-eff/reports/phase0_census.md   -> frame_eff
   - dm/games/<title_id>/smoke.tsv (+ --library)   -> routes
@@ -64,11 +64,13 @@ def _int(val: Any) -> Optional[int]:
 
 
 def source_paths(research_dir: Path = RESEARCH_DIR, library_path: Optional[Path] = None) -> Dict[str, Path]:
+    mem_p2 = research_dir / "mem-census/reports/memory_census_pass2.json"
+    mem_p1 = research_dir / "mem-census/reports/memory_census_pass1.json"
     paths: Dict[str, Path] = {
         "shader_msl": research_dir / "census/corpus/summary.tsv",
         "shader_sm86": research_dir / "sm86/corpus/summary.tsv",
         "passdumps": research_dir / "passdump-census/corpus/summary.tsv",
-        "memory": research_dir / "mem-census/reports/memory_census_pass1.json",
+        "memory": mem_p2 if mem_p2.is_file() else mem_p1,
         "cpu": research_dir / "corpus/reports/cpu_census.json",
         "frame_eff": research_dir / "frame-eff/reports/phase0_census.md",
         "dm_games_dir": research_dir.parent / "dm/games",
@@ -1030,7 +1032,7 @@ Unified SQLite index (`corpus.db`, gitignored and auto-rebuilt on demand) joinin
 | `shader_msl` | [`research/census/corpus/summary.tsv`](../census/corpus/summary.tsv) |
 | `shader_sm86` | [`research/sm86/corpus/summary.tsv`](../sm86/corpus/summary.tsv) |
 | `passdumps` | [`research/passdump-census/corpus/summary.tsv`](../passdump-census/corpus/summary.tsv) |
-| `memory` | [`research/mem-census/reports/memory_census_pass1.json`](../mem-census/reports/memory_census_pass1.json) |
+| `memory` | [`research/mem-census/reports/memory_census_pass1.json`](../mem-census/reports/memory_census_pass1.json) (or `memory_census_pass2.json` when present) |
 | `cpu` | [`research/corpus/reports/cpu_census.json`](reports/cpu_census.json) ([`cpu_census.md`](reports/cpu_census.md)) |
 | `frame_eff` | [`research/frame-eff/reports/phase0_census.md`](../frame-eff/reports/phase0_census.md) |
 | `routes` | `dm/games/<title_id>/smoke.tsv` (+ local testpack routes when `--library` is passed) |
