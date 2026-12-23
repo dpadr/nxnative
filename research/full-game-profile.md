@@ -18,7 +18,7 @@ Capture **all** fast runtime diagnostics from a single representative **gameplay
 - **Clean Replay/Frame settings**:
   - `DM_NVN_ENC_THREAD=1`, `DM_NVN_SUB_MERGE=1`, `DM_PSO_PREPARE=1`, `DM_FPS_TARGET=60`, `DM_FPS_HOLD=off`, `DM_FRAMEGEN=0`, `DM_PRESENT_LINK=0`, `DM_DYNAMIC_RESOLUTION=0`.
   - **Do NOT set `DM_NVN_COUNT=1`** during a `sample.txt` run (it perturbs CPU/frame timing); use `DM_NVN_TSV=<out>/frames.tsv` with `DM_NVN_TSV_CALLS=0` instead.
-  - Record host git SHA, `DMSH_CHAIN`, and active `DM_*` flags in `<out>/launch.txt`.
+  - Record host git SHA, `DMSH_CHAIN`, host device (`sysctl -n machdep.cpu.brand_string hw.model hw.memsize`), and active `DM_*` flags in `<out>/launch.txt`.
 
 ### Required Runtime Outputs
 

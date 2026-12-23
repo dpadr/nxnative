@@ -214,6 +214,7 @@ class CaptureRecord:
     staleness_flags: List[str]
     frames: FrameMetrics
     opmode: str = "unknown"  # "handheld" | "docked" | "unknown"
+    device: str = "unknown"  # e.g. "Apple M2", "Apple M2 (16 GB)", "Mac14,2", or "unknown"
     # Replay thread stats
     nq_total: int = 0
     nq_idle: int = 0
@@ -446,7 +447,7 @@ def parse_sample_file(path: str) -> Tuple[Dict[str, str], List[ThreadTree]]:
                 if ":" in line:
                     k, v = line.split(":", 1)
                     k = k.strip()
-                    if k in ("Process", "Path", "Date/Time", "Identifier", "Version"):
+                    if k in ("Process", "Path", "Date/Time", "Identifier", "Version", "Hardware Model"):
                         meta[k] = v.strip()
                 continue
 
@@ -1191,6 +1192,112 @@ def detect_opmode(
     return "unknown"
 
 
+def _normalize_device_str(raw: str) -> str:
+    s = re.sub(r"\s+", " ", raw.strip())
+    if not s or s.lower() in ("-", "—", "?", "none", "null", "unknown"):
+        return "unknown"
+    return s
+
+
+def _format_mem_gb(raw_val: str) -> Optional[str]:
+    v = raw_val.strip()
+    m_gb = re.match(r"^(\d+(?:\.\d+)?)\s*GB$", v, re.IGNORECASE)
+    if m_gb:
+        num = float(m_gb.group(1))
+        return f"{int(round(num))} GB" if abs(num - round(num)) < 0.05 else f"{num:.1f} GB"
+    if v.isdigit():
+        n = int(v)
+        if n >= 1024 ** 3:
+            return f"{int(round(n / (1024 ** 3)))} GB"
+        if 1 <= n <= 4096:
+            return f"{n} GB"
+    return None
+
+
+def detect_device(
+    capture_dir: Optional[str] = None,
+    log_path: Optional[str] = None,
+    sample_meta: Optional[Dict[str, str]] = None,
+) -> str:
+    """Detect host device (e.g. 'Apple M2', 'Apple M2 (16 GB)', 'Mac14,2', or 'unknown')."""
+    dirs: List[str] = []
+    if capture_dir:
+        dirs.append(capture_dir)
+        if os.path.basename(capture_dir).lower().startswith("sample"):
+            dirs.append(os.path.dirname(capture_dir))
+    elif log_path:
+        dirs.append(os.path.dirname(log_path))
+
+    re_dev_kv = re.compile(r"^(?:device|host_device|DM_DEVICE)\s*[:=\t]\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+    re_brand = re.compile(r"^(?:machdep\.cpu\.brand_string|chip|cpu)\s*[:=\t]\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+    re_model = re.compile(r"^(?:hw\.model|hardware\s+model)\s*[:=\t]\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+    re_mem = re.compile(r"^(?:hw\.memsize|memsize|ram|mem)\s*[:=\t]\s*([^\s,;]+(?:\s*GB)?)", re.IGNORECASE | re.MULTILINE)
+
+    chip: Optional[str] = None
+    model: Optional[str] = None
+    mem_gb: Optional[str] = None
+
+    for d in dirs:
+        for fname in ("launch.txt", "run.env", "env.txt", "settings.env"):
+            fp = os.path.join(d, fname)
+            if not os.path.isfile(fp):
+                continue
+            try:
+                with open(fp, "r", errors="replace") as f:
+                    txt = f.read(8192)
+            except OSError:
+                continue
+            m = re_dev_kv.search(txt)
+            if m:
+                cand = _normalize_device_str(m.group(1).strip("\"'"))
+                if cand != "unknown":
+                    return cand
+            if not chip:
+                mb = re_brand.search(txt)
+                if mb:
+                    cand = _normalize_device_str(mb.group(1).strip("\"'"))
+                    if cand != "unknown":
+                        chip = cand
+            if not model:
+                mm = re_model.search(txt)
+                if mm:
+                    cand = _normalize_device_str(mm.group(1).strip("\"'"))
+                    if cand != "unknown":
+                        model = cand
+            if not mem_gb:
+                mr = re_mem.search(txt)
+                if mr:
+                    mem_gb = _format_mem_gb(mr.group(1).strip("\"'"))
+
+    if not chip and log_path and os.path.isfile(log_path):
+        re_mtl_dev = re.compile(r"\[nvn-mtl\]\s+(?:Metal device|device:)\s+(.+)$")
+        try:
+            with open(log_path, "r", errors="replace") as f:
+                for i, line in enumerate(f):
+                    if i >= 2000:
+                        break
+                    m = re_mtl_dev.search(line)
+                    if m:
+                        cand = _normalize_device_str(m.group(1))
+                        if cand != "unknown":
+                            chip = cand
+                            break
+        except OSError:
+            pass
+
+    if not chip and not model and sample_meta and sample_meta.get("Hardware Model"):
+        cand = _normalize_device_str(sample_meta["Hardware Model"])
+        if cand != "unknown":
+            model = cand
+
+    base = chip or model
+    if not base:
+        return "unknown"
+    if mem_gb and f"({mem_gb})" not in base:
+        return f"{base} ({mem_gb})"
+    return base
+
+
 def analyze_capture(sample_path: str) -> Optional[CaptureRecord]:
     meta, threads = parse_sample_file(sample_path)
     if not threads:
@@ -1245,10 +1352,11 @@ def analyze_capture(sample_path: str) -> Optional[CaptureRecord]:
             if k in meta_dm:
                 settings[sk] = conv(meta_dm[k])
 
-    # Infer opmode from launch/env/log/dir
+    # Infer opmode & device from launch/env/log/dir/sample
     opmode = detect_opmode(capture_dir=dp, log_path=log_path, settings=settings)
     if "opmode" not in settings and opmode != "unknown":
         settings["opmode"] = opmode
+    device = detect_device(capture_dir=dp, log_path=log_path, sample_meta=meta)
 
     # Host git SHA: game.log startup banner -> run.env/meta -> binary name -> dir name (never YYYYMMDD or chain)
     chain = str(log_info["chain"] or run_meta["chain"] or "")
@@ -1469,6 +1577,7 @@ def analyze_capture(sample_path: str) -> Optional[CaptureRecord]:
         staleness_flags=staleness,
         frames=frames,
         opmode=opmode,
+        device=device,
         nq_total=nq_total,
         nq_idle=nq_idle,
         nq_active=nq_active,
@@ -1650,10 +1759,10 @@ def render_markdown(
     lines.append("## 1. Games Covered & Capture Provenance (Host SHA, Chain, Settings & Staleness)")
     lines.append("")
     lines.append(
-        "| Game | Title ID | Date | Opmode | Mode | Host Git SHA / Binary | `DMSH_CHAIN` | Settings | `@frame_ms` | `@gpu_ms` | `@sub_cpu_ms` | `@sub_instr` (M) | Ginst/s | Draws | Active / Total Replay | Flags / Staleness |"
+        "| Game | Title ID | Date | Opmode | Device | Mode | Host Git SHA / Binary | `DMSH_CHAIN` | Settings | `@frame_ms` | `@gpu_ms` | `@sub_cpu_ms` | `@sub_instr` (M) | Ginst/s | Draws | Active / Total Replay | Flags / Staleness |"
     )
     lines.append(
-        "|---|---|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|"
+        "|---|---|---|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|"
     )
     for r in selected:
         f = r.frames
@@ -1668,7 +1777,7 @@ def render_markdown(
         chain_col = f"`{r.chain[:12]}`" if r.chain != "unknown" else "`unknown`"
         set_col = format_settings_compact(r.settings)
         lines.append(
-            f"| **{r.game}** | `{r.title_id or '-'}` | {r.date_str} | `{r.opmode}` | `{r.replay_mode}` | {host_col} | {chain_col} | {set_col} | "
+            f"| **{r.game}** | `{r.title_id or '-'}` | {r.date_str} | `{r.opmode}` | {r.device} | `{r.replay_mode}` | {host_col} | {chain_col} | {set_col} | "
             f"{fms} | {fmt_opt(f.gpu_ms)} | {fmt_opt(f.sub_cpu_ms)} | {sub_m} | "
             f"{fmt_opt(f.ginst_per_s)} | {fmt_opt(f.draws, '{:.0f}')} | {act_str} | {flags} |"
         )
@@ -1853,6 +1962,7 @@ def record_to_json(rec: CaptureRecord) -> Dict[str, object]:
         "dmsh_chain": rec.chain,
         "enc_thread": rec.enc_thread,
         "opmode": rec.opmode,
+        "device": rec.device,
         "replay_mode": rec.replay_mode,
         "settings": rec.settings,
         "settings_summary": format_settings_compact(rec.settings),

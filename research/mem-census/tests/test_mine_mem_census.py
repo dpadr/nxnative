@@ -82,6 +82,15 @@ class TestMineMemCensus(unittest.TestCase):
         self.assertIn("19 storage addrs", summary)
         self.assertIn("gmem_map-only=12 (80M)", summary)
 
+    def test_detect_device(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            p = d / "game.log"
+            p.write_text("[dm] [nvn-mtl] Metal device Apple M2\n", encoding="utf-8")
+            self.assertEqual(mc.detect_device(capture_dir=d, log_path=p), "Apple M2")
+            (d / "launch.txt").write_text("device=Apple M3 Pro (18 GB)\n", encoding="utf-8")
+            self.assertEqual(mc.detect_device(capture_dir=d, log_path=p), "Apple M3 Pro (18 GB)")
+
 
 if __name__ == "__main__":
     unittest.main()

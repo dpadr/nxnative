@@ -36,12 +36,12 @@ def _make_synthetic_research(root: Path) -> Tuple[Path, Path]:
     # 3. passdumps
     (root / "passdump-census/corpus").mkdir(parents=True)
     (root / "passdump-census/corpus/summary.tsv").write_text(
-        "passdump\topmode\tframes\tpasses\ttotal_mb_f\thoist_p1_cnt\thoist_p1_mb\thoist_p3_cnt\thoist_p3_mb\thoist_p4_cnt\thoist_p4_mb\t"
+        "passdump\topmode\tdevice\tframes\tpasses\ttotal_mb_f\thoist_p1_cnt\thoist_p1_mb\thoist_p3_cnt\thoist_p3_mb\thoist_p4_cnt\thoist_p4_mb\t"
         "hoist_haz_cnt\thoist_haz_mb\trt_texu_unk_cnt\trt_texu_unk_mb\trt_texu_cln_cnt\trt_texu_cln_mb\tsub_depth_pre_cnt\tsub_depth_pre_mb\t"
         "sub_depth_drp_cnt\tsub_depth_drp_mb\tdd_clr_cnt\tdd_clr_mb\tdd_eofd_cnt\tdd_eofd_mb\tdead_load_c_cnt\tdead_load_c_mb\t"
         "dead_load_d_cnt\tdead_load_d_mb\top_end_direct_cnt\top_end_direct_mb\tmdx_cnt\tmdx_mb\tpass_split_cnt\tpass_split_mb\t"
         "zpre_clean_draws\tzpre_read_draws\n"
-        "0400486024DEC000/kokiri\thandheld\t1\t95.0\t410.5\t2.0\t12.0\t0\t0\t0\t0\t5.0\t22.0\t0\t0\t0\t0\t0\t0\t0\t0\t1.0\t4.0\t2.0\t8.0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t10\t20\n",
+        "0400486024DEC000/kokiri\thandheld\tApple M2\t1\t95.0\t410.5\t2.0\t12.0\t0\t0\t0\t0\t5.0\t22.0\t0\t0\t0\t0\t0\t0\t0\t0\t1.0\t4.0\t2.0\t8.0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t10\t20\n",
         encoding="utf-8",
     )
     # 4. memory
@@ -53,6 +53,7 @@ def _make_synthetic_research(root: Path) -> Tuple[Path, Path]:
                 "name": "OoT",
                 "sw": 2,
                 "opmode": "handheld",
+                "device": "Apple M2",
                 "tsv_src": "repo",
                 "ready": True,
                 "log": {
@@ -88,6 +89,7 @@ def _make_synthetic_research(root: Path) -> Tuple[Path, Path]:
                     "dmsh_chain": "4e5fb1704c52",
                     "enc_thread": True,
                     "opmode": "handheld",
+                    "device": "Apple M2",
                     "replay_mode": "nq_worker",
                     "settings_summary": "1440x810, 60fps",
                     "staleness_flags": [],
@@ -154,11 +156,27 @@ class TestCorpusCLI(unittest.TestCase):
             self.assertIn("0400486024DEC000", out)
             self.assertIn("MSL Census", out)
             self.assertIn("Guest SASS (SM86", out)
-            self.assertIn("Passdump (`kokiri`, handheld)", out)
-            self.assertIn("Frame-Eff (`oot-kk`, unknown)", out)
-            self.assertIn("CPU Census (2026-12-21 21:58, handheld)", out)
-            self.assertIn("Memory Census (handheld)", out)
+            self.assertIn("Passdump (`kokiri`, handheld, Apple M2)", out)
+            self.assertIn("Frame-Eff (`oot-kk`, unknown, unknown)", out)
+            self.assertIn("CPU Census (2026-12-21 21:58, handheld, Apple M2)", out)
+            self.assertIn("Memory Census (handheld, Apple M2)", out)
             self.assertIn("Gaps:** none", out)
+
+            # corpus --device filter (match & non-match)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = corpus.main(["--db", str(db), "--research-dir", str(root), "corpus", "--device", "m2", "--library", str(lib)])
+            self.assertEqual(rc, 0)
+            out_m2 = buf.getvalue()
+            self.assertIn("OoT", out_m2)
+            self.assertIn("Apple M2", out_m2)
+            self.assertNotIn("Star Fox", out_m2)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = corpus.main(["--db", str(db), "--research-dir", str(root), "corpus", "--device", "M4", "--library", str(lib)])
+            self.assertEqual(rc, 0)
+            self.assertIn("Games in corpus (device~='M4'): 0", buf.getvalue())
 
             # gaps
             buf = io.StringIO()
@@ -196,6 +214,7 @@ class TestCorpusCLI(unittest.TestCase):
             self.assertEqual(rc, 0)
             txt = readme.read_text(encoding="utf-8")
             self.assertIn("Games × Census Coverage Matrix", txt)
+            self.assertIn("Apple M2", txt)
             self.assertIn("`0400486024DEC000`", txt)
             self.assertIn("`0400E88025B1A000`", txt)
 

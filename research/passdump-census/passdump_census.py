@@ -874,18 +874,137 @@ def detect_opmode(
     return "unknown"
 
 
+def _normalize_device_str(raw: str) -> str:
+    s = re.sub(r"\s+", " ", raw.strip())
+    if not s or s.lower() in ("-", "—", "?", "none", "null", "unknown"):
+        return "unknown"
+    return s
+
+
+def _format_mem_gb(raw_val: str) -> Optional[str]:
+    v = raw_val.strip()
+    m_gb = re.match(r"^(\d+(?:\.\d+)?)\s*GB$", v, re.IGNORECASE)
+    if m_gb:
+        num = float(m_gb.group(1))
+        return f"{int(round(num))} GB" if abs(num - round(num)) < 0.05 else f"{num:.1f} GB"
+    if v.isdigit():
+        n = int(v)
+        if n >= 1024 ** 3:
+            return f"{int(round(n / (1024 ** 3)))} GB"
+        if 1 <= n <= 4096:
+            return f"{n} GB"
+    return None
+
+
+def detect_device(
+    capture_dir: Optional[Path] = None,
+    log_path: Optional[Path] = None,
+) -> str:
+    """Detect host device (e.g. 'Apple M2', 'Apple M2 (16 GB)', 'Mac14,2', or 'unknown')."""
+    dirs: List[Path] = []
+    if capture_dir is not None:
+        dirs.append(capture_dir)
+    elif log_path is not None:
+        dirs.append(log_path.parent)
+
+    re_dev_kv = re.compile(r"^(?:device|host_device|DM_DEVICE)\s*[:=\t]\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+    re_brand = re.compile(r"^(?:machdep\.cpu\.brand_string|chip|cpu)\s*[:=\t]\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+    re_model = re.compile(r"^(?:hw\.model|hardware\s+model)\s*[:=\t]\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+    re_mem = re.compile(r"^(?:hw\.memsize|memsize|ram|mem)\s*[:=\t]\s*([^\s,;]+(?:\s*GB)?)", re.IGNORECASE | re.MULTILINE)
+
+    chip: Optional[str] = None
+    model: Optional[str] = None
+    mem_gb: Optional[str] = None
+
+    # 1. Check sibling launch/env files
+    for d in dirs:
+        for fname in ("launch.txt", "run.env", "env.txt", "settings.env"):
+            fp = d / fname
+            if not fp.is_file():
+                continue
+            try:
+                txt = fp.read_text(encoding="utf-8", errors="replace")[:8192]
+            except OSError:
+                continue
+            m = re_dev_kv.search(txt)
+            if m:
+                cand = _normalize_device_str(m.group(1).strip("\"'"))
+                if cand != "unknown":
+                    return cand
+            if not chip:
+                mb = re_brand.search(txt)
+                if mb:
+                    cand = _normalize_device_str(mb.group(1).strip("\"'"))
+                    if cand != "unknown":
+                        chip = cand
+            if not model:
+                mm = re_model.search(txt)
+                if mm:
+                    cand = _normalize_device_str(mm.group(1).strip("\"'"))
+                    if cand != "unknown":
+                        model = cand
+            if not mem_gb:
+                mr = re_mem.search(txt)
+                if mr:
+                    mem_gb = _format_mem_gb(mr.group(1).strip("\"'"))
+
+    # 2. Check early lines of game.log for Metal device
+    if not chip and log_path is not None and log_path.is_file():
+        re_mtl_dev = re.compile(r"\[nvn-mtl\]\s+(?:Metal device|device:)\s+(.+)$")
+        try:
+            with log_path.open("r", encoding="utf-8", errors="replace") as f:
+                for i, line in enumerate(f):
+                    if i >= 2000:
+                        break
+                    m = re_mtl_dev.search(line)
+                    if m:
+                        cand = _normalize_device_str(m.group(1))
+                        if cand != "unknown":
+                            chip = cand
+                            break
+        except OSError:
+            pass
+
+    # 3. Check sibling sample.txt header for Hardware Model if still unknown
+    if not chip and not model:
+        for d in dirs:
+            sp = d / "sample.txt"
+            if not sp.is_file():
+                continue
+            try:
+                with sp.open("r", encoding="utf-8", errors="replace") as f:
+                    for i, line in enumerate(f):
+                        if i >= 40 or line.startswith("Call graph:"):
+                            break
+                        if line.startswith("Hardware Model:"):
+                            cand = _normalize_device_str(line.split(":", 1)[1])
+                            if cand != "unknown":
+                                model = cand
+                                break
+            except OSError:
+                pass
+
+    base = chip or model
+    if not base:
+        return "unknown"
+    if mem_gb and f"({mem_gb})" not in base:
+        return f"{base} ({mem_gb})"
+    return base
+
+
 def format_markdown(rows: List[Tuple[str, dict]]) -> str:
     lines: List[str] = []
     lines.append("# Passdump Corpus Census")
     lines.append("")
-    lines.append("| Passdump | Opmode | Passes | Total MB/f | Hoist P1 | Hoist P3 | Hoist P4 | Hoist Haz | RT_TEXU (unk/cln) | SubDepth (pre+drp) | DeadStore (Clr/EOFd) | DeadLoad (C/D) | OP_END A→A | mdx_mask | pass_split | Z-Pre (cln/rd d) |")
-    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("| Passdump | Opmode | Device | Passes | Total MB/f | Hoist P1 | Hoist P3 | Hoist P4 | Hoist Haz | RT_TEXU (unk/cln) | SubDepth (pre+drp) | DeadStore (Clr/EOFd) | DeadLoad (C/D) | OP_END A→A | mdx_mask | pass_split | Z-Pre (cln/rd d) |")
+    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for label, r in rows:
         h, tx, sd, ds, dl, pk = r["hoist"], r["rt_texu"], r["sub_depth"], r["dead_store"], r["dead_load"], r["parked"]
         sd_mb = round(sd["preattach_mb"] + sd["drop_mb"], 2)
         opmode = r.get("opmode", "unknown")
+        device = r.get("device", "unknown")
         lines.append(
-            f"| {label} | {opmode} | {r['passes']:.0f} | {r['total_mb_f']:.1f} "
+            f"| {label} | {opmode} | {device} | {r['passes']:.0f} | {r['total_mb_f']:.1f} "
             f"| {h['phase1_mb']:.1f} ({h['phase1_cnt']:.0f}) "
             f"| {h['phase3_mb']:.1f} ({h['phase3_cnt']:.0f}) "
             f"| {h['phase4_mb']:.1f} ({h['phase4_cnt']:.0f}) "
@@ -912,7 +1031,7 @@ def format_markdown(rows: List[Tuple[str, dict]]) -> str:
 
 def format_tsv(rows: List[Tuple[str, dict]]) -> str:
     cols = [
-        "passdump", "opmode", "frames", "passes", "total_mb_f",
+        "passdump", "opmode", "device", "frames", "passes", "total_mb_f",
         "hoist_p1_cnt", "hoist_p1_mb", "hoist_p3_cnt", "hoist_p3_mb",
         "hoist_p4_cnt", "hoist_p4_mb", "hoist_haz_cnt", "hoist_haz_mb",
         "rt_texu_unk_cnt", "rt_texu_unk_mb", "rt_texu_cln_cnt", "rt_texu_cln_mb",
@@ -926,7 +1045,7 @@ def format_tsv(rows: List[Tuple[str, dict]]) -> str:
     for label, r in rows:
         h, tx, sd, ds, dl, pk = r["hoist"], r["rt_texu"], r["sub_depth"], r["dead_store"], r["dead_load"], r["parked"]
         vals = [
-            label, r.get("opmode", "unknown"), r["frames"], r["passes"], r["total_mb_f"],
+            label, r.get("opmode", "unknown"), r.get("device", "unknown"), r["frames"], r["passes"], r["total_mb_f"],
             h["phase1_cnt"], h["phase1_mb"], h["phase3_cnt"], h["phase3_mb"],
             h["phase4_cnt"], h["phase4_mb"], h["hazard_cnt"], h["hazard_mb"],
             tx["unknown_cnt"], tx["unknown_mb"], tx["clean_cnt"], tx["clean_mb"],
@@ -959,6 +1078,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         res = analyze_passes(passes, n_frames, top_unexplained=args.top_unexplained)
         scene = label.split("/", 1)[1] if "/" in label else label
         res["opmode"] = detect_opmode(capture_dir=log_path.parent, log_path=log_path, scene=scene)
+        res["device"] = detect_device(capture_dir=log_path.parent, log_path=log_path)
         rows.append((label, res))
 
     if args.format == "json":

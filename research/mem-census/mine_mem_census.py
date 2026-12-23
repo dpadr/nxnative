@@ -474,11 +474,127 @@ def detect_opmode(
     return "unknown"
 
 
+def _normalize_device_str(raw: str) -> str:
+    s = re.sub(r"\s+", " ", raw.strip())
+    if not s or s.lower() in ("-", "—", "?", "none", "null", "unknown"):
+        return "unknown"
+    return s
+
+
+def _format_mem_gb(raw_val: str) -> str | None:
+    v = raw_val.strip()
+    m_gb = re.match(r"^(\d+(?:\.\d+)?)\s*GB$", v, re.IGNORECASE)
+    if m_gb:
+        num = float(m_gb.group(1))
+        return f"{int(round(num))} GB" if abs(num - round(num)) < 0.05 else f"{num:.1f} GB"
+    if v.isdigit():
+        n = int(v)
+        if n >= 1024 ** 3:
+            return f"{int(round(n / (1024 ** 3)))} GB"
+        if 1 <= n <= 4096:
+            return f"{n} GB"
+    return None
+
+
+def detect_device(
+    capture_dir: Path | None = None,
+    log_path: Path | None = None,
+) -> str:
+    """Detect host device (e.g. 'Apple M2', 'Apple M2 (16 GB)', 'Mac14,2', or 'unknown')."""
+    dirs: list[Path] = []
+    if capture_dir is not None:
+        dirs.append(capture_dir)
+    elif log_path is not None:
+        dirs.append(log_path.parent)
+
+    re_dev_kv = re.compile(r"^(?:device|host_device|DM_DEVICE)\s*[:=\t]\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+    re_brand = re.compile(r"^(?:machdep\.cpu\.brand_string|chip|cpu)\s*[:=\t]\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+    re_model = re.compile(r"^(?:hw\.model|hardware\s+model)\s*[:=\t]\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+    re_mem = re.compile(r"^(?:hw\.memsize|memsize|ram|mem)\s*[:=\t]\s*([^\s,;]+(?:\s*GB)?)", re.IGNORECASE | re.MULTILINE)
+
+    chip: str | None = None
+    model: str | None = None
+    mem_gb: str | None = None
+
+    for d in dirs:
+        for fname in ("launch.txt", "run.env", "env.txt", "settings.env"):
+            fp = d / fname
+            if not fp.is_file():
+                continue
+            try:
+                txt = fp.read_text(encoding="utf-8", errors="replace")[:8192]
+            except OSError:
+                continue
+            m = re_dev_kv.search(txt)
+            if m:
+                cand = _normalize_device_str(m.group(1).strip("\"'"))
+                if cand != "unknown":
+                    return cand
+            if not chip:
+                mb = re_brand.search(txt)
+                if mb:
+                    cand = _normalize_device_str(mb.group(1).strip("\"'"))
+                    if cand != "unknown":
+                        chip = cand
+            if not model:
+                mm = re_model.search(txt)
+                if mm:
+                    cand = _normalize_device_str(mm.group(1).strip("\"'"))
+                    if cand != "unknown":
+                        model = cand
+            if not mem_gb:
+                mr = re_mem.search(txt)
+                if mr:
+                    mem_gb = _format_mem_gb(mr.group(1).strip("\"'"))
+
+    if not chip and log_path is not None and log_path.is_file():
+        re_mtl_dev = re.compile(r"\[nvn-mtl\]\s+(?:Metal device|device:)\s+(.+)$")
+        try:
+            with log_path.open("r", encoding="utf-8", errors="replace") as f:
+                for i, line in enumerate(f):
+                    if i >= 2000:
+                        break
+                    m = re_mtl_dev.search(line)
+                    if m:
+                        cand = _normalize_device_str(m.group(1))
+                        if cand != "unknown":
+                            chip = cand
+                            break
+        except OSError:
+            pass
+
+    if not chip and not model:
+        for d in dirs:
+            sp = d / "sample.txt"
+            if not sp.is_file():
+                continue
+            try:
+                with sp.open("r", encoding="utf-8", errors="replace") as f:
+                    for i, line in enumerate(f):
+                        if i >= 40 or line.startswith("Call graph:"):
+                            break
+                        if line.startswith("Hardware Model:"):
+                            cand = _normalize_device_str(line.split(":", 1)[1])
+                            if cand != "unknown":
+                                model = cand
+                                break
+            except OSError:
+                pass
+
+    base = chip or model
+    if not base:
+        return "unknown"
+    if mem_gb and f"({mem_gb})" not in base:
+        return f"{base} ({mem_gb})"
+    return base
+
+
 def parse_game_log(path: Path) -> dict[str, Any]:
     st = path.stat()
     d: dict[str, Any] = {
         "path": str(path),
         "opmode": detect_opmode(capture_dir=path.parent, log_path=path),
+        "device": detect_device(capture_dir=path.parent, log_path=path),
         "mtime": time.strftime("%m-%d %H:%M", time.localtime(st.st_mtime)),
         "size_mb": round(st.st_size / (1024 * 1024), 2),
         "heap_gb": None,
@@ -1055,12 +1171,13 @@ def render_markdown(rows: list[dict[str, Any]], title: str) -> str:
     # Table 1: Static Profile + Live Memory & Residency
     lines.append("## 1. Static Memory Layout & Live Log Residency Summary")
     lines.append("")
-    lines.append("| Game | Sw | Opmode | Profile | Reserve / Alias / Pool | Heap / Alias Mapped | Mode1 / Virt | Peak Wired / ResSet / Resident / GPU Alloc (MB) | Pools | Pkg Uploads (1st / Reup / Beside) | Log Date |")
-    lines.append("|---|---:|---|---|---|---|---|---|---:|---|---|")
+    lines.append("| Game | Sw | Opmode | Device | Profile | Reserve / Alias / Pool | Heap / Alias Mapped | Mode1 / Virt | Peak Wired / ResSet / Resident / GPU Alloc (MB) | Pools | Pkg Uploads (1st / Reup / Beside) | Log Date |")
+    lines.append("|---|---:|---|---|---|---|---|---|---|---:|---|---|")
     for r in rows:
         t = r["tsv"]
         l = r["log"]
         opmode = r.get("opmode") or (l.get("opmode") if l else None) or "unknown"
+        device = r.get("device") or (l.get("device") if l else None) or "unknown"
         layout = f"{fmt_bytes_hex(t['mem_reserve'])} / {fmt_bytes_hex(t['mem_alias'])} / {fmt_bytes_hex(t['app_pool'])}"
         if l:
             hp = f"{l['heap_gb']:.2f}G" if l["heap_gb"] is not None else "-"
@@ -1084,7 +1201,7 @@ def render_markdown(rows: list[dict[str, Any]], title: str) -> str:
             ldate = l["mtime"]
         else:
             heap_al = m1_v = mem_s = pools_s = pkg_s = ldate = "-"
-        lines.append(f"| {r['name']} | {r['sw']} | {opmode} | {r['tsv_src']} | {layout} | {heap_al} | {m1_v} | {mem_s} | {pools_s} | {pkg_s} | {ldate} |")
+        lines.append(f"| {r['name']} | {r['sw']} | {opmode} | {device} | {r['tsv_src']} | {layout} | {heap_al} | {m1_v} | {mem_s} | {pools_s} | {pkg_s} | {ldate} |")
     lines.append("")
 
     # Table 2: Upload, Aliasing, Faults & Frame Hotspots from frames.tsv + game.log
@@ -1318,11 +1435,15 @@ def build_census(
         opmode = (merged_log.get("opmode") if merged_log else None) or "unknown"
         if opmode == "unknown" and best_fr:
             opmode = detect_opmode(capture_dir=Path(best_fr["path"]).parent)
+        device = (merged_log.get("device") if merged_log else None) or "unknown"
+        if device == "unknown" and best_fr:
+            device = detect_device(capture_dir=Path(best_fr["path"]).parent)
         rows.append({
             "tid": tid,
             "name": name,
             "sw": sw,
             "opmode": opmode,
+            "device": device,
             "tsv_src": tsv_src,
             "tsv_path": str(tsv_path) if tsv_path else "-",
             "tsv": tsv,

@@ -82,6 +82,16 @@ def normalize_opmode(val: Any, hint: str = "") -> str:
     return "unknown"
 
 
+def normalize_device(val: Any) -> str:
+    """Normalize host device string (e.g. 'Apple M2', 'Apple M2 (16 GB)', or 'unknown')."""
+    if val is None:
+        return "unknown"
+    s = re.sub(r"\s+", " ", str(val).strip())
+    if not s or s.lower() in ("-", "—", "?", "none", "null", "unknown"):
+        return "unknown"
+    return s
+
+
 def _float(val: Any) -> Optional[float]:
     if val is None:
         return None
@@ -242,10 +252,12 @@ def parse_frame_eff_md(path: Path, aliases: Optional[Dict[str, str]] = None) -> 
             if tid is None and TID_RE.match(run_key):
                 tid = run_key.upper()
             opmode = normalize_opmode(row_map.get("opmode"), hint=run_key)
+            device = normalize_device(row_map.get("device"))
             rows.append({
                 "title_id": tid or run_key,
                 "run_key": run_key,
                 "opmode": opmode,
+                "device": device,
                 "frames": _int(row_map.get("frames", cols[1])),
                 "cb_f": _float(row_map.get("cb/f", cols[2])),
                 "rp_f": _float(row_map.get("rp/f", cols[3])),
@@ -337,6 +349,7 @@ CREATE TABLE passdumps (
     scene TEXT NOT NULL,
     passdump TEXT NOT NULL,
     opmode TEXT NOT NULL DEFAULT 'unknown',
+    device TEXT NOT NULL DEFAULT 'unknown',
     frames INTEGER,
     passes REAL,
     total_mb_f REAL,
@@ -380,6 +393,7 @@ CREATE TABLE memory (
     name TEXT,
     sw_gen INTEGER,
     opmode TEXT NOT NULL DEFAULT 'unknown',
+    device TEXT NOT NULL DEFAULT 'unknown',
     tsv_src TEXT,
     heap_gb REAL,
     alias_mapped_gb REAL,
@@ -401,6 +415,7 @@ CREATE TABLE cpu (
     game TEXT,
     date TEXT,
     opmode TEXT NOT NULL DEFAULT 'unknown',
+    device TEXT NOT NULL DEFAULT 'unknown',
     binary TEXT,
     host_git_sha TEXT,
     dmsh_chain TEXT,
@@ -426,6 +441,7 @@ CREATE TABLE frame_eff (
     title_id TEXT NOT NULL,
     run_key TEXT PRIMARY KEY,
     opmode TEXT NOT NULL DEFAULT 'unknown',
+    device TEXT NOT NULL DEFAULT 'unknown',
     frames INTEGER,
     cb_f REAL,
     rp_f REAL,
@@ -588,12 +604,13 @@ def build_db(
                     tid = tid_raw.upper()
                     ensure_game(tid)
                     opmode = normalize_opmode(r.get("opmode"), hint=scene)
-                    vals: List[Any] = [tid, scene, pd, opmode]
+                    device = normalize_device(r.get("device"))
+                    vals: List[Any] = [tid, scene, pd, opmode, device]
                     for c in pd_cols:
                         vals.append(_int(r.get(c)) if c == "frames" else _float(r.get(c)))
                     rows.append(tuple(vals))
                 con.executemany(
-                    "INSERT INTO passdumps VALUES (" + ",".join(["?"] * (4 + len(pd_cols))) + ")",
+                    "INSERT INTO passdumps VALUES (" + ",".join(["?"] * (5 + len(pd_cols))) + ")",
                     rows,
                 )
 
@@ -609,11 +626,13 @@ def build_db(
                 ensure_game(tid, item.get("name"), _int(item.get("sw")))
                 log = item.get("log") or {}
                 opmode = normalize_opmode(item.get("opmode") or log.get("opmode"))
+                device = normalize_device(item.get("device") or log.get("device"))
                 rows.append((
                     tid,
                     item.get("name"),
                     _int(item.get("sw")),
                     opmode,
+                    device,
                     item.get("tsv_src"),
                     _float(log.get("heap_gb")),
                     _float(log.get("alias_mapped_gb")),
@@ -630,7 +649,7 @@ def build_db(
                     log.get("mtime"),
                 ))
             con.executemany(
-                "INSERT OR REPLACE INTO memory VALUES (" + ",".join(["?"] * 18) + ")",
+                "INSERT OR REPLACE INTO memory VALUES (" + ",".join(["?"] * 19) + ")",
                 rows,
             )
 
@@ -647,6 +666,7 @@ def build_db(
                 fr = item.get("frames") or {}
                 settings = item.get("settings") or {}
                 opmode = normalize_opmode(item.get("opmode") or settings.get("opmode"))
+                device = normalize_device(item.get("device"))
                 buckets = item.get("bucket_incl_pct") or {}
                 top_b, top_pct = (None, None)
                 if buckets:
@@ -659,6 +679,7 @@ def build_db(
                     item.get("game"),
                     item.get("date"),
                     opmode,
+                    device,
                     item.get("binary"),
                     item.get("host_git_sha"),
                     item.get("dmsh_chain"),
@@ -680,7 +701,7 @@ def build_db(
                     top_pct,
                 ))
             con.executemany(
-                "INSERT OR REPLACE INTO cpu VALUES (" + ",".join(["?"] * 23) + ")",
+                "INSERT OR REPLACE INTO cpu VALUES (" + ",".join(["?"] * 24) + ")",
                 rows,
             )
 
@@ -694,6 +715,7 @@ def build_db(
                     r["title_id"],
                     r["run_key"],
                     r["opmode"],
+                    r["device"],
                     r["frames"],
                     r["cb_f"],
                     r["rp_f"],
@@ -707,7 +729,7 @@ def build_db(
                     r["phase1_gate"],
                 ))
             con.executemany(
-                "INSERT OR REPLACE INTO frame_eff VALUES (" + ",".join(["?"] * 14) + ")",
+                "INSERT OR REPLACE INTO frame_eff VALUES (" + ",".join(["?"] * 15) + ")",
                 rows,
             )
 
@@ -855,8 +877,9 @@ def _opmode_tag(modes: Iterable[str]) -> str:
     return "[" + "/".join(short.get(m, m) for m in uniq) + "]"
 
 
-def _domain_coverage(con: sqlite3.Connection) -> List[Dict[str, Any]]:
+def _domain_coverage(con: sqlite3.Connection, device: Optional[str] = None) -> List[Dict[str, Any]]:
     games = con.execute("SELECT * FROM games ORDER BY COALESCE(sw_gen, 0) DESC, COALESCE(name, title_id)").fetchall()
+    dev_q = f"%{device.strip()}%" if device and device.strip() else None
 
     msl_map = {
         r["title_id"]: (r["shaders"], r["chain"])
@@ -870,27 +893,56 @@ def _domain_coverage(con: sqlite3.Connection) -> List[Dict[str, Any]]:
             "SELECT title_id, shaders, arch, scope FROM shader_sm86 WHERE stage='all'"
         )
     }
-    pd_map = {
-        r["title_id"]: (r["cnt"], r["max_mb"], (r["modes"] or "").split(","))
-        for r in con.execute(
-            "SELECT title_id, COUNT(*) AS cnt, MAX(total_mb_f) AS max_mb, GROUP_CONCAT(DISTINCT opmode) AS modes "
+    if dev_q:
+        pd_rows = con.execute(
+            "SELECT title_id, COUNT(*) AS cnt, MAX(total_mb_f) AS max_mb, "
+            "GROUP_CONCAT(DISTINCT opmode) AS modes, GROUP_CONCAT(DISTINCT device) AS devs "
+            "FROM passdumps WHERE LOWER(device) LIKE LOWER(?) GROUP BY title_id",
+            (dev_q,),
+        )
+        fe_rows = con.execute(
+            "SELECT title_id, COUNT(*) AS cnt, MAX(rp_f) AS max_rp, "
+            "GROUP_CONCAT(DISTINCT opmode) AS modes, GROUP_CONCAT(DISTINCT device) AS devs "
+            "FROM frame_eff WHERE LOWER(device) LIKE LOWER(?) GROUP BY title_id",
+            (dev_q,),
+        )
+        cpu_rows = con.execute(
+            "SELECT title_id, frame_ms, replay_mode, opmode, device FROM cpu WHERE LOWER(device) LIKE LOWER(?)",
+            (dev_q,),
+        )
+        mem_rows = con.execute(
+            "SELECT title_id, peak_resident_mb, ready, opmode, device FROM memory WHERE LOWER(device) LIKE LOWER(?)",
+            (dev_q,),
+        )
+    else:
+        pd_rows = con.execute(
+            "SELECT title_id, COUNT(*) AS cnt, MAX(total_mb_f) AS max_mb, "
+            "GROUP_CONCAT(DISTINCT opmode) AS modes, GROUP_CONCAT(DISTINCT device) AS devs "
             "FROM passdumps GROUP BY title_id"
         )
-    }
-    fe_map = {
-        r["title_id"]: (r["cnt"], r["max_rp"], (r["modes"] or "").split(","))
-        for r in con.execute(
-            "SELECT title_id, COUNT(*) AS cnt, MAX(rp_f) AS max_rp, GROUP_CONCAT(DISTINCT opmode) AS modes "
+        fe_rows = con.execute(
+            "SELECT title_id, COUNT(*) AS cnt, MAX(rp_f) AS max_rp, "
+            "GROUP_CONCAT(DISTINCT opmode) AS modes, GROUP_CONCAT(DISTINCT device) AS devs "
             "FROM frame_eff GROUP BY title_id"
         )
+        cpu_rows = con.execute("SELECT title_id, frame_ms, replay_mode, opmode, device FROM cpu")
+        mem_rows = con.execute("SELECT title_id, peak_resident_mb, ready, opmode, device FROM memory")
+
+    pd_map = {
+        r["title_id"]: (r["cnt"], r["max_mb"], (r["modes"] or "").split(","), (r["devs"] or "").split(","))
+        for r in pd_rows
+    }
+    fe_map = {
+        r["title_id"]: (r["cnt"], r["max_rp"], (r["modes"] or "").split(","), (r["devs"] or "").split(","))
+        for r in fe_rows
     }
     cpu_map = {
-        r["title_id"]: (r["frame_ms"], r["replay_mode"], r["opmode"])
-        for r in con.execute("SELECT title_id, frame_ms, replay_mode, opmode FROM cpu")
+        r["title_id"]: (r["frame_ms"], r["replay_mode"], r["opmode"], r["device"])
+        for r in cpu_rows
     }
     mem_map = {
-        r["title_id"]: (r["peak_resident_mb"], r["ready"], r["opmode"])
-        for r in con.execute("SELECT title_id, peak_resident_mb, ready, opmode FROM memory")
+        r["title_id"]: (r["peak_resident_mb"], r["ready"], r["opmode"], r["device"])
+        for r in mem_rows
     }
     rt_map = {
         r["title_id"]: r["cnt"]
@@ -900,18 +952,38 @@ def _domain_coverage(con: sqlite3.Connection) -> List[Dict[str, Any]]:
     out = []
     for g in games:
         tid = g["title_id"]
+        pd = pd_map.get(tid)
+        fe = fe_map.get(tid)
+        cpu = cpu_map.get(tid)
+        mem = mem_map.get(tid)
+        if dev_q and not (pd or fe or cpu or mem):
+            continue
+        dev_set: List[str] = []
+        raw_devs: List[str] = []
+        if pd:
+            raw_devs.extend(pd[3])
+        if fe:
+            raw_devs.extend(fe[3])
+        if cpu:
+            raw_devs.append(cpu[3])
+        if mem:
+            raw_devs.append(mem[3])
+        for dv in raw_devs:
+            if dv and dv != "unknown" and dv not in dev_set:
+                dev_set.append(dv)
         out.append({
             "title_id": tid,
             "name": g["name"] or tid,
             "sw_gen": g["sw_gen"],
             "tags": g["tags"] or "",
             "in_library": g["in_library"],
+            "devices": dev_set,
             "msl": msl_map.get(tid),
             "sm86": sm86_map.get(tid),
-            "passdump": pd_map.get(tid),
-            "frame_eff": fe_map.get(tid),
-            "cpu": cpu_map.get(tid),
-            "mem": mem_map.get(tid),
+            "passdump": pd,
+            "frame_eff": fe,
+            "cpu": cpu,
+            "mem": mem,
             "routes": rt_map.get(tid, 0),
         })
     return out
@@ -965,14 +1037,14 @@ def cmd_game(con: sqlite3.Connection, query: str) -> int:
 
     # Passdumps
     pds = con.execute(
-        "SELECT scene, opmode, frames, passes, total_mb_f, hoist_p1_mb, hoist_haz_mb, dd_clr_mb, dd_eofd_mb "
+        "SELECT scene, opmode, device, frames, passes, total_mb_f, hoist_p1_mb, hoist_haz_mb, dd_clr_mb, dd_eofd_mb "
         "FROM passdumps WHERE title_id=? ORDER BY scene",
         (tid,),
     ).fetchall()
     if pds:
         for pd in pds:
             print(
-                f"- **Passdump (`{pd['scene']}`, {pd['opmode']}):** {pd['passes']:.0f} passes, {pd['total_mb_f']:.1f} MB/f "
+                f"- **Passdump (`{pd['scene']}`, {pd['opmode']}, {pd['device']}):** {pd['passes']:.0f} passes, {pd['total_mb_f']:.1f} MB/f "
                 f"(hoist_p1={pd['hoist_p1_mb']:.1f}, hoist_haz={pd['hoist_haz_mb']:.1f}, "
                 f"dd_clr={pd['dd_clr_mb']:.1f}, dd_eofd={pd['dd_eofd_mb']:.1f} MB/f)"
             )
@@ -984,7 +1056,7 @@ def cmd_game(con: sqlite3.Connection, query: str) -> int:
     if fes:
         for fe in fes:
             print(
-                f"- **Frame-Eff (`{fe['run_key']}`, {fe['opmode']}):** {fe['rp_f']:.1f} RP/f, {fe['cb_f']:.2f} CB/f, "
+                f"- **Frame-Eff (`{fe['run_key']}`, {fe['opmode']}, {fe['device']}):** {fe['rp_f']:.1f} RP/f, {fe['cb_f']:.2f} CB/f, "
                 f"non-RT={fe['non_rt_rp_pct']:.1f}% ({fe['non_rt_mb_f']:.1f} MB/f), "
                 f"StageAll>=5={fe['stage_all_ge5']}, gate={fe['phase1_gate']}"
             )
@@ -998,7 +1070,7 @@ def cmd_game(con: sqlite3.Connection, query: str) -> int:
         gms = f"{cpu['gpu_ms']:.2f} ms" if cpu["gpu_ms"] is not None else "?"
         top = f"{cpu['top_bucket']}={cpu['top_bucket_pct']:.1f}%" if cpu["top_bucket"] else "?"
         print(
-            f"- **CPU Census ({cpu['date']}, {cpu['opmode']}):** mode={cpu['replay_mode']}, frame={fms}, gpu={gms}, "
+            f"- **CPU Census ({cpu['date']}, {cpu['opmode']}, {cpu['device']}):** mode={cpu['replay_mode']}, frame={fms}, gpu={gms}, "
             f"nq_active={cpu['nq_active']}/{cpu['nq_total']}, top_bucket={top}, stale_flags={cpu['staleness_count']}"
         )
     else:
@@ -1011,7 +1083,7 @@ def cmd_game(con: sqlite3.Connection, query: str) -> int:
         gpu_a = f"{mem['peak_gpu_alloc_mb']:.0f} MB" if mem["peak_gpu_alloc_mb"] is not None else "?"
         wired = f"{mem['peak_wired_mb']:.0f} MB" if mem["peak_wired_mb"] is not None else "?"
         print(
-            f"- **Memory Census ({mem['opmode']}):** heap={mem['heap_gb']} GB, peak_res={res}, "
+            f"- **Memory Census ({mem['opmode']}, {mem['device']}):** heap={mem['heap_gb']} GB, peak_res={res}, "
             f"peak_gpu_alloc={gpu_a}, peak_wired={wired}, ready={bool(mem['ready'])}"
         )
     else:
@@ -1031,9 +1103,10 @@ def cmd_game(con: sqlite3.Connection, query: str) -> int:
 def format_coverage_table(rows: List[Dict[str, Any]], domain: str = "all") -> str:
     lines: List[str] = []
     if domain == "all":
-        lines.append("| Game | Title ID | Sw | MSL | SM86/53 | Passdump | Frame-Eff | CPU | Mem | Routes |")
-        lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+        lines.append("| Game | Title ID | Sw | Device | MSL | SM86/53 | Passdump | Frame-Eff | CPU | Mem | Routes |")
+        lines.append("|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|")
         for r in rows:
+            dev_s = ", ".join(r.get("devices") or []) or "—"
             msl_s = f"{r['msl'][0]:,}" if r["msl"] else "—"
             sm_s = f"{r['sm86'][0]:,} ({r['sm86'][1]})" if r["sm86"] else "—"
             if r["passdump"]:
@@ -1061,34 +1134,38 @@ def format_coverage_table(rows: List[Dict[str, Any]], domain: str = "all") -> st
             rt_s = str(r["routes"]) if r["routes"] else "—"
             sw_s = str(r["sw_gen"]) if r["sw_gen"] else "?"
             lines.append(
-                f"| {r['name']} | `{r['title_id']}` | {sw_s} | {msl_s} | {sm_s} | {pd_s} | {fe_s} | {cpu_s} | {mem_s} | {rt_s} |"
+                f"| {r['name']} | `{r['title_id']}` | {sw_s} | {dev_s} | {msl_s} | {sm_s} | {pd_s} | {fe_s} | {cpu_s} | {mem_s} | {rt_s} |"
             )
     else:
         col_map = {
             "gpu": ("MSL Shaders", lambda r: f"{r['msl'][0]:,} (chain `{r['msl'][1]}`)" if r["msl"] else "—"),
             "sm86": ("Guest SASS", lambda r: f"{r['sm86'][0]:,} ({r['sm86'][1]}, {r['sm86'][2]})" if r["sm86"] else "—"),
             "frame": (
-                "Passdump / Frame-Eff (opmode)",
+                "Passdump / Frame-Eff (opmode, device)",
                 lambda r: (
-                    f"pd={r['passdump'][0]} ({','.join(sorted(set(r['passdump'][2])))}), " if r["passdump"] else "pd=0, "
+                    f"pd={r['passdump'][0]} ({','.join(sorted(set(r['passdump'][2])))}; {','.join(sorted(set(r['passdump'][3])))}), "
+                    if r["passdump"]
+                    else "pd=0, "
                 ) + (
-                    f"fe={r['frame_eff'][0]} ({','.join(sorted(set(r['frame_eff'][2])))})" if r["frame_eff"] else "fe=0"
+                    f"fe={r['frame_eff'][0]} ({','.join(sorted(set(r['frame_eff'][2])))}; {','.join(sorted(set(r['frame_eff'][3])))})"
+                    if r["frame_eff"]
+                    else "fe=0"
                 ),
             ),
             "cpu": (
-                "CPU Census (opmode)",
+                "CPU Census (opmode, device)",
                 lambda r: (
-                    f"{r['cpu'][1]} ({r['cpu'][0]:.1f} ms, {r['cpu'][2]})"
+                    f"{r['cpu'][1]} ({r['cpu'][0]:.1f} ms, {r['cpu'][2]}, {r['cpu'][3]})"
                     if (r["cpu"] and r["cpu"][0] is not None)
-                    else (f"{r['cpu'][1]} ({r['cpu'][2]})" if r["cpu"] else "—")
+                    else (f"{r['cpu'][1]} ({r['cpu'][2]}, {r['cpu'][3]})" if r["cpu"] else "—")
                 ),
             ),
             "mem": (
-                "Memory Census (opmode)",
+                "Memory Census (opmode, device)",
                 lambda r: (
-                    f"{r['mem'][0]:.0f} MB ({r['mem'][2]}, ready={bool(r['mem'][1])})"
+                    f"{r['mem'][0]:.0f} MB ({r['mem'][2]}, {r['mem'][3]}, ready={bool(r['mem'][1])})"
                     if (r["mem"] and r["mem"][0] is not None)
-                    else (f"tsv-only ({r['mem'][2]})" if r["mem"] else "—")
+                    else (f"tsv-only ({r['mem'][2]}, {r['mem'][3]})" if r["mem"] else "—")
                 ),
             ),
             "routes": ("Routes", lambda r: str(r["routes"]) if r["routes"] else "—"),
@@ -1102,8 +1179,8 @@ def format_coverage_table(rows: List[Dict[str, Any]], domain: str = "all") -> st
     return "\n".join(lines)
 
 
-def cmd_corpus(con: sqlite3.Connection, domain: str) -> int:
-    rows = _domain_coverage(con)
+def cmd_corpus(con: sqlite3.Connection, domain: str, device: Optional[str] = None) -> int:
+    rows = _domain_coverage(con, device=device)
     n = len(rows)
     cov = {
         "MSL": sum(1 for r in rows if r["msl"]),
@@ -1114,7 +1191,8 @@ def cmd_corpus(con: sqlite3.Connection, domain: str) -> int:
         "Mem": sum(1 for r in rows if r["mem"]),
         "Routes": sum(1 for r in rows if r["routes"]),
     }
-    print(f"Games in corpus: {n} | " + ", ".join(f"{k}={v}/{n}" for k, v in cov.items()))
+    dev_note = f" (device~={device!r})" if device else ""
+    print(f"Games in corpus{dev_note}: {n} | " + ", ".join(f"{k}={v}/{n}" for k, v in cov.items()))
     print()
     print(format_coverage_table(rows, domain=domain))
     return 0
@@ -1200,7 +1278,7 @@ Unified SQLite index (`corpus.db`, gitignored and auto-rebuilt on demand) joinin
 ```bash
 python3 -B research/corpus/corpus.py build [--library /path/to/LIBRARY.md]
 python3 -B research/corpus/corpus.py game OoT [--library /path/to/LIBRARY.md]
-python3 -B research/corpus/corpus.py corpus [--domain all|gpu|sm86|frame|cpu|mem|routes]
+python3 -B research/corpus/corpus.py corpus [--domain all|gpu|sm86|frame|cpu|mem|routes] [--device SUBSTR]
 python3 -B research/corpus/corpus.py gaps [--library /path/to/LIBRARY.md]
 python3 -B research/corpus/corpus.py sql "SELECT title_id, name FROM games" [--catalog /path/to/catalog.db]
 python3 -B research/corpus/corpus.py render [--library /path/to/LIBRARY.md]
@@ -1237,6 +1315,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_corp = sub.add_parser("corpus", help="Cross-game summary and coverage matrix")
     p_corp.add_argument("--domain", choices=["all", "gpu", "sm86", "frame", "cpu", "mem", "routes"], default="all")
+    p_corp.add_argument("--device", default=None, help="Filter runtime corpora by device substring (case-insensitive, e.g. M2)")
     p_corp.add_argument("--library", type=Path, default=None, help="Optional LIBRARY.md path")
 
     p_gaps = sub.add_parser("gaps", help="Show missing/stale games per domain")
@@ -1264,7 +1343,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.cmd == "game":
             return cmd_game(con, args.query)
         if args.cmd == "corpus":
-            return cmd_corpus(con, args.domain)
+            return cmd_corpus(con, args.domain, device=args.device)
         if args.cmd == "gaps":
             return cmd_gaps(con)
         if args.cmd == "sql":

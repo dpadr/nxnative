@@ -1,33 +1,33 @@
 # Cross-Game Memory Census — Pass 1 (Zero-Run Mining)
 
-Generated: 2026-12-23 14:09 | Script: `/Users/d/GitHub/nxnative-toolkit/research/mem-census/mine_mem_census.py`
+Generated: 2026-12-23 14:20 | Script: `/Users/d/GitHub/nxnative-toolkit/research/mem-census/mine_mem_census.py`
 Mined 21 target titles (13 Switch 2, 8 Switch 1; 7 with live `restop` breakdown) from `LIBRARY.md`, `game.tsv`, and `game.log` / `frames.tsv`.
 
 ## 1. Static Memory Layout & Live Log Residency Summary
 
-| Game | Sw | Opmode | Profile | Reserve / Alias / Pool | Heap / Alias Mapped | Mode1 / Virt | Peak Wired / ResSet / Resident / GPU Alloc (MB) | Pools | Pkg Uploads (1st / Reup / Beside) | Log Date |
-|---|---:|---|---|---|---|---|---|---:|---|---|
-| OoT | 2 | handheld | prov | 16.50G / 8.00G / 9.00G | 6.20G / +2.00G | M1:138G / - | 2030 / 685 / 4412 / 2438 | 2370 | 1 / 0 / 188 | 12-23 13:02 |
-| PRAGMATA | 2 | handheld | prov | 5.00G / 4.38G / 9.00G | 0.12G / +6.77G | - / - | 3825 / 2960 / 2667 / 2833 | 177 | 11 / 0 / 0 | 12-23 13:03 |
-| Cyberpunk 2077 | 2 | handheld | prov | 5.00G / 4.38G / 9.00G | - / +6.28G | - / - | 4964 / 3733 / 8543 / 3630 | 95 | 281 / 46 / 3906 | 12-23 13:02 |
-| Donkey Kong Bananza | 2 | handheld | repo | 9.75G / 256M / 9.00G | 8.94G / - | - / - | 2061 / 385 / 1894 / 1306 | 468 | 10 / 0 / 274 | 12-23 13:03 |
-| Splatoon Raiders | 2 | handheld | repo | 21.25G / 16.00G / 9.00G | 2.61G / +2.50G | - / - | 2303 / 605 / 4092 / 3141 | 4563 | 14 / 0 / 1 | 12-23 13:02 |
-| Mario Kart World | 2 | unknown | repo | 12.50G / 4.00G / 9.00G | 7.47G / +1.00G | - / - | - / - / 7617 / 7169 | 4923 | 5493 / 0 / 298 | 12-22 20:52 |
-| Kirby Air Riders | 2 | handheld | prov | 21.25G / 16.00G / 9.00G | - / +2.27G | - / - | 2468 / 610 / 2600 / 1384 | 82 | 4 / 0 / 0 | 12-23 13:01 |
-| Orbitals | 2 | handheld | prov | 5.00G / 4.38G / 9.00G | - / +0.25G | - / - | 1723 / 131 / 1361 / 430 | 73 | 0 / 0 / 0 | 12-23 13:03 |
-| XCDE S2 | 2 | handheld | prov | 5.00G / 4.38G / 9.00G | - / +8.75G | - / - | 4248 / 2215 / 3111 / 2403 | 154 | 2853 / 0 / 239 | 12-22 17:07 |
-| Red Dead Redemption | 2 | handheld | prov | 8.75G / 256M / 9.00G | 7.76G / - | - / - | 3326 / 2199 / 3087 / 2765 | 345 | 3195 / 0 / 35610 | 12-21 23:51 |
-| FE Fortune's Weave | 2 | handheld | repo | 21.25G / 16.00G / 9.00G | - / +8.94G | - / - | 4570 / 2329 / 6240 / 4318 | 788 | 1149 / 0 / 30824 | 12-21 23:22 |
-| Star Fox | 2 | handheld | repo | 21.25G / 16.00G / 9.00G | - / +6.76G | - / - | 4399 / 2466 / 8418 / 4274 | 77 | cpu_wr:4 | 12-23 12:52 |
-| Fast Fusion | 2 | handheld | prov | 9.75G / 256M / 9.00G | 8.94G / - | - / - | 7389 / 4979 / 5625 / 5154 | 19 | - | 12-23 12:56 |
-| Metroid Prime 4 | 1 | docked | prov | 4.00G / 256M / 3.21G | 3.14G / - | - / - | 3189 / 1395 / 3617 / 1779 | 135 | 473 / 6500 / 0 | 12-23 13:01 |
-| Zelda: TotK | 1 | handheld | repo | 5.00G / 2.38G / 3.21G | 2.09G / +0.27G | - / - | 2967 / 1079 / 2674 / 1504 | 1569 | 460 / 9 / 5575 | 12-21 15:07 |
-| Pikmin 4 | 1 | unknown | repo | 5.00G / 4.38G / 3.21G | 0.01G / +1.00G | - / - | 3055 / 1335 / 3195 / 1342 | 222 | 3 / 991 / 0 | 12-23 01:48 |
-| Bayonetta 3 | 1 | handheld | repo | 4.00G / 256M / 3.21G | 3.09G / - | - / - | - / - / 2177 / 3448 | 8 | 851 / 2400 / 49 | 12-22 17:11 |
-| Luigi's Mansion 3 | 1 | unknown | repo | 4.00G / 256M / 3.21G | 2.94G / - | - / - | 2996 / 1425 / 2985 / 1426 | 13 | 0 / 0 / 0 | 12-23 01:11 |
-| DOOM: Eternal | 1 | handheld | prov | 5.00G / 4.38G / 3.21G | - / +2.75G | - / - | 5497 / 3051 / 5907 / 3124 | 361 | cpu_wr:4 | 12-22 21:16 |
-| Monster Hunter Rise | 1 | handheld | repo | 4.00G / 256M / 3.21G | 2.88G / - | - / virt:1 | - / - / 3363 / 1958 | 239 | 1737 / 291 / 8 | 12-22 17:17 |
-| NieR:Automata | 1 | handheld | repo | 5.00G / 4.38G / 3.21G | - / +2.95G | - / - | 3889 / 1779 / 2011 / 2303 | 32 | 475 / 21 / 19 | 12-22 00:05 |
+| Game | Sw | Opmode | Device | Profile | Reserve / Alias / Pool | Heap / Alias Mapped | Mode1 / Virt | Peak Wired / ResSet / Resident / GPU Alloc (MB) | Pools | Pkg Uploads (1st / Reup / Beside) | Log Date |
+|---|---:|---|---|---|---|---|---|---|---:|---|---|
+| OoT | 2 | handheld | Apple M2 | prov | 16.50G / 8.00G / 9.00G | 6.20G / +2.00G | M1:138G / - | 2030 / 685 / 4412 / 2438 | 2370 | 1 / 0 / 188 | 12-23 13:02 |
+| PRAGMATA | 2 | handheld | Apple M2 | prov | 5.00G / 4.38G / 9.00G | 0.12G / +6.77G | - / - | 3825 / 2960 / 2667 / 2833 | 177 | 11 / 0 / 0 | 12-23 13:03 |
+| Cyberpunk 2077 | 2 | handheld | Apple M2 | prov | 5.00G / 4.38G / 9.00G | - / +6.28G | - / - | 4964 / 3733 / 8543 / 3630 | 95 | 281 / 46 / 3906 | 12-23 13:02 |
+| Donkey Kong Bananza | 2 | handheld | Apple M2 | repo | 9.75G / 256M / 9.00G | 8.94G / - | - / - | 2061 / 385 / 1894 / 1306 | 468 | 10 / 0 / 274 | 12-23 13:03 |
+| Splatoon Raiders | 2 | handheld | Apple M2 | repo | 21.25G / 16.00G / 9.00G | 2.61G / +2.50G | - / - | 2303 / 605 / 4092 / 3141 | 4563 | 14 / 0 / 1 | 12-23 13:02 |
+| Mario Kart World | 2 | unknown | Apple M2 | repo | 12.50G / 4.00G / 9.00G | 7.47G / +1.00G | - / - | - / - / 7617 / 7169 | 4923 | 5493 / 0 / 298 | 12-22 20:52 |
+| Kirby Air Riders | 2 | handheld | Apple M2 | prov | 21.25G / 16.00G / 9.00G | - / +2.27G | - / - | 2468 / 610 / 2600 / 1384 | 82 | 4 / 0 / 0 | 12-23 13:01 |
+| Orbitals | 2 | handheld | Apple M2 | prov | 5.00G / 4.38G / 9.00G | - / +0.25G | - / - | 1723 / 131 / 1361 / 430 | 73 | 0 / 0 / 0 | 12-23 13:03 |
+| XCDE S2 | 2 | handheld | Apple M2 | prov | 5.00G / 4.38G / 9.00G | - / +8.75G | - / - | 4248 / 2215 / 3111 / 2403 | 154 | 2853 / 0 / 239 | 12-22 17:07 |
+| Red Dead Redemption | 2 | handheld | Apple M2 | prov | 8.75G / 256M / 9.00G | 7.76G / - | - / - | 3326 / 2199 / 3087 / 2765 | 345 | 3195 / 0 / 35610 | 12-21 23:51 |
+| FE Fortune's Weave | 2 | handheld | Apple M2 | repo | 21.25G / 16.00G / 9.00G | - / +8.94G | - / - | 4570 / 2329 / 6240 / 4318 | 788 | 1149 / 0 / 30824 | 12-21 23:22 |
+| Star Fox | 2 | handheld | Apple M2 | repo | 21.25G / 16.00G / 9.00G | - / +6.76G | - / - | 4399 / 2466 / 8418 / 4274 | 77 | cpu_wr:4 | 12-23 12:52 |
+| Fast Fusion | 2 | handheld | Apple M2 | prov | 9.75G / 256M / 9.00G | 8.94G / - | - / - | 7389 / 4979 / 5625 / 5154 | 19 | - | 12-23 12:56 |
+| Metroid Prime 4 | 1 | docked | Apple M2 | prov | 4.00G / 256M / 3.21G | 3.14G / - | - / - | 3189 / 1395 / 3617 / 1779 | 135 | 473 / 6500 / 0 | 12-23 13:01 |
+| Zelda: TotK | 1 | handheld | Apple M2 | repo | 5.00G / 2.38G / 3.21G | 2.09G / +0.27G | - / - | 2967 / 1079 / 2674 / 1504 | 1569 | 460 / 9 / 5575 | 12-21 15:07 |
+| Pikmin 4 | 1 | unknown | Apple M2 | repo | 5.00G / 4.38G / 3.21G | 0.01G / +1.00G | - / - | 3055 / 1335 / 3195 / 1342 | 222 | 3 / 991 / 0 | 12-23 01:48 |
+| Bayonetta 3 | 1 | handheld | Apple M2 | repo | 4.00G / 256M / 3.21G | 3.09G / - | - / - | - / - / 2177 / 3448 | 8 | 851 / 2400 / 49 | 12-22 17:11 |
+| Luigi's Mansion 3 | 1 | unknown | Apple M2 | repo | 4.00G / 256M / 3.21G | 2.94G / - | - / - | 2996 / 1425 / 2985 / 1426 | 13 | 0 / 0 / 0 | 12-23 01:11 |
+| DOOM: Eternal | 1 | handheld | Apple M2 | prov | 5.00G / 4.38G / 3.21G | - / +2.75G | - / - | 5497 / 3051 / 5907 / 3124 | 361 | cpu_wr:4 | 12-22 21:16 |
+| Monster Hunter Rise | 1 | handheld | Apple M2 | repo | 4.00G / 256M / 3.21G | 2.88G / - | - / virt:1 | - / - / 3363 / 1958 | 239 | 1737 / 291 / 8 | 12-22 17:17 |
+| NieR:Automata | 1 | handheld | Apple M2 | repo | 5.00G / 4.38G / 3.21G | - / +2.95G | - / - | 3889 / 1779 / 2011 / 2303 | 32 | 475 / 21 / 19 | 12-22 00:05 |
 
 ## 2. Texture UMA, Upload, Fault & RT Bandwidth Hotspots (`frames.tsv` steady-state med / mean)
 
