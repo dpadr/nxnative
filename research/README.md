@@ -11,6 +11,7 @@ Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.
 | Everything needed to bring a new game to full diagnostic readiness (keys, passdump, census, CPU, GPU, memory) | [full-game-profile.md](full-game-profile.md) | ROM/NSP + live capture run |
 | How many shaders a translator change would touch, in which games and stages | [census](census/README.md) | a built shader library |
 | How much bigger the translation is than the guest code, and where it grows | [shaderstats](shaderstats/README.md), [layer-ledger](layer-ledger/README.md) | library + guest packages (+ a capture for layer-ledger) |
+| What guest Switch 2 (SM86) and Switch 1 (SM53) SASS looks like across games (opcodes, regs, raw-mem, FP16, barriers) | [sm86](sm86/README.md) | guest shader packages (`BTCDBTCD`) + `shader_map.tsv` |
 | How Base, Phi, U-stack and +AB-9 compare against guest SASS (SM86/SM53) on a hotset | [hotset-5way](hotset-5way/README.md) | hotset MSL + `fsbench` stats + guest packages |
 | How TL, `half`, UMA and instruction-bloat passes score across hotsets and stratified corpora | [t401-agx-bench](t401-agx-bench/README.md) | shader libraries + `catalog.db` + `fsbench` |
 | What a change costs in one hot shader, and whether its output is identical | [fsbench](fsbench/README.md) | one shader from a library + a scene |
@@ -48,6 +49,7 @@ A frame-time question starts at the other end: a run, then frame-capture (which 
 |---|---|
 | [census](census/README.md) | Counts translator idioms in every shader of a library (including phi locals and FTZ flushes), one driver per game, and the per-game corpus summary |
 | [shaderstats](shaderstats/README.md) | Static size and shape: AIR instructions per guest instruction, SASS mix against MSL idioms, raw-lookup tags |
+| [sm86](sm86/README.md) | Batch offline SM86 (Ampere) and SM53 (Maxwell) SASS census decoder, AGX stats joiner, and cross-game corpus summary |
 | [layer-ledger](layer-ledger/README.md) | One row per shader and layer, SASS → Ryujinx IR → SPIR-V → MSL → AIR → AGX, to see where a shader grows; IR dump patch for a research copy of the translator |
 | [fsbench](fsbench/README.md) | Compiles and times one translated shader alone on a full-screen draw; compiler stats (pixel, vertex, compute, mesh), variants checked for identical output |
 | [outscan](outscan/outscan.py) | Static reach of an exact vertex-output strip rule |
