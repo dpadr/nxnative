@@ -1,0 +1,4 @@
+corpus.db
+corpus.db-journal
+corpus.db-wal
+corpus.db-shm

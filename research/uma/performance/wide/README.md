@@ -1,7 +1,0 @@
-# T-349 P9 wider direct UMA experiment
-
-Run from the OoT work folder via the queue with absolute paths to these scripts. Start from P8 scratch. Queue zsh build.sh p9 once, zsh play.sh SCENE scan for each scene, then zsh series.sh SCENE for each. Use kk for Kokiri or ct for Castle Town. Read both completed orders with python3 interpret.py SCENE.
-
-The scan records bound raw-memory shaders. Kokiri includes the P5 list as additional candidates. Compile the supported read helpers from the pinned library and retain the original auxiliary libraries. V checks full widths before ordinary translation. Require both late snapshots to agree, no observed mapping violations, actual alternate binding and a positive count per shader on each of three sampled frames. Counts combine helper classes. B uses the P7 physical extent test and 32-byte zero block. Only the per-scene selection is timed against stock on the same B1 host. This is a stationary experiment. Logical holes, aliases and split ranges may differ between runs. Do not ship this addressing policy.
-
-Use separate warm archive copies for opposite orders. Each 120-frame phase discards 30 frames. Exclude quartets with new pipelines, power limiting or clock spread reaching 3%. Check draw and pass counts. Small pass totals sum sampled render durations for one to four draws, including fragment work and possible overlap. They do not measure vertex occupancy or elapsed frame time. The two P8 pass joins only apply where those shaders occur.

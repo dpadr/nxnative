@@ -1,3 +1,0 @@
-local CPU oracle 65536 B3/direct fast probes [65536, 65536]
-scattered CPU oracle 65536 B3/direct fast probes [65536, 65536]
-mixed CPU oracle 65536 B3/direct fast probes [48848, 49444]

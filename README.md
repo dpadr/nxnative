@@ -6,7 +6,7 @@ It is not an emulator: the game's own code runs directly on the Apple chip, with
 
 [Games](#games) · [Community front ends](#community-front-ends) · [Requirements](#requirements) · [How to play](#how-to-play) · [Discussions](#discussions) · [For developers](#for-developers)
 
-The [research toolkit](research/README.md) includes Mac benchmarks for [shared guest memory and frame time](research/uma/performance/README.md) and [buffer-backed Metal textures](research/textures/README.md).
+The [research toolkit](research/README.md) includes Mac benchmarks for [shared guest memory and frame time](research/studies/uma/performance/README.md) and [buffer-backed Metal textures](research/studies/textures/README.md).
 
 ## Games
 

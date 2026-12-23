@@ -15,8 +15,7 @@ Tests: `python3 -B -m unittest discover -s research/sm86/tests` (synthetic input
 ## How it fits with other tools
 
 - **[`dm/tools/nvdisasm_shader.py`](../../dm/tools/nvdisasm_shader.py)** disassembles one shader at a time with NVIDIA's `nvdisasm` (via Lima on macOS) for line-by-line inspection. `decode_sass.py` handles whole-corpus census across tens of thousands of shaders in seconds without `nvdisasm`, and can delegate individual keys to `nvdisasm_shader.py` with `--nvdisasm-key`.
-- **[`research/shaderstats/`](../shaderstats/README.md)** compares guest SASS against translated MSL/AIR (`expansion.py`, `analyze_sass_msl.py`, `corpus_raw_lookup.py`).
-- **[`research/hotset-5way/`](../hotset-5way/README.md)** consumes the same 52-column TSV schema (`decode_maxwell.py` / `compare_5way.py`) to compare guest SASS against 5 translation arms on hotsets.
+- **[`research/shaderstats/`](../shaderstats/README.md)** compares guest SASS against translated MSL/AIR (`expansion.py`, `analyze_sass_msl.py`, `corpus_raw_lookup.py`) and runs N-arm hotset comparisons against the same 52-column TSV schema (`compare_arms.py`).
 
 ## Usage
 

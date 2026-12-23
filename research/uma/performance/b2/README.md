@@ -1,9 +1,0 @@
-# T-349 B2 lookup experiment
-
-The p3 diagnostic build applies trace.py to the c0c465fa scratch tree with the B1 patch already applied. Keep this directory beside b1 for check.py. Use the OoT queue for build.sh p3 (build), capture.sh p3 (run), bench.sh test (independent quick smoke), then bench.sh p3 (run after capture). Each script runs with zsh. Use a fresh version name for another capture.
-
-Capture uses a private clone of the T347-A PSO archive and the still route. It records the first stable map generation encountered during frames 1800 through 2099 and up to 131072 nonzero fixed pointers available to the CPU. Check sample count, distinct addresses and picture distance before interpreting results. Trace I/O makes frame timing unsuitable for comparisons. Keep traces, extracted shader code and generated inputs inside the game work folder.
-
-prepare.py extracts dmsh_raw_find from chain 802d58183c87, shader 5ad65c0eefd09c7f_b. The probe sizes the runtime array to the actual 8192 entries. Each ushort directory slot stores the original 1-based entry number only for a whole 16 KiB page inside a single ordinary flat range. Zero slots, outside addresses and partial pages use the stock lookup. The result identifies a logical range. Downstream width checks, translation and write tracking still need that range.
-
-Both Metal kernels must agree with a CPU interval search over the trace and boundary probes. The test fixture also includes a hole, a different delta, partial coverage and a 4 GiB crossing. After one warm ABBA block, ten ABBA blocks measure repeated lookups including dispatch overhead. The prebuilt directory excludes rebuild cost. This measures one lookup per thread on CPU-observed inputs. It omits shader register caches, indirect pointers, actual lane order and full shader resource pressure. A favorable result needs a full shader and gameplay check before any architectural conclusion.
