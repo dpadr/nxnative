@@ -1,40 +1,40 @@
 # Cross-Game Memory Census — Pass 1 (Zero-Run Mining)
 
-Generated: 2026-12-23 13:11 | Script: `/Users/d/GitHub/nxnative-toolkit/research/mem-census/mine_mem_census.py`
+Generated: 2026-12-23 14:09 | Script: `/Users/d/GitHub/nxnative-toolkit/research/mem-census/mine_mem_census.py`
 Mined 21 target titles (13 Switch 2, 8 Switch 1; 7 with live `restop` breakdown) from `LIBRARY.md`, `game.tsv`, and `game.log` / `frames.tsv`.
 
 ## 1. Static Memory Layout & Live Log Residency Summary
 
-| Game | Sw | Profile | Reserve / Alias / Pool | Heap / Alias Mapped | Mode1 / Virt | Peak Wired / ResSet / Resident / GPU Alloc (MB) | Pools | Pkg Uploads (1st / Reup / Beside) | Log Date |
-|---|---:|---|---|---|---|---|---:|---|---|
-| OoT | 2 | prov | 16.50G / 8.00G / 9.00G | 6.20G / +2.00G | M1:138G / - | 2030 / 685 / 4412 / 2438 | 2370 | 1 / 0 / 188 | 12-23 13:02 |
-| PRAGMATA | 2 | prov | 5.00G / 4.38G / 9.00G | 0.12G / +6.77G | - / - | 3825 / 2960 / 2667 / 2833 | 177 | 11 / 0 / 0 | 12-23 13:03 |
-| Cyberpunk 2077 | 2 | prov | 5.00G / 4.38G / 9.00G | - / +6.28G | - / - | 4964 / 3733 / 8543 / 3630 | 95 | 281 / 46 / 3906 | 12-23 13:02 |
-| Donkey Kong Bananza | 2 | repo | 9.75G / 256M / 9.00G | 8.94G / - | - / - | 2061 / 385 / 1894 / 1306 | 468 | 10 / 0 / 274 | 12-23 13:03 |
-| Splatoon Raiders | 2 | repo | 21.25G / 16.00G / 9.00G | 2.61G / +2.50G | - / - | 2303 / 605 / 4092 / 3141 | 4563 | 14 / 0 / 1 | 12-23 13:02 |
-| Mario Kart World | 2 | repo | 12.50G / 4.00G / 9.00G | 7.47G / +1.00G | - / - | - / - / 7617 / 7169 | 4923 | 5493 / 0 / 298 | 12-22 20:52 |
-| Kirby Air Riders | 2 | prov | 21.25G / 16.00G / 9.00G | - / +2.27G | - / - | 2468 / 610 / 2600 / 1384 | 82 | 4 / 0 / 0 | 12-23 13:01 |
-| Orbitals | 2 | prov | 5.00G / 4.38G / 9.00G | - / +0.25G | - / - | 1723 / 131 / 1361 / 430 | 73 | 0 / 0 / 0 | 12-23 13:03 |
-| XCDE S2 | 2 | prov | 5.00G / 4.38G / 9.00G | - / +8.75G | - / - | 4248 / 2215 / 3111 / 2403 | 154 | 2853 / 0 / 239 | 12-22 17:07 |
-| Red Dead Redemption | 2 | prov | 8.75G / 256M / 9.00G | 7.76G / - | - / - | 3326 / 2199 / 3087 / 2765 | 345 | 3195 / 0 / 35610 | 12-21 23:51 |
-| FE Fortune's Weave | 2 | repo | 21.25G / 16.00G / 9.00G | - / +8.94G | - / - | 4570 / 2329 / 6240 / 4318 | 788 | 1149 / 0 / 30824 | 12-21 23:22 |
-| Star Fox | 2 | repo | 21.25G / 16.00G / 9.00G | - / +6.76G | - / - | 4399 / 2466 / 8418 / 4274 | 77 | cpu_wr:4 | 12-23 12:52 |
-| Fast Fusion | 2 | prov | 9.75G / 256M / 9.00G | 8.94G / - | - / - | 7389 / 4979 / 5625 / 5154 | 19 | - | 12-23 12:56 |
-| Metroid Prime 4 | 1 | prov | 4.00G / 256M / 3.21G | 3.14G / - | - / - | 3189 / 1395 / 3617 / 1779 | 135 | 473 / 6500 / 0 | 12-23 13:01 |
-| Zelda: TotK | 1 | repo | 5.00G / 2.38G / 3.21G | 2.09G / +0.27G | - / - | 2967 / 1079 / 2674 / 1504 | 1569 | 460 / 9 / 5575 | 12-21 15:07 |
-| Pikmin 4 | 1 | repo | 5.00G / 4.38G / 3.21G | 0.01G / +1.00G | - / - | 3055 / 1335 / 3195 / 1342 | 222 | 3 / 991 / 0 | 12-23 01:48 |
-| Bayonetta 3 | 1 | repo | 4.00G / 256M / 3.21G | 3.09G / - | - / - | - / - / 2177 / 3448 | 8 | 851 / 2400 / 49 | 12-22 17:11 |
-| Luigi's Mansion 3 | 1 | repo | 4.00G / 256M / 3.21G | 2.94G / - | - / - | 2996 / 1425 / 2985 / 1426 | 13 | 0 / 0 / 0 | 12-23 01:11 |
-| DOOM: Eternal | 1 | prov | 5.00G / 4.38G / 3.21G | - / +2.75G | - / - | 5497 / 3051 / 5907 / 3124 | 361 | cpu_wr:4 | 12-22 21:16 |
-| Monster Hunter Rise | 1 | repo | 4.00G / 256M / 3.21G | 2.88G / - | - / virt:1 | - / - / 3363 / 1958 | 239 | 1737 / 291 / 8 | 12-22 17:17 |
-| NieR:Automata | 1 | repo | 5.00G / 4.38G / 3.21G | - / +2.95G | - / - | 3889 / 1779 / 2011 / 2303 | 32 | 475 / 21 / 19 | 12-22 00:05 |
+| Game | Sw | Opmode | Profile | Reserve / Alias / Pool | Heap / Alias Mapped | Mode1 / Virt | Peak Wired / ResSet / Resident / GPU Alloc (MB) | Pools | Pkg Uploads (1st / Reup / Beside) | Log Date |
+|---|---:|---|---|---|---|---|---|---:|---|---|
+| OoT | 2 | handheld | prov | 16.50G / 8.00G / 9.00G | 6.20G / +2.00G | M1:138G / - | 2030 / 685 / 4412 / 2438 | 2370 | 1 / 0 / 188 | 12-23 13:02 |
+| PRAGMATA | 2 | handheld | prov | 5.00G / 4.38G / 9.00G | 0.12G / +6.77G | - / - | 3825 / 2960 / 2667 / 2833 | 177 | 11 / 0 / 0 | 12-23 13:03 |
+| Cyberpunk 2077 | 2 | handheld | prov | 5.00G / 4.38G / 9.00G | - / +6.28G | - / - | 4964 / 3733 / 8543 / 3630 | 95 | 281 / 46 / 3906 | 12-23 13:02 |
+| Donkey Kong Bananza | 2 | handheld | repo | 9.75G / 256M / 9.00G | 8.94G / - | - / - | 2061 / 385 / 1894 / 1306 | 468 | 10 / 0 / 274 | 12-23 13:03 |
+| Splatoon Raiders | 2 | handheld | repo | 21.25G / 16.00G / 9.00G | 2.61G / +2.50G | - / - | 2303 / 605 / 4092 / 3141 | 4563 | 14 / 0 / 1 | 12-23 13:02 |
+| Mario Kart World | 2 | unknown | repo | 12.50G / 4.00G / 9.00G | 7.47G / +1.00G | - / - | - / - / 7617 / 7169 | 4923 | 5493 / 0 / 298 | 12-22 20:52 |
+| Kirby Air Riders | 2 | handheld | prov | 21.25G / 16.00G / 9.00G | - / +2.27G | - / - | 2468 / 610 / 2600 / 1384 | 82 | 4 / 0 / 0 | 12-23 13:01 |
+| Orbitals | 2 | handheld | prov | 5.00G / 4.38G / 9.00G | - / +0.25G | - / - | 1723 / 131 / 1361 / 430 | 73 | 0 / 0 / 0 | 12-23 13:03 |
+| XCDE S2 | 2 | handheld | prov | 5.00G / 4.38G / 9.00G | - / +8.75G | - / - | 4248 / 2215 / 3111 / 2403 | 154 | 2853 / 0 / 239 | 12-22 17:07 |
+| Red Dead Redemption | 2 | handheld | prov | 8.75G / 256M / 9.00G | 7.76G / - | - / - | 3326 / 2199 / 3087 / 2765 | 345 | 3195 / 0 / 35610 | 12-21 23:51 |
+| FE Fortune's Weave | 2 | handheld | repo | 21.25G / 16.00G / 9.00G | - / +8.94G | - / - | 4570 / 2329 / 6240 / 4318 | 788 | 1149 / 0 / 30824 | 12-21 23:22 |
+| Star Fox | 2 | handheld | repo | 21.25G / 16.00G / 9.00G | - / +6.76G | - / - | 4399 / 2466 / 8418 / 4274 | 77 | cpu_wr:4 | 12-23 12:52 |
+| Fast Fusion | 2 | handheld | prov | 9.75G / 256M / 9.00G | 8.94G / - | - / - | 7389 / 4979 / 5625 / 5154 | 19 | - | 12-23 12:56 |
+| Metroid Prime 4 | 1 | docked | prov | 4.00G / 256M / 3.21G | 3.14G / - | - / - | 3189 / 1395 / 3617 / 1779 | 135 | 473 / 6500 / 0 | 12-23 13:01 |
+| Zelda: TotK | 1 | handheld | repo | 5.00G / 2.38G / 3.21G | 2.09G / +0.27G | - / - | 2967 / 1079 / 2674 / 1504 | 1569 | 460 / 9 / 5575 | 12-21 15:07 |
+| Pikmin 4 | 1 | unknown | repo | 5.00G / 4.38G / 3.21G | 0.01G / +1.00G | - / - | 3055 / 1335 / 3195 / 1342 | 222 | 3 / 991 / 0 | 12-23 01:48 |
+| Bayonetta 3 | 1 | handheld | repo | 4.00G / 256M / 3.21G | 3.09G / - | - / - | - / - / 2177 / 3448 | 8 | 851 / 2400 / 49 | 12-22 17:11 |
+| Luigi's Mansion 3 | 1 | unknown | repo | 4.00G / 256M / 3.21G | 2.94G / - | - / - | 2996 / 1425 / 2985 / 1426 | 13 | 0 / 0 / 0 | 12-23 01:11 |
+| DOOM: Eternal | 1 | handheld | prov | 5.00G / 4.38G / 3.21G | - / +2.75G | - / - | 5497 / 3051 / 5907 / 3124 | 361 | cpu_wr:4 | 12-22 21:16 |
+| Monster Hunter Rise | 1 | handheld | repo | 4.00G / 256M / 3.21G | 2.88G / - | - / virt:1 | - / - / 3363 / 1958 | 239 | 1737 / 291 / 8 | 12-22 17:17 |
+| NieR:Automata | 1 | handheld | repo | 5.00G / 4.38G / 3.21G | - / +2.95G | - / - | 3889 / 1779 / 2011 / 2303 | 32 | 475 / 21 / 19 | 12-22 00:05 |
 
 ## 2. Texture UMA, Upload, Fault & RT Bandwidth Hotspots (`frames.tsv` steady-state med / mean)
 
 | Game | Frames (SS?) | `@upload_ms` (med/mean) | `@upload_gpu_ms` (med/mean) | `@reuploads` (med/mean) | `@faults` (med/mean) | `@mprotect_ms` / `pages` (mean) | `@rt_load` / `store` MB (med) | `@passes` / `@draws` (med) | Alias / CPU-wr / GMem Log Signals |
 |---|---|---|---|---|---|---|---|---|---|
 | OoT | 2439 (SS) | 0.00/0.08 | 0.00/0.03 | 0.0/0.0 | 0.0/0.1 | 0.00 / 22 | 326.9 / 281.5 | 126 / 2212 | cpu_tex_wr=4, multi_tex=1 (+4, 2M), gmem_pools=1912, stage_swap=1 |
-| PRAGMATA | 3602 (SS) | 0.00/0.03 | 0.00/0.01 | 0.0/0.0 | 0.0/0.3 | 0.00 / 6 | 78.7 / 71.6 | 45 / 365 | cpu_tex_wr=4, multi_tex=2 (+2, 1M), gmem_pools=28 |
+| PRAGMATA | 3647 (SS) | 0.00/0.05 | 0.00/0.01 | 0.0/0.0 | 0.0/0.3 | 0.00 / 5 | 68.5 / 65.9 | 32 / 352 | cpu_tex_wr=4, multi_tex=2 (+2, 1M), gmem_pools=28 |
 | Cyberpunk 2077 | 5599 (SS) | 0.00/0.10 | 0.00/0.27 | 0.0/0.2 | 2.0/11.7 | 0.06 / 39 | 130.8 / 124.4 | 104 / 2294 | cpu_tex_wr=4, multi_tex=63 (+263, 415M), gmem_pools=73, stage_swap=4 |
 | Donkey Kong Bananza | 3408 (SS) | 0.00/0.01 | 0.00/0.00 | 0.0/0.0 | 0.0/0.7 | 0.00 / 5 | 147.5 / 175.0 | 86 / 8389 | cpu_tex_wr=4, multi_tex=2 (+8, 0M), gmem_pools=2291 |
 | Splatoon Raiders | 3404 (SS) | 0.00/0.07 | 0.00/0.19 | 0.0/0.0 | 0.0/0.5 | 0.01 / 25 | 212.8 / 197.9 | 66 / 1502 | multi_tex=0 (+0, 0M), gmem_pools=345 |
@@ -106,7 +106,7 @@ Mined 21 target titles (13 Switch 2, 8 Switch 1; 7 with live `restop` breakdown)
 ## 5. Mined Source Paths & Profile Memory Keys
 
 - **OoT** (`0400486024DEC000`): profile `/Volumes/2TB/nxnative-external/t401-runs/oot/profile/0400486024DEC000/game.tsv` (extra keys: none) | log: `/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/oot_0400486024DEC000/game.log` | frames: `/Users/d/Games/OOT/0400486024DEC000-work/runs/t182-stage-narrow-ab/frames.tsv`
-- **PRAGMATA** (`0400C76024710000`): profile `/Volumes/2TB/nxnative-external/t401-runs/pragmata/profile/0400C76024710000/game.tsv` (extra keys: none) | log: `/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/pragmata_0400C76024710000/game.log` | frames: `/Users/d/Games/OOT/0400486024DEC000-work/runs/p12-prag-ov-warm-B-20261223-130343/frames.tsv`
+- **PRAGMATA** (`0400C76024710000`): profile `/Volumes/2TB/nxnative-external/t401-runs/pragmata/profile/0400C76024710000/game.tsv` (extra keys: none) | log: `/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/pragmata_0400C76024710000/game.log` | frames: `/Users/d/Games/OOT/0400486024DEC000-work/runs/p12-prag-ov-B1-20261223-130343/frames.tsv`
 - **Cyberpunk 2077** (`0400DDB020648000`): profile `/Volumes/2TB/nxnative-external/Cyberpunk 2077/mac-main5d4_build/profile/0400DDB020648000/game.tsv` (extra keys: none) | log: `/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/cyberpunk-2077_0400DDB020648000/game.log` | frames: `/Users/d/Games/OOT/0400486024DEC000-work/scratch/ab-cp2077-rp-hoist-direct-20261222/frames.tsv`
 - **Donkey Kong Bananza** (`040074A01BF12000`): profile `/Users/d/GitHub/nxnative/dm/games/040074A01BF12000/game.tsv` (extra keys: none) | log: `/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/dkb_040074A01BF12000/game.log` | frames: `/Users/d/Games/OOT/0400486024DEC000-work/scratch/dk-shfl-14a8aaf3-ab/runs/B2/frames.tsv`
 - **Splatoon Raiders** (`0400380020056000`): profile `/Users/d/GitHub/nxnative/dm/games/0400380020056000/game.tsv` (extra keys: none) | log: `/Users/d/Games/OOT/0400486024DEC000-work/runs/mem-census-pass2-20261223/splatoon-raiders_0400380020056000/game.log` | frames: `/Users/d/Games/OOT/0400486024DEC000-work/runs/t456-t457-sr-ab-1222-2347/t457/frames.tsv`

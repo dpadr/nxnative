@@ -388,10 +388,97 @@ def parse_restop_object_line(line: str) -> dict[str, Any] | None:
     return None
 
 
+def detect_opmode(
+    capture_dir: Path | None = None,
+    log_path: Path | None = None,
+    scene: str = "",
+) -> str:
+    """Detect Switch operation mode ('handheld' | 'docked' | 'unknown')."""
+    dirs: list[Path] = []
+    if capture_dir is not None:
+        dirs.append(capture_dir)
+    elif log_path is not None:
+        dirs.append(log_path.parent)
+
+    re_opmode = re.compile(r"\bDM_OPMODE\s*[=\t]\s*[\"']?([01])\b")
+    re_docked = re.compile(r"\bDM_DOCKED\s*[=\t]\s*[\"']?([01])\b")
+    re_op_txt = re.compile(r"operation mode\s*[:=]\s*(docked|console|handheld)\b", re.IGNORECASE)
+
+    for d in dirs:
+        for fname in ("launch.txt", "run.env", "env.txt", "settings.env"):
+            fp = d / fname
+            if not fp.is_file():
+                continue
+            try:
+                txt = fp.read_text(encoding="utf-8", errors="replace")[:8192]
+            except OSError:
+                continue
+            m = re_opmode.search(txt)
+            if m:
+                return "docked" if m.group(1) == "1" else "handheld"
+            m = re_docked.search(txt)
+            if m:
+                return "docked" if m.group(1) == "1" else "handheld"
+            m = re_op_txt.search(txt)
+            if m:
+                return "handheld" if m.group(1).lower() == "handheld" else "docked"
+            if re.search(r"\bDocked\b", txt):
+                return "docked"
+            if re.search(r"\bHandheld\b", txt):
+                return "handheld"
+
+    if log_path is not None and log_path.is_file():
+        try:
+            with log_path.open("r", encoding="utf-8", errors="replace") as f:
+                for i, line in enumerate(f):
+                    if i >= 400:
+                        break
+                    if (
+                        "turns it off" in line
+                        or "turns them on" in line
+                        or "overrides" in line
+                        or "hid supported controller" in line
+                    ):
+                        continue
+                    m = re_opmode.search(line)
+                    if m:
+                        return "docked" if m.group(1) == "1" else "handheld"
+                    m = re_docked.search(line)
+                    if m:
+                        return "docked" if m.group(1) == "1" else "handheld"
+                    m = re_op_txt.search(line)
+                    if m:
+                        return "handheld" if m.group(1).lower() == "handheld" else "docked"
+                    if "launcher:" in line:
+                        low = line.lower()
+                        if "docked" in low:
+                            return "docked"
+                        if "handheld" in low:
+                            return "handheld"
+                    if "player 1 (npad handheld)" in line:
+                        return "handheld"
+                    if "player 1 (npad No1)" in line or "player 1 (npad 1)" in line:
+                        return "docked"
+                    if re.search(r"\bDocked\b", line):
+                        return "docked"
+                    if re.search(r"\bHandheld\b", line):
+                        return "handheld"
+        except OSError:
+            pass
+
+    hints = " ".join(x for x in (scene, dirs[0].name if dirs else "") if x).lower()
+    if "docked" in hints:
+        return "docked"
+    if "handheld" in hints:
+        return "handheld"
+    return "unknown"
+
+
 def parse_game_log(path: Path) -> dict[str, Any]:
     st = path.stat()
     d: dict[str, Any] = {
         "path": str(path),
+        "opmode": detect_opmode(capture_dir=path.parent, log_path=path),
         "mtime": time.strftime("%m-%d %H:%M", time.localtime(st.st_mtime)),
         "size_mb": round(st.st_size / (1024 * 1024), 2),
         "heap_gb": None,
@@ -968,11 +1055,12 @@ def render_markdown(rows: list[dict[str, Any]], title: str) -> str:
     # Table 1: Static Profile + Live Memory & Residency
     lines.append("## 1. Static Memory Layout & Live Log Residency Summary")
     lines.append("")
-    lines.append("| Game | Sw | Profile | Reserve / Alias / Pool | Heap / Alias Mapped | Mode1 / Virt | Peak Wired / ResSet / Resident / GPU Alloc (MB) | Pools | Pkg Uploads (1st / Reup / Beside) | Log Date |")
-    lines.append("|---|---:|---|---|---|---|---|---:|---|---|")
+    lines.append("| Game | Sw | Opmode | Profile | Reserve / Alias / Pool | Heap / Alias Mapped | Mode1 / Virt | Peak Wired / ResSet / Resident / GPU Alloc (MB) | Pools | Pkg Uploads (1st / Reup / Beside) | Log Date |")
+    lines.append("|---|---:|---|---|---|---|---|---|---:|---|---|")
     for r in rows:
         t = r["tsv"]
         l = r["log"]
+        opmode = r.get("opmode") or (l.get("opmode") if l else None) or "unknown"
         layout = f"{fmt_bytes_hex(t['mem_reserve'])} / {fmt_bytes_hex(t['mem_alias'])} / {fmt_bytes_hex(t['app_pool'])}"
         if l:
             hp = f"{l['heap_gb']:.2f}G" if l["heap_gb"] is not None else "-"
@@ -996,7 +1084,7 @@ def render_markdown(rows: list[dict[str, Any]], title: str) -> str:
             ldate = l["mtime"]
         else:
             heap_al = m1_v = mem_s = pools_s = pkg_s = ldate = "-"
-        lines.append(f"| {r['name']} | {r['sw']} | {r['tsv_src']} | {layout} | {heap_al} | {m1_v} | {mem_s} | {pools_s} | {pkg_s} | {ldate} |")
+        lines.append(f"| {r['name']} | {r['sw']} | {opmode} | {r['tsv_src']} | {layout} | {heap_al} | {m1_v} | {mem_s} | {pools_s} | {pkg_s} | {ldate} |")
     lines.append("")
 
     # Table 2: Upload, Aliasing, Faults & Frame Hotspots from frames.tsv + game.log
@@ -1227,10 +1315,14 @@ def build_census(
                 best_fr = fd
 
         ready = check_pass2_readiness(tid, lib_info, repo=repo, ext=ext)
+        opmode = (merged_log.get("opmode") if merged_log else None) or "unknown"
+        if opmode == "unknown" and best_fr:
+            opmode = detect_opmode(capture_dir=Path(best_fr["path"]).parent)
         rows.append({
             "tid": tid,
             "name": name,
             "sw": sw,
+            "opmode": opmode,
             "tsv_src": tsv_src,
             "tsv_path": str(tsv_path) if tsv_path else "-",
             "tsv": tsv,
