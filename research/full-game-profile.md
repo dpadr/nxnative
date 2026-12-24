@@ -17,7 +17,9 @@ Capture **all** fast runtime diagnostics from a single representative **gameplay
 - **Switch 2 (`0400*`)**: default **Handheld (`DM_OPMODE=0`)** for 16 GB memory safety (add a separate Docked capture when investigating Docked GPU limits).
 - **Clean Replay/Frame settings**:
   - `DM_NVN_ENC_THREAD=1`, `DM_NVN_SUB_MERGE=1`, `DM_PSO_PREPARE=1`, `DM_FPS_TARGET=60`, `DM_FPS_HOLD=off`, `DM_FRAMEGEN=0`, `DM_PRESENT_LINK=0`, `DM_DYNAMIC_RESOLUTION=0`.
-  - **Do NOT set `DM_NVN_COUNT=1`** during a `sample.txt` run (it perturbs CPU/frame timing); use `DM_NVN_TSV=<out>/frames.tsv` with `DM_NVN_TSV_CALLS=0` instead.
+  - **Timing vs. Passdump NVN call counts:**
+    - During a timed `sample.txt` / A/B run, keep `DM_NVN_COUNT=0` (`DM_NVN_TSV=<out>/frames.tsv` with `DM_NVN_TSV_CALLS=0`) so counting trampolines do not perturb CPU/frame timing.
+    - **For passdump captures (`DM_NVN_PASSDUMP`), enable `DM_NVN_COUNT=1` and `DM_NVN_TSV=<out>/frames.tsv` (default `DM_NVN_TSV_CALLS=1`) by default** so every passdump records `[dm] [nvn]` API counts (`CommandBufferBeginRecording`, `CommandBufferCallCommands`, `Draw*`, `Bind*`, `ReportCounter`, etc.) in `game.log` and `frames.tsv`.
   - Record host git SHA, `DMSH_CHAIN`, host device (`sysctl -n machdep.cpu.brand_string hw.model hw.memsize`), and active `DM_*` flags in `<out>/launch.txt`.
 
 ### Required Runtime Outputs
@@ -27,7 +29,7 @@ Capture **all** fast runtime diagnostics from a single representative **gameplay
 | **Route & Starting Save** | `gameplay.keys`, `README.md`, `save_gameplay/` | `DM_REC=<out>/gameplay.keys` + copy starting save from before the run + document scene/location in `README.md` | Deterministic unattended A/B replays & regressions |
 | **Frame & GPU Timing** | `frames.tsv`, `gpustate.tsv`, `thermlog.tsv`, `game.log` | `DM_NVN_TSV` + `gpustate` (1 Hz) + `thermlog.py` (1 Hz) | `@frame_ms`, `@gpu_ms`, `@sub_cpu_ms`, `@sub_instr`, `@passes`, `@rt_load_mb`/`@rt_store_mb`, GPU MHz, P-states, thermal throttling |
 | **CPU Profile** | `sample.txt` | `/usr/bin/sample <pid> 15 1 -file <out>/sample.txt` during steady gameplay (**before** triggering `passdump 1`!) | Host/replay CPU hotspots (`nq_worker` vs `dm-encode` split, PSO lookup, UBO/barrier overhead) |
-| **Render-Pass Graph** | `cb/` + `[pass]` lines in `game.log` | `DM_NVN_PASSDUMP_ALL=1`, `DM_NVN_CBDUMP=<out>/cb`, `echo 'passdump 1' >> <out>/ctl.txt` (after `sample.txt`) | Per-pass RT load/store MB, pass splits, `RP_HOIST` / `RT_TEXU` / `RT_SUB_DEPTH` / `UNBIND_DEFER` / `DeadLoad` opportunities |
+| **Render-Pass Graph & NVN Call Counts** | `cb/`, `frames.tsv`, `[pass]` + `[dm] [nvn]` lines in `game.log` | `DM_NVN_PASSDUMP_ALL=1`, `DM_NVN_CBDUMP=<out>/cb`, **`DM_NVN_COUNT=1`**, **`DM_NVN_TSV=<out>/frames.tsv`** (on by default for standalone passdumps; keep `DM_NVN_TSV_CALLS=0` only during `sample.txt`), `echo 'passdump 1' >> <out>/ctl.txt` | Per-pass RT load/store MB, pass splits, `RP_HOIST` / `RT_TEXU` / `RT_SUB_DEPTH` / `UNBIND_DEFER` / `DeadLoad`, plus NVN call counts (`CallCommands` vs `BeginRecording`, draws, binds, queries) |
 | **Memory Footprint & `restop`** | `game.log` memory lines + `restop` snapshot | Built-in `[nvn-mtl] memory up to frame ...` & `[nvn] on-screen ... footprint`, plus `echo 'restop' >> <out>/ctl.txt` | Memory headroom, swap pressure, residency-set / pool bloat |
 | **PSO Archive & Shader Hotset** | `pso_archive/`, `pso_record.tsv`, `pso_user.tsv`, hotset keys + scene location | `DM_PSO_ARCHIVE`, `DM_PSO_RECORD`, `DM_PSO_USER` + record the top hot shader keys and scene/location for the captured run | Warm zero-compile A/Bs (`[PSO-CHECK:CLEAN]`) and per-scene hotset for `fsbench` / `shaderstats` / `sm86` |
 
