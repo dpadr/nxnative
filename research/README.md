@@ -25,6 +25,7 @@ Each folder has its own README and tests (`python3 research/<tool>/tests/test_*.
 | How hard the GPU worked, at what clock, power and heat, and what else was going on | [gpustate](gpustate/README.md) | run folder + Metal System Trace |
 | Where the process's memory is, and what the pager or residency sets cost | [memstats](memstats/README.md) | run folder |
 | How memory layout, residency sets, texture aliasing, and uploads compare across games | [mem-census](mem-census/README.md) | `game.tsv` + `game.log` / `frames.tsv` |
+| What the single-game ceiling looks like (per-game/per-engine shader, frame, and command-stream profiles) | [profiles](profiles/README.md) | passdumps, shader libraries, `fsbench`, live A/Bs |
 | Which files are taking the disk space | [diskscan](diskscan/README.md) | folders you name |
 
 ## How they fit together
