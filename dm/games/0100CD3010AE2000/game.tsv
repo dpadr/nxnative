@@ -3,6 +3,9 @@
 
 title_id	0100CD3010AE2000
 program_id	0100CD3010AE2000
+engine	Saber's CryEngine port
+render_style	deferred
+render_style_source	pso_mrt
 name	Crysis 3 Remastered
 ipa	Crysis3Remastered.ipa
 app_category	public.app-category.games

@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010069C01AB82000
 program_id	010069C01AB82000
+engine	Unreal Engine 4.27
+render_style	deferred
+render_style_source	pso_mrt
 name	SHIN MEGAMI TENSEI V: Vengeance
 ipa	ShinMegamiTenseiVVengeance.ipa
 app_category	public.app-category.games

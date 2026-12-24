@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	01001920156C2000
 program_id	01001920156C2000
+engine	Yamaneko, DXVK 1.9.1
 
 # ---- App ----
 name	The Legend of Heroes: Trails from Zero

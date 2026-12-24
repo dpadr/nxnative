@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	01006D00241E6000
 program_id	01006D00241E6000
+engine	W4 Games' Godot 4.6.2, .NET NativeAOT, FMOD
 
 # ---- App ----
 name	Unrailed 2: Back on Track

@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01006CB010840000
 program_id	01006CB010840000
+engine	Unreal Engine 4.24
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Oceanhorn 2: Knights of the Lost Realm

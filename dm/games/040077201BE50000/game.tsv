@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	040077201BE50000
 program_id	040077201BE50000
+engine	Its own engine (`phx`, `Aurora`)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Kirby Air Riders

@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	0100DD300CF3A000
 program_id	0100DD300CF3A000
+engine	FNA / .NET NativeAOT, SDL GPU
 
 # ---- App ----
 name	Timespinner

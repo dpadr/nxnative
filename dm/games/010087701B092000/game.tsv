@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010087701B092000
 program_id	010087701B092000
+engine	Unity 2021.3.23f1 IL2CPP, CRIWARE, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Persona 5 Tactica

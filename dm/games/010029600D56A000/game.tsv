@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	010029600D56A000
 program_id	010029600D56A000
+engine	GameMaker, NintendoSDK_movie
 name	Katana ZERO
 ipa	KatanaZero.ipa
 app_category	public.app-category.games

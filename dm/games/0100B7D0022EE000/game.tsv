@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100B7D0022EE000
 program_id	0100B7D0022EE000
+engine	Native C++, GLSLC, NintendoSDK_movie
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Cave Story+

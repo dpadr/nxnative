@@ -1,6 +1,9 @@
 # Ni no Kuni Wrath of the White Witch, Switch 1.0.2, SDK 9.3.1.
 title_id	0100E5600D446000
 program_id	0100E5600D446000
+engine	Level-5 / Engine Software (ARM32)
+render_style	forward
+render_style_source	pso_mrt
 arch	32
 
 name	Ni no Kuni Wrath of the White Witch

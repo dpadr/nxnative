@@ -2,6 +2,9 @@
 
 title_id	0100DA70186D4000
 program_id	0100DA70186D4000
+engine	Unreal Engine 4.27.2, PhysX 3.4.0
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 name	Pinball FX
 ipa	PinballFx.ipa

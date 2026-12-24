@@ -6,6 +6,7 @@
 # ---- Identity ----
 title_id	010051D00E3A4000
 program_id	010051D00E3A4000
+engine	Hakama / Marvelous (32-bit ARM)
 arch	32
 
 # ---- App ----

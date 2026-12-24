@@ -2,6 +2,9 @@
 
 title_id	0100CFD00AFDE000
 program_id	0100CFD00AFDE000
+engine	HAMSTER’s ACA NEOGEO emulator
+render_style	2d
+render_style_source	pso_mrt
 name	ACA NEOGEO THE KING OF FIGHTERS 2002
 ipa	AcaNeogeoTheKingOfFighters2002.ipa
 app_category	public.app-category.games

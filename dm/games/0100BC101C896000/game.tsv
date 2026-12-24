@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	0100BC101C896000
 program_id	0100BC101C896000
+engine	Custom engine
 
 # ---- App ----
 name	Tomb Raider IV-VI Remastered

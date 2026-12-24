@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	0100A5B00BDC6000
 program_id	0100A5B00BDC6000
+engine	BaseEngine
 
 # ---- App ----
 name	FINAL FANTASY VII

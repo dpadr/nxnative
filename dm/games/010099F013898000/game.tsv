@@ -1,6 +1,9 @@
 # World War Z 1.0.8, Nintendo SDK 10.4.1, NVN.
 title_id	010099F013898000
 program_id	010099F013898000
+engine	Saber's engine, Havok, FMOD
+render_style	visbuf
+render_style_source	readme
 name	World War Z
 ipa	WorldWarZ.ipa
 app_category	public.app-category.games

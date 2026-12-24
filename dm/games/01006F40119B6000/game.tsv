@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01006F40119B6000
 program_id	01006F40119B6000
+engine	Unity 2019.3.15f1 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Cultist Simulator: Initiate Edition

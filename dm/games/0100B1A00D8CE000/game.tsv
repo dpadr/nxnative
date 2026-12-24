@@ -2,6 +2,9 @@
 
 title_id	0100B1A00D8CE000
 program_id	0100B1A00D8CE000
+engine	id Tech 7, Havok, Wwise, Bink 2
+render_style	deferred
+render_style_source	readme
 name	DOOM: Eternal
 ipa	DoomEternal.ipa
 app_category	public.app-category.games

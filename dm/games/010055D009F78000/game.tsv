@@ -7,6 +7,9 @@
 # ---- Identity ----
 title_id	010055D009F78000
 program_id	010055D009F78000
+engine	Koei Tecmo's KTGL
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	Fire Emblem: Three Houses

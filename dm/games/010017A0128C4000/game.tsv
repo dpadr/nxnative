@@ -1,6 +1,9 @@
 # JoJo's Bizarre Adventure: All-Star Battle R 2.3.3, Nintendo SDK 13.3.2.
 title_id	010017A0128C4000
 program_id	010017A0128C4000
+engine	CyberConnect2, CRIWARE
+render_style	deferred_2rt
+render_style_source	pso_mrt
 name	JoJo's Bizarre Adventure: All-Star Battle R
 ipa	JoJosBizarreAdventureAllStarBattleR.ipa
 app_category	public.app-category.games

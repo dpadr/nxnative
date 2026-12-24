@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	01008CB0156BC000
 program_id	01008CB0156BC000
+engine	PhyreEngine (PH3 Switch port)
 
 # ---- App ----
 name	The Legend of Heroes: Trails into Reverie

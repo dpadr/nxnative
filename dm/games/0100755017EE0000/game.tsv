@@ -1,6 +1,9 @@
 # FANTASY LIFE i: The Girl Who Steals Time 2.1.2 (v786432), Unreal Engine 5, Nintendo SDK 18.3.7, NVN, CRIWARE, EOS/KITT.
 title_id	0100755017EE0000
 program_id	0100755017EE0000
+engine	Unreal Engine 5, CRIWARE, EOS
+render_style	deferred
+render_style_source	pso_mrt
 name	FANTASY LIFE i: The Girl Who Steals Time
 ipa	FantasyLifeITheGirlWhoStealsTime.ipa
 app_category	public.app-category.games

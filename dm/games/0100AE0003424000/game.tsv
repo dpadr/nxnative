@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100AE0003424000
 program_id	0100AE0003424000
+engine	WayForward's engine, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Shantae: Half-Genie Hero

@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	04007EF01F8AE000
 program_id	04007EF01F8AE000
+engine	Intelligent Systems' engine, NintendoWare
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	Fire Emblem Fortune's Weave

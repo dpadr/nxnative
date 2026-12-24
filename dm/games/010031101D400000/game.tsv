@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	010031101D400000
 program_id	010031101D400000
+engine	Unity 2022.3.61f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Shantae Advance: Risky Revolution

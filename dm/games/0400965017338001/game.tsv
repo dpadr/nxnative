@@ -6,6 +6,9 @@
 title_id	0400965017338001
 program_id	0400965017338001
 program_of	0100965017338000
+engine	NintendoWare Bezel Engine 2.9 ([Switch 2 Edition + Jamboree TV](0400965017338001/README.md))
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Super Mario Party Jamboree – Nintendo Switch 2 Edition + Jamboree TV

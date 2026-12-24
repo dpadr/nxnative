@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	010096F00FF22000
 program_id	010096F00FF22000
+engine	Unreal Engine 3 (package version 884), Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Borderlands 2: Game of the Year Edition

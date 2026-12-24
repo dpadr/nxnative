@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010037C022390000
 program_id	010037C022390000
+engine	IO Interactive's Glacier 2 (Feral Interactive), FMOD
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Hitman: Absolution

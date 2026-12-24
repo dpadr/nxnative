@@ -1,6 +1,7 @@
 # Shovel Knight Dig 2.0.3, Unity 2021.3.4f1, Nintendo SDK 14.3.0, NVN 55.15.
 title_id	0100B62017E68000
 program_id	0100B62017E68000
+engine	Unity 2021.3.4f1 IL2CPP, FMOD
 name	Shovel Knight Dig
 ipa	ShovelKnightDig.ipa
 app_category	public.app-category.games

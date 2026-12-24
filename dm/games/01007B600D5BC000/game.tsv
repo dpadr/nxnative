@@ -3,6 +3,9 @@
 
 title_id	01007B600D5BC000
 program_id	01007B600D5BC000
+engine	Capcom's DMC3 engine, FMOD
+render_style	2d
+render_style_source	pso_mrt
 
 name	Devil May Cry 3 Special Edition
 ipa	DevilMayCry3SpecialEdition.ipa

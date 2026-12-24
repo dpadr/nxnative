@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100DC60167B4000
 program_id	0100DC60167B4000
+engine	Capcom's RE Engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Capcom Arcade 2nd Stadium

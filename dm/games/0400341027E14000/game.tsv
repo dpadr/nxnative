@@ -3,6 +3,9 @@
 
 title_id	0400341027E14000
 program_id	0400341027E14000
+engine	Unreal Engine 4.26.2, Bink 2
+render_style	deferred
+render_style_source	pso_mrt
 name	Stellar Blade Complete Edition
 ipa	StellarBladeCompleteEdition.ipa
 app_category	public.app-category.action-games

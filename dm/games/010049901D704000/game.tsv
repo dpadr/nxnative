@@ -4,6 +4,9 @@
 # docs/reference/memory.md "Size-class alignment doubles Unity's regions".
 title_id	010049901D704000
 program_id	010049901D704000
+engine	Unity 2021.3.18f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 name	Shin chan: Shiro and the Coal Town
 ipa	ShinChanShiroAndTheCoalTown.ipa

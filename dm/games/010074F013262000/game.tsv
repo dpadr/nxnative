@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010074F013262000
 program_id	010074F013262000
+engine	Monolith's engine
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	Xenoblade Chronicles 3

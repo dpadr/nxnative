@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	01004200189F4000
 program_id	01004200189F4000
+engine	Wube Software's engine, SDL
 
 # ---- App ----
 name	Factorio

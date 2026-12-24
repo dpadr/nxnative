@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	04008BE0262BC000
 program_id	04008BE0262BC000
+engine	Unreal Engine 4.26.1, NintendoSDK_movie
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	FINAL FANTASY VII REBIRTH

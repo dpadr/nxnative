@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01002AF014F4C000
 program_id	01002AF014F4C000
+engine	Team Ninja's KTGL, KTSL
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	NINJA GAIDEN 3: Razor's Edge

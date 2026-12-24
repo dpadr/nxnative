@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	010036F01AE9E000
 program_id	010036F01AE9E000
+engine	Unity 2021.3.23f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Pentiment

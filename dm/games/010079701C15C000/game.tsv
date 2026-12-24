@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	010079701C15C000
 program_id	010079701C15C000
+engine	Core Engine, SDL2
 name	Eigengrau
 ipa	Eigengrau.ipa
 app_category	public.app-category.games

@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	010042C011476000
 program_id	010042C011476000
+engine	FNA / .NET NativeAOT, FNA3D, FMOD
 
 # ---- App ----
 name	Unrailed!

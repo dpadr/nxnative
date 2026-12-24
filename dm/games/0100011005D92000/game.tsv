@@ -2,6 +2,9 @@
 
 title_id	0100011005D92000
 program_id	0100011005D92000
+engine	Telltale Tool, FMOD
+render_style	deferred_2rt
+render_style_source	pso_mrt
 name	Batman - The Telltale Series
 ipa	BatmanTheTelltaleSeries.ipa
 app_category	public.app-category.games

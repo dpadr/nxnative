@@ -1,6 +1,9 @@
 # Grand Theft Auto: San Andreas – The Definitive Edition 1.0.8, Unreal Engine 4.26, Nintendo SDK 10.4.1, NVN 53.313.
 title_id	010065A014024000
 program_id	010065A014024000
+engine	Unreal Engine 4.26, NintendoSDK_movie
+render_style	deferred
+render_style_source	pso_mrt
 name	Grand Theft Auto: San Andreas – The Definitive Edition
 ipa	GrandTheftAutoSanAndreasTheDefinitiveEdition.ipa
 app_category	public.app-category.games

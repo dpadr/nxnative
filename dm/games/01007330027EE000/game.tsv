@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01007330027EE000
 program_id	01007330027EE000
+engine	Capcom's MT Framework
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	ULTRA STREET FIGHTER II: The Final Challengers

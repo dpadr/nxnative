@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	01006C300E9F0000
 program_id	01006C300E9F0000
+engine	Unreal Engine 4.18
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	DRAGON QUEST XI S: Echoes of an Elusive Age – Definitive Edition

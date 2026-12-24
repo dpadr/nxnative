@@ -1,6 +1,7 @@
 # Baten Kaitos I & II HD Remaster 1.0.3, program 0 (the collection launcher).
 title_id	0100C07018CA6000
 program_id	0100C07018CA6000
+engine	Unity 2021.3.27f1 IL2CPP (launcher, [Baten Kaitos I](0100C07018CA6001/README.md), [Baten Kaitos II](0100C07018CA6002/README.md))
 name	Baten Kaitos I & II HD Remaster
 ipa	BatenKaitosHdRemaster.ipa
 app_category	public.app-category.games

@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01004AD014BF0000
 program_id	01004AD014BF0000
+engine	Hedgehog Engine 2, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Sonic Frontiers

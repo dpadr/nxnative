@@ -1,6 +1,9 @@
 # Pokémon: Let's Go, Pikachu! 1.0.2, Game Freak's engine, Nintendo SDK 5.4.151 and NVN.
 title_id	010003F003A34000
 program_id	010003F003A34000
+engine	Game Freak's engine
+render_style	forward
+render_style_source	pso_mrt
 name	Pokémon: Let's Go, Pikachu!
 ipa	PokMonLetsGoPikachu.ipa
 app_category	public.app-category.role-playing-games

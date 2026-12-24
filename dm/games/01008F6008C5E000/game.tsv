@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	01008F6008C5E000
 program_id	01008F6008C5E000
+engine	Game Freak's Trinity engine
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Pokémon Violet

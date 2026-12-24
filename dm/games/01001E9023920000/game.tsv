@@ -2,6 +2,9 @@
 # Shares Nihon Falcom's SORA engine and subsdk0 / sdk builds with the international release (01002C9022770000), under its own title ID and main build.
 title_id	01001E9023920000
 program_id	01001E9023920000
+engine	Nihon Falcom's SORA engine
+render_style	deferred
+render_style_source	pso_mrt
 name	Trails in the Sky 1st Chapter (Asia)
 ipa	TrailsInTheSky1stChapterAsia.ipa
 app_category	public.app-category.role-playing-games

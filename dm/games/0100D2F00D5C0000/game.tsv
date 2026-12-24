@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100D2F00D5C0000
 program_id	0100D2F00D5C0000
+engine	sead / agl / gsys, Havok
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Nintendo Switch Sports

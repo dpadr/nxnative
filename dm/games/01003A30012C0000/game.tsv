@@ -2,6 +2,9 @@
 
 title_id	01003A30012C0000
 program_id	01003A30012C0000
+engine	Traveller's Tales' engine
+render_style	2d
+render_style_source	pso_mrt
 name	LEGO® CITY UNDERCOVER
 ipa	LegoCityUndercover.ipa
 app_category	public.app-category.games

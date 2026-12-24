@@ -1,6 +1,7 @@
 # OPUS: The Day We Found Earth, Switch update 3.1.0. Unity 2017.4.27f1, Nintendo SDK 8.2.1.
 title_id	010049C0075F0000
 program_id	010049C0075F0000
+engine	Unity 2017.4.27f1 IL2CPP, FMOD
 name	OPUS: The Day We Found Earth
 ipa	OpusTheDayWeFoundEarth.ipa
 app_category	public.app-category.games

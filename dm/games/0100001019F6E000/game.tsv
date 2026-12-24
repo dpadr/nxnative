@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100001019F6E000
 program_id	0100001019F6E000
+engine	Unreal Engine 4.27, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Horizon Chase 2

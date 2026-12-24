@@ -1,6 +1,9 @@
 # GRID Autosport, Switch update 1.10.1_70328. Nintendo SDK 15.3.2, NVN 55.15.
 title_id	0100DC800A602000
 program_id	0100DC800A602000
+engine	Codemasters' EGO, Wwise
+render_style	forward
+render_style_source	pso_mrt
 name	GRID Autosport
 ipa	GridAutosport.ipa
 app_category	public.app-category.games

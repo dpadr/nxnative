@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	0100EA300DE6E000
 program_id	0100EA300DE6E000
+engine	Unity 2018.3.9f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Réussir : Code de la route

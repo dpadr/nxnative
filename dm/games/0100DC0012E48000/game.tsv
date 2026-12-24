@@ -2,6 +2,9 @@
 
 title_id	0100DC0012E48000
 program_id	0100DC0012E48000
+engine	Bugbear's ROMU engine, Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 name	Wreckfest
 ipa	Wreckfest.ipa

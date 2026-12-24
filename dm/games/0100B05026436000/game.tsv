@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	0100B05026436000
 program_id	0100B05026436000
+engine	GameMaker Studio 2
 name	TetherGeist
 ipa	TetherGeist.ipa
 app_category	public.app-category.games

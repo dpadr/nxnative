@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010051D010FC2000
 program_id	010051D010FC2000
+engine	Level-5's engine, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Yo-kai Gakuen Y: Waiwai Gakuen Seikatsu

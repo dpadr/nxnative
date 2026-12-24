@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	040023502410A000
 program_id	040023502410A000
+engine	Unreal Engine 5, Wwise, Bink 2, Oodle, DLSS
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Cronos: The New Dawn

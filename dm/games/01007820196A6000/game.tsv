@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01007820196A6000
 program_id	01007820196A6000
+engine	Rockstar's RAGE (Double Eleven port)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Red Dead Redemption

@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	01000500296CA000
 program_id	01000500296CA000
+engine	Unity 2022.3.62f3 IL2CPP, FMOD
 
 # ---- App ----
 name	Cubic Cosmos

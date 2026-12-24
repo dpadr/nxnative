@@ -1,6 +1,9 @@
 # Luigi's Mansion 2 HD, 32-bit ARM, NVN
 title_id	010048701995E000
 program_id	010048701995E000
+engine	Next Level Games' engine (ARM32)
+render_style	2d
+render_style_source	pso_mrt
 arch	32
 name	Luigi's Mansion 2 HD
 ipa	LuigisMansion2HD.ipa

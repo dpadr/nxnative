@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	040091C0232EE000
 program_id	040091C0232EE000
+engine	Unreal Engine 4.27.2, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Persona 3 Reload

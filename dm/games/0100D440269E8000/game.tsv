@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100D440269E8000
 program_id	0100D440269E8000
+engine	GIANTS Engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Farming Simulator 26: Nintendo Switch Edition

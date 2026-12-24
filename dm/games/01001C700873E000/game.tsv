@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01001C700873E000
 program_id	01001C700873E000
+engine	Marvelous / Shift engine, CRIWARE, NintendoSDK_movie
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 # ---- App ----
 name	GOD EATER™ 3

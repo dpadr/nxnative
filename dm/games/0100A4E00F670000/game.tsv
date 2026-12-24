@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	0100A4E00F670000
 program_id	0100A4E00F670000
+engine	Turning Wheel's engine, FMOD, EOS
 name	Barony
 ipa	Barony.ipa
 app_category	public.app-category.games

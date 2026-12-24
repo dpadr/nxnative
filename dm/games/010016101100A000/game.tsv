@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	010016101100A000
 program_id	010016101100A000
+engine	Unity 2017.4.33f1 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	The House in Fata Morgana - Dreams of the Revenants Edition

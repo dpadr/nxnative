@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	010035F022078000
 program_id	010035F022078000
+engine	Unreal Engine 5.1.1, CRIWARE
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 # ---- App ----
 # Game name: only a label for profile listings and the Mac window title; the iOS app name is the game name in the base NSP, and the bundle ID comes from the base game title ID (build_ipa.sh / NSP script)

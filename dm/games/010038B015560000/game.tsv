@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	010038B015560000
 program_id	010038B015560000
+engine	Square Enix's engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	FINAL FANTASY TACTICS - The Ivalice Chronicles

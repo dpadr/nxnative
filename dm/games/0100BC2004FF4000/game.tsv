@@ -1,6 +1,7 @@
 # Owlboy, Switch update 1.0.5 (v327680), Nintendo SDK 4.5.0.
 title_id	0100BC2004FF4000
 program_id	0100BC2004FF4000
+engine	MonoGame
 name	Owlboy
 ipa	Owlboy.ipa
 app_category	public.app-category.games

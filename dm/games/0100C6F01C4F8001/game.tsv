@@ -8,6 +8,7 @@ program_id	0100C6F01C4F8001
 # ---- App ----
 # a program of METAL GEAR SOLID: Peace Walker - Master Collection Version (Japan), not a game of its own (dm/games/README.md, programs): packed with it
 program_of	0100C6F01C4F8000
+engine	a launcher (Unity 6000.1.2f1 IL2CPP, FMOD), [Peace Walker HD Edition](0100C6F01C4F8001/README.md) (Konami's PSP/HD engine)
 name	METAL GEAR SOLID: Peace Walker - Master Collection Version (Japan, Game)
 ipa	MetalGearSolidPeaceWalkerMasterCollectionVersionJapanGame.ipa
 app_category	public.app-category.games

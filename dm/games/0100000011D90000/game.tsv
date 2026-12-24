@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100000011D90000
 program_id	0100000011D90000
+engine	Unity 2019.4.27f1 IL2CPP
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Pokémon Brilliant Diamond

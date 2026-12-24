@@ -2,6 +2,9 @@
 
 title_id	010063B012DC6000
 program_id	010063B012DC6000
+engine	Unreal Engine 4.23, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 name	SHIN MEGAMI TENSEI V
 ipa	ShinMegamiTenseiV.ipa
 app_category	public.app-category.games

@@ -1,6 +1,9 @@
 # SONIC PICO PARK 1.0.1a (Switch update v131072).
 title_id	0100A1A029580000
 program_id	0100A1A029580000
+engine	Unity 6.3 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	SONIC PICO PARK
 ipa	SonicPicoPark.ipa
 app_category	public.app-category.games

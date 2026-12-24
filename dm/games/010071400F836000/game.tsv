@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	010071400F836000
 program_id	010071400F836000
+engine	Unity 2019.4.18f1 IL2CPP, CRIWARE
 
 # ---- App ----
 name	Voice of Cards: The Isle Dragon Roars

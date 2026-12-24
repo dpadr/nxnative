@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100B31015AF8000
 program_id	0100B31015AF8000
+engine	Unity 2019.4.29f1 IL2CPP, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Death's Door

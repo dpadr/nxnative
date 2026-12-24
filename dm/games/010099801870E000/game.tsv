@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010099801870E000
 program_id	010099801870E000
+engine	Digital Eclipse's Bakesale Engine
+render_style	forward
+render_style_source	pso_mrt
 name	Atari 50: The Anniversary Celebration
 ipa	Atari50TheAnniversaryCelebration.ipa
 app_category	public.app-category.games

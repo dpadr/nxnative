@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010039301B7E0000
 program_id	010039301B7E0000
+engine	Unreal Engine 4.18.2, trueSKY, CRIWARE, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	ACE COMBAT™7: SKIES UNKNOWN DELUXE EDITION

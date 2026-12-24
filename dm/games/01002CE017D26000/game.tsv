@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	01002CE017D26000
 program_id	01002CE017D26000
+engine	Unity 2019.4.35f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Picross S8

@@ -1,6 +1,9 @@
 # Rune Factory: Guardians of Azuma 1.1.4, Unreal Engine 5.4.4, Nintendo SDK 18.3.1, NVN.
 title_id	01003AF0200B0000
 program_id	01003AF0200B0000
+engine	Unreal Engine 5.4.4, CRIWARE, Bink 2
+render_style	forward
+render_style_source	pso_mrt
 name	Rune Factory: Guardians of Azuma
 ipa	RuneFactoryGuardiansOfAzuma.ipa
 app_category	public.app-category.games

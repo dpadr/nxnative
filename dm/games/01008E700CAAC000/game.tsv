@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	01008E700CAAC000
 program_id	01008E700CAAC000
+engine	Unity 6000.0.58f2 IL2CPP, FMOD
 
 # ---- App ----
 name	Istanbul: Digital Edition

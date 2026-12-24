@@ -3,6 +3,9 @@
 
 title_id	010079400BEE0000
 program_id	010079400BEE0000
+engine	Unity 2017.2.1p3 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 name	The Room
 ipa	TheRoom.ipa
 app_category	public.app-category.puzzle-games

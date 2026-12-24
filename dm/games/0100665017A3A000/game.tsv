@@ -1,6 +1,9 @@
 # The Room 2 1.0.0 (v0), Unity 2020.3.34f1 IL2CPP, FMOD, Nintendo SDK 14.3.0, NVN 55.15.
 title_id	0100665017A3A000
 program_id	0100665017A3A000
+engine	Unity 2020.3.34f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 name	The Room 2
 ipa	TheRoom2.ipa

@@ -1,6 +1,9 @@
 # Plants vs. Zombies: Battle for Neighborville, Frostbite 2018.2, Nintendo SDK 10.4.0.
 title_id	0100C56010FD8000
 program_id	0100C56010FD8000
+engine	Frostbite 2018.2
+render_style	deferred
+render_style_source	pso_mrt
 
 name	Plants vs. Zombies: Battle for Neighborville
 ipa	PlantsVsZombiesBattleForNeighborville.ipa

@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010029F01BA3E000
 program_id	010029F01BA3E000
+engine	Unreal Engine 4.25 Plus, CRIWARE, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Xuan Yuan Sword 7

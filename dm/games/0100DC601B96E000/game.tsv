@@ -1,6 +1,7 @@
 # Dungeons of Dreadrock - The Dead King's Secret (Switch update 1.07, v196608).
 title_id	0100DC601B96E000
 program_id	0100DC601B96E000
+engine	Unity 6000.3.24f1 IL2CPP, FMOD
 name	Dungeons of Dreadrock - The Dead King's Secret
 ipa	DungeonsOfDreadrockTheDeadKingsSecret.ipa
 app_category	public.app-category.games

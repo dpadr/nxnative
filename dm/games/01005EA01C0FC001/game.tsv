@@ -6,6 +6,7 @@ program_id	01005EA01C0FC001
 
 # ---- App ----
 program_of	01005EA01C0FC000
+engine	Hedgehog Engine 2 / Hedgehog Engine, CRIWARE
 name	Sonic Generations
 ipa	SonicGenerations.ipa
 app_category	public.app-category.games

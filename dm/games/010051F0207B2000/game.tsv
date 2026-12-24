@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010051F0207B2000
 program_id	010051F0207B2000
+engine	Nintendo EPD (sead / agl / gsys, NintendoWare)
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Tomodachi Life: Living the Dream

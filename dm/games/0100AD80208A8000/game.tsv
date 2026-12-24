@@ -2,6 +2,9 @@
 
 title_id	0100AD80208A8000
 program_id	0100AD80208A8000
+engine	Unreal Engine 5, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 
 name	Demon Slayer -Kimetsu no Yaiba- The Hinokami Chronicles 2
 ipa	DemonSlayerKimetsuNoYaibaTheHinokamiChronicles2.ipa

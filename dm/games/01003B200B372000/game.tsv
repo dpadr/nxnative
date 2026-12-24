@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	01003B200B372000
 program_id	01003B200B372000
+engine	GameMaker, NintendoSDK_movie
 
 # ---- App ----
 name	Hyper Light Drifter - Special Edition

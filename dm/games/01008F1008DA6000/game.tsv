@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	01008F1008DA6000
 program_id	01008F1008DA6000
+engine	Red Hook's engine, FMOD
 
 # ---- App ----
 name	Darkest Dungeon

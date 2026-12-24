@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010045301B86C000
 program_id	010045301B86C000
+engine	Unreal Engine 4.27, Bink 2
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Romancing SaGa 2: Revenge of the Seven

@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100D0B01C4F4000
 program_id	0100D0B01C4F4000
+engine	Unity launcher, [Unreal database](0100D0B01C4F4001/README.md), [MGS4](0100D0B01C4F4002/README.md) (FMOD), [MGS1 sequence](0100D0B01C4F4003/README.md)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	METAL GEAR SOLID 4: Guns of the Patriots - Master Collection Version

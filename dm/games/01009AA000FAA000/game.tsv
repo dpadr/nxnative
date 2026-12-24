@@ -2,6 +2,9 @@
 # Format and keys are in ../README.md.
 title_id	01009AA000FAA000
 program_id	01009AA000FAA000
+engine	Retro Engine v5
+render_style	2d
+render_style_source	pso_mrt
 name	Sonic Mania
 ipa	SonicMania.ipa
 app_category	public.app-category.games

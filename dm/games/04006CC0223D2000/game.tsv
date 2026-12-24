@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	04006CC0223D2000
 program_id	04006CC0223D2000
+engine	IO Interactive's Glacier, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	HITMAN World of Assassination

@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	04006FD0080B2001
 program_id	04006FD0080B2001
+engine	Unity 6000.0.46f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Overcooked! 2 – Nintendo Switch 2 Edition

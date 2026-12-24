@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	0100C0E00F0AC000
 program_id	0100C0E00F0AC000
+engine	Unity 2018.2.21f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Double Dragon & Kunio-kun: Retro Brawler Bundle

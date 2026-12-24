@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	0100CEA007D08000
 program_id	0100CEA007D08000
+engine	Brace Yourself Games / Vortex Buffer, bgfx, NintendoSDK_movie
 
 # ---- App ----
 name	Crypt of the NecroDancer

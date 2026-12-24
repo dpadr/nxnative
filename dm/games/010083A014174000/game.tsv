@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	010083A014174000
 program_id	010083A014174000
+engine	Unity 2020.1.17f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Danganronpa 2: Goodbye Despair Anniversary Edition

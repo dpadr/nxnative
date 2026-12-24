@@ -3,6 +3,9 @@
 
 title_id	0400984020BE8000
 program_id	0400984020BE8000
+engine	Unreal Engine 5.4.2, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 name	eFootball Kick-Off!
 ipa	eFootballKickOff.ipa
 app_category	public.app-category.sports-games

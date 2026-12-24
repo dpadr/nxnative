@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01006BD001E06000
 program_id	01006BD001E06000
+engine	4J Studios' engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Minecraft: Nintendo Switch Edition

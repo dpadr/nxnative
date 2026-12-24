@@ -1,6 +1,7 @@
 # Life is Strange 2 1.1.0, Unreal Engine 4.26, Nintendo SDK 13.3.0.
 title_id	0100FD101186C000
 program_id	0100FD101186C000
+engine	Unreal Engine 4.26, Wwise, CRIWARE
 name	Life is Strange 2
 ipa	LifeIsStrange2.ipa
 app_category	public.app-category.games

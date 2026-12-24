@@ -1,6 +1,9 @@
 # The Expanse: A Telltale Series - Deluxe Edition, Unreal Engine 4.27, Nintendo SDK 17.5.8.
 title_id	01001DD020796000
 program_id	01001DD020796000
+engine	Unreal Engine 4.27, Wwise
+render_style	forward
+render_style_source	pso_mrt
 name	The Expanse: A Telltale Series - Deluxe Edition
 ipa	TheExpanseATelltaleSeriesDeluxeEdition.ipa
 app_category	public.app-category.games

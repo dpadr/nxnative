@@ -3,6 +3,9 @@
 
 title_id	0100582010AE0000
 program_id	0100582010AE0000
+engine	Saber's CryEngine port
+render_style	forward
+render_style_source	pso_mrt
 name	Crysis 2 Remastered
 ipa	Crysis2Remastered.ipa
 app_category	public.app-category.games

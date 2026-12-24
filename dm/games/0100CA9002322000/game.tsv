@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	0100CA9002322000
 program_id	0100CA9002322000
+engine	Image & Form's own engine (SteamWorld)
 
 # ---- App ----
 name	SteamWorld Dig 2

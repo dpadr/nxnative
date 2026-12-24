@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100E7A019246000
 program_id	0100E7A019246000
+engine	Unity 2021.3.19f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Library Of Ruina

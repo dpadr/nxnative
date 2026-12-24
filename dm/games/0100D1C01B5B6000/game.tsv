@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	0100D1C01B5B6000
 program_id	0100D1C01B5B6000
+engine	Godot 3.5
 
 # ---- App ----
 name	The Case of the Golden Idol

@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	01007C6012CC8000
 program_id	01007C6012CC8000
+engine	RenderDragon, FMOD, Bink 2
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Minecraft Legends

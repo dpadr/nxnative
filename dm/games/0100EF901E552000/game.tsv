@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100EF901E552000
 program_id	0100EF901E552000
+engine	Unreal Engine 5.4.4, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	ENDER MAGNOLIA: Bloom in the Mist

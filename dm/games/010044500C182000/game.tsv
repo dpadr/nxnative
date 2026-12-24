@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010044500C182000
 program_id	010044500C182000
+engine	Firaxis, Havok, Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Sid Meier's Civilization VI

@@ -1,6 +1,7 @@
 # Downwell 1.0.2 (Switch), GameMaker, Nintendo SDK 5.4.0, OpenGL ES through EGL.
 title_id	010093D00C726000
 program_id	010093D00C726000
+engine	GameMaker
 name	Downwell
 ipa	Downwell.ipa
 app_category	public.app-category.games

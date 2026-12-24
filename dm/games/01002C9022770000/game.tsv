@@ -1,6 +1,9 @@
 # Trails in the Sky 1st Chapter, Switch update 1.0.6 (v327680), SDK 19.3.13 and NVN.
 title_id	01002C9022770000
 program_id	01002C9022770000
+engine	Nihon Falcom's SORA engine
+render_style	deferred
+render_style_source	pso_mrt
 name	Trails in the Sky 1st Chapter
 ipa	TrailsInTheSky1stChapter.ipa
 app_category	public.app-category.role-playing-games

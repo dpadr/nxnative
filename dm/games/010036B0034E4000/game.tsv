@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010036B0034E4000
 program_id	010036B0034E4000
+engine	NintendoWare Bezel Engine 1.21.1
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Super Mario Party

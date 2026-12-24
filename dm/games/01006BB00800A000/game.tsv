@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01006BB00800A000
 program_id	01006BB00800A000
+engine	CyberConnect2, CRIWARE
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 # ---- App ----
 name	NARUTO SHIPPUDEN™: Ultimate Ninja® STORM 3 Full Burst

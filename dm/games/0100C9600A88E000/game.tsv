@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	0100C9600A88E000
 program_id	0100C9600A88E000
+engine	Unity 2019.4.35f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Picross S2

@@ -1,6 +1,7 @@
 # Spelunker HD Deluxe 1.0.0, Unity 2019.4.21f1, Nintendo SDK 10.4.1, NVN.
 title_id	010042B015582000
 program_id	010042B015582000
+engine	Unity 2019.4.21f1 (IL2CPP), FMOD
 name	Spelunker HD Deluxe
 ipa	SpelunkerHdDeluxe.ipa
 app_category	public.app-category.games

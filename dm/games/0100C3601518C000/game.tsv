@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100C3601518C000
 program_id	0100C3601518C000
+engine	Firaxis, Coherent Gameface / V8, Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Sid Meier's Civilization VII

@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100F0E0136BE000
 program_id	0100F0E0136BE000
+engine	Koei Tecmo's KTGL, KTSL2
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Uncharted Waters IV with Power-Up Kit HD Version

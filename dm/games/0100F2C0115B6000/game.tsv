@@ -7,6 +7,9 @@
 # ---- Identity ----
 title_id	0100F2C0115B6000
 program_id	0100F2C0115B6000
+engine	Nintendo EPD (sead / agl / gsys)
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	The Legend of Zelda: Tears of the Kingdom

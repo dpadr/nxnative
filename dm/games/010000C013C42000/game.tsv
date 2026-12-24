@@ -1,6 +1,9 @@
 # Ken Follett's The Pillars of the Earth, Visionaire, SDK 14.3.0, NVN
 title_id	010000C013C42000
 program_id	010000C013C42000
+engine	Visionaire
+render_style	2d
+render_style_source	pso_mrt
 
 name	Ken Follett's The Pillars of the Earth
 ipa	KenFollettsThePillarsOfTheEarth.ipa

@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	0100DEC01622A000
 program_id	0100DEC01622A000
+engine	GameMaker, NintendoSDK_movie
 name	Chicory: A Colorful Tale
 ipa	ChicoryAColorfulTale.ipa
 app_category	public.app-category.games

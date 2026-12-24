@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01007C600EB42000
 program_id	01007C600EB42000
+engine	Unreal Engine 4.26, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	No More Heroes 3

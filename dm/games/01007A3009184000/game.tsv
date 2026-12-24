@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01007A3009184000
 program_id	01007A3009184000
+engine	Unreal Engine 4.27 (Good-Feel), Wwise
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Princess Peach: Showtime!

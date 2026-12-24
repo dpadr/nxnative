@@ -1,6 +1,9 @@
 # The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition
 title_id	040012F028BC2000
 program_id	040012F028BC2000
+engine	CD PROJEKT RED's REDengine 3, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 name	The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition
 ipa	TheWitcher3Switch2Edition.ipa
 app_category	public.app-category.games

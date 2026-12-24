@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01006C100EC08000
 program_id	01006C100EC08000
+engine	Unreal Engine 4.22
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Minecraft Dungeons

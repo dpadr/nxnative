@@ -1,6 +1,9 @@
 # Sonic Racing: CrossWorlds 1.41, Unreal Engine 5, Nintendo SDK 18.3.1, NVN.
 title_id	01006E001823C000
 program_id	01006E001823C000
+engine	Unreal Engine 5, CRIWARE
+render_style	forward
+render_style_source	pso_mrt
 name	Sonic Racing: CrossWorlds
 ipa	SonicRacingCrossWorlds.ipa
 app_category	public.app-category.games

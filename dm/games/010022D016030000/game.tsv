@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	010022D016030000
 program_id	010022D016030000
+engine	Unity 2019.4.36f1 IL2CPP, CRIWARE
 
 # ---- App ----
 name	Voice of Cards: The Beasts of Burden

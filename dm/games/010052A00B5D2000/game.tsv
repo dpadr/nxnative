@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010052A00B5D2000
 program_id	010052A00B5D2000
+engine	Traveller's Tales / Double Eleven
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	LEGO Harry Potter Collection

@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100563010E0C000
 program_id	0100563010E0C000
+engine	NintendoWare Bezel Engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	WarioWare: Get It Together!

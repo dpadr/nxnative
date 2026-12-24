@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	010002800B818000
 program_id	010002800B818000
+engine	FuturLab's Flayed engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Velocity 2X

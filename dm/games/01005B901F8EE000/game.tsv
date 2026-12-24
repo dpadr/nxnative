@@ -1,6 +1,9 @@
 # LEGO Voyagers (Switch update 1.1.0, v262144). Unity 2022.3.52f1 IL2CPP, FMOD, SDK 18.3.2, NVN.
 title_id	01005B901F8EE000
 program_id	01005B901F8EE000
+engine	Unity 2022.3.52f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	LEGO® Voyagers
 ipa	LegoVoyagers.ipa
 app_category	public.app-category.games

@@ -1,6 +1,9 @@
 # Life is Strange: Double Exposure 1.0.3, Unreal Engine 5, Nintendo SDK 18.3.2.
 title_id	0100B2301F4A8000
 program_id	0100B2301F4A8000
+engine	Unreal Engine 5, Wwise, NintendoSDK_movie
+render_style	deferred
+render_style_source	pso_mrt
 name	Life is Strange: Double Exposure
 ipa	LifeIsStrangeDoubleExposure.ipa
 app_category	public.app-category.games

@@ -9,6 +9,7 @@ program_id	010049900F546001
 # ---- App ----
 # a program of Super Mario 3D All-Stars, not a game of its own (dm/games/README.md, programs): packed with it
 program_of	010049900F546000
+engine	a launcher (sead / agl), [Super Mario 64](010049900F546001/README.md) (Nintendo's N64 layer), [Super Mario Sunshine](010049900F546002/README.md) (NERD's Hagi); Galaxy is 32-bit ARM
 name	Super Mario 3D All-Stars: Super Mario 64
 ipa	SuperMario64.ipa
 app_category	public.app-category.games

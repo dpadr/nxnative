@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	040041E0212AE000
 program_id	040041E0212AE000
+engine	Shin'en's engine
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Fast Fusion

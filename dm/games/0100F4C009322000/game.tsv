@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	0100F4C009322000
 program_id	0100F4C009322000
+engine	Nintendo EPD / Eighting (sead, NintendoWare, ARM32)
+render_style	forward
+render_style_source	pso_mrt
 arch	32
 
 # ---- App ----

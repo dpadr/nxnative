@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01002DD016E50000
 program_id	01002DD016E50000
+engine	Capcom's MT Framework
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	CAPCOM FIGHTING COLLECTION

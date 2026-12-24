@@ -1,6 +1,9 @@
 # Crash Team Racing Nitro-Fueled, Switch update 1.0.15. Nintendo SDK 8.2.0.
 title_id	0100F9F00C696000
 program_id	0100F9F00C696000
+engine	Beenox's Alchemy engine, Havok, FMOD, Bink
+render_style	deferred
+render_style_source	pso_mrt
 name	Crash™ Team Racing Nitro-Fueled
 ipa	CrashTeamRacingNitroFueled.ipa
 app_category	public.app-category.games

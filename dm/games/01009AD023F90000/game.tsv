@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	01009AD023F90000
 program_id	01009AD023F90000
+engine	Unity 6000.0.52f1 IL2CPP, FMOD
 
 # ---- App ----
 name	PICROSS S CAPCOM CLASSICS edition

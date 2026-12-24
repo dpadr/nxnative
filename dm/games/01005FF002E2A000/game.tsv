@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01005FF002E2A000
 program_id	01005FF002E2A000
+engine	Ubisoft's UbiArt Framework
+render_style	2d
+render_style_source	readme
 
 # ---- App ----
 name	Rayman Legends: Definitive Edition

@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01009BC00C38A000
 program_id	01009BC00C38A000
+engine	its own engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	The Binding of Isaac: Rebirth

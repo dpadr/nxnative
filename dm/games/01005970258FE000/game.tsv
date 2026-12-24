@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01005970258FE000
 program_id	01005970258FE000
+engine	Unreal Engine 5.7.3, Wwise
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Bluey's Happy Snaps

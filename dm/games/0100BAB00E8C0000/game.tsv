@@ -1,6 +1,9 @@
 # LANGRISSER I & II 1.0.0, Unity 2018.1.3f1, Nintendo SDK 5.4.0.
 title_id	0100BAB00E8C0000
 program_id	0100BAB00E8C0000
+engine	Unity 2018.1.3f1 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 name	LANGRISSERⅠ&Ⅱ
 ipa	Langrisser.ipa
 app_category	public.app-category.role-playing-games

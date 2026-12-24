@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010049900F546000
 program_id	010049900F546000
+engine	a launcher (sead / agl), [Super Mario 64](010049900F546001/README.md) (Nintendo's N64 layer), [Super Mario Sunshine](010049900F546002/README.md) (NERD's Hagi); Galaxy is 32-bit ARM
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Super Mario 3D All-Stars

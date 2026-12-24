@@ -1,6 +1,9 @@
 # Eternal Palace Sakura 1.0.1, Unity 6000.0.75f1 IL2CPP, Nintendo SDK 21.4.7, NVN.
 title_id	0100BC402704C000
 program_id	0100BC402704C000
+engine	Unity 6000.0.75f1 IL2CPP, Wwise
+render_style	forward
+render_style_source	pso_mrt
 name	Eternal Palace Sakura
 ipa	EternalPalaceSakura.ipa
 app_category	public.app-category.games

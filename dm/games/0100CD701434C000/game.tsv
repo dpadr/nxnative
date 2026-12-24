@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100CD701434C000
 program_id	0100CD701434C000
+engine	Unity 2019.4.31f1 IL2CPP, FMOD
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Twelve Minutes

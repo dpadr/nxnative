@@ -1,6 +1,9 @@
 # Atelier Yumia 1.2.1, Koei Tecmo KTGL, Nintendo SDK 18.3.2 and NVN.
 title_id	0100544020572000
 program_id	0100544020572000
+engine	Gust's engine on Koei Tecmo's KTGL
+render_style	deferred
+render_style_source	pso_mrt
 
 name	Atelier Yumia: The Alchemist of Memories & the Envisioned Land
 ipa	AtelierYumia.ipa

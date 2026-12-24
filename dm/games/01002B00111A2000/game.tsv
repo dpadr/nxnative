@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	01002B00111A2000
 program_id	01002B00111A2000
+engine	Koei Tecmo's KTGL
+render_style	visbuf
+render_style_source	readme
 
 # ---- App ----
 name	Hyrule Warriors: Age of Calamity

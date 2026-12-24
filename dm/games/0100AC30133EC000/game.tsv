@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	0100AC30133EC000
 program_id	0100AC30133EC000
+engine	Unity 2019.4.35f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Picross S5

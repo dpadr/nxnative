@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100A8E016236000
 program_id	0100A8E016236000
+engine	HAL Laboratory's engine (Basil, NintendoWare)
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Kirby's Dream Buffet

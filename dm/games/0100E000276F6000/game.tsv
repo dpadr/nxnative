@@ -2,6 +2,9 @@
 
 title_id	0100E000276F6000
 program_id	0100E000276F6000
+engine	Telltale Tool, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	The Wolf Among Us Remastered
 ipa	TheWolfAmongUsRemastered.ipa
 app_category	public.app-category.games

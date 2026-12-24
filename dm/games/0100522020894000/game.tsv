@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	0100522020894000
 program_id	0100522020894000
+engine	Unity 2022.3.51f1 IL2CPP, FMOD
 
 # ---- App ----
 name	ISLANDERS: New Shores

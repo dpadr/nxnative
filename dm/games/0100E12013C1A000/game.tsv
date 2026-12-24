@@ -1,6 +1,9 @@
 # Tactics Ogre: Reborn 1.0.6, Nintendo SDK 13.3.0, NVN 55.15.
 title_id	0100E12013C1A000
 program_id	0100E12013C1A000
+engine	BL
+render_style	forward
+render_style_source	pso_mrt
 name	Tactics Ogre: Reborn
 ipa	TacticsOgreReborn.ipa
 app_category	public.app-category.games

@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	04008A90274EC000
 program_id	04008A90274EC000
+engine	RenderDragon, FMOD
 
 # ---- App ----
 name	Minecraft: Nintendo Switch 2 Edition

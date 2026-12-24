@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01003F00163CE000
 program_id	01003F00163CE000
+engine	Unreal Engine 3 (Rocksteady), Wwise, CRI Sofdec
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Batman: Arkham City

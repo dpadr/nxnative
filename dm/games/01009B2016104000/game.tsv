@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	01009B2016104000
 program_id	01009B2016104000
+engine	Unity 2019.4.29f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Picross S7

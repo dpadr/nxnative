@@ -1,6 +1,9 @@
 # The Messenger, Switch update 2.0.3 (v589824), Nintendo SDK 5.5.0.
 title_id	0100DC300AC78000
 program_id	0100DC300AC78000
+engine	Unity 2017.4.12f1 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 name	The Messenger
 ipa	TheMessenger.ipa
 app_category	public.app-category.games

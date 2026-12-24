@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	04006F8002326000
 program_id	04006F8002326000
+engine	Nintendo EPD (sead / agl / gsys)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Animal Crossing: New Horizons – Nintendo Switch 2 Edition

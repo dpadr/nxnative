@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100C2500FC20000
 program_id	0100C2500FC20000
+engine	Nintendo EPD (sead / agl / gsys), Pia / NPLN
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Splatoon 3

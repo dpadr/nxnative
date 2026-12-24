@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100000000010000
 program_id	0100000000010000
+engine	Nintendo EPD (sead / agl, NintendoWare)
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	Super Mario Odyssey

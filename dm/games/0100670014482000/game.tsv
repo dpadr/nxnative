@@ -2,6 +2,9 @@
 
 title_id	0100670014482000
 program_id	0100670014482000
+engine	Ubisoft Scimitar / Anvil, Havok, Wwise, Bink
+render_style	forward
+render_style_source	pso_mrt
 name	Assassin’s Creed® The Ezio Collection
 ipa	AssassinsCreedTheEzioCollection.ipa
 app_category	public.app-category.games

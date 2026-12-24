@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100AC800D022000
 program_id	0100AC800D022000
+engine	Unreal Engine 4.20, NintendoSDK_movie
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	THE LAST REMNANT Remastered

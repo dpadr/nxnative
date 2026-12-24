@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	040074F013262001
 program_id	040074F013262001
+engine	Monolith's engine
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Xenoblade Chronicles 3 – Nintendo Switch 2 Edition

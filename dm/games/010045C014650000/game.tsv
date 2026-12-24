@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	010045C014650000
 program_id	010045C014650000
+engine	Vanillaware's engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	13 Sentinels: Aegis Rim (Japan)

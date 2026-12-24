@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010086C00AF7C000
 program_id	010086C00AF7C000
+engine	Level-5's engine, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Yo-kai Watch 4 PuraPura

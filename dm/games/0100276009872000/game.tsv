@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100276009872000
 program_id	0100276009872000
+engine	Clover Studio's PS2 engine, remastered; CRIWARE
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	ŌKAMI HD

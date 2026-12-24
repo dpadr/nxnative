@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01005EA01C0FC000
 program_id	01005EA01C0FC000
+engine	Hedgehog Engine 2 / Hedgehog Engine, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	SONIC X SHADOW GENERATIONS

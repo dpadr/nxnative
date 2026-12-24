@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100B8E016F76000
 program_id	0100B8E016F76000
+engine	PlatinumGames' engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	NieR:Automata The End of YoRHa Edition

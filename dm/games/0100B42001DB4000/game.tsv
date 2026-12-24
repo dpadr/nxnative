@@ -2,6 +2,9 @@
 
 title_id	0100B42001DB4000
 program_id	0100B42001DB4000
+engine	HAMSTER’s ACA NEOGEO emulator
+render_style	2d
+render_style_source	pso_mrt
 name	ACA NEOGEO THE KING OF FIGHTERS '98
 ipa	AcaNeogeoTheKingOfFighters98.ipa
 app_category	public.app-category.games

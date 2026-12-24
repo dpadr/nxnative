@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010092A0172E4000
 program_id	010092A0172E4000
+engine	Unreal Engine 4 (Hazelight, AngelScript), Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	It Takes Two

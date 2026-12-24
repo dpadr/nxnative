@@ -1,6 +1,9 @@
 # Another Code: Recollection 1.0.0, Unity 2021.2.9f1 IL2CPP, Nintendo SDK 13.3.2.
 title_id	0100CB9018F5A000
 program_id	0100CB9018F5A000
+engine	Unity 2021.2.9f1 IL2CPP, CRIWARE
+render_style	forward
+render_style_source	pso_mrt
 name	Another Code: Recollection
 ipa	AnotherCodeRecollection.ipa
 app_category	public.app-category.games

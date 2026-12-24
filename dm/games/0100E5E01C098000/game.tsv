@@ -1,6 +1,9 @@
 # Darkest Dungeon II 1.1.0 (Switch v655360). Unity 2022.3.62f2 IL2CPP, FMOD, SDK 19.3.14, NVN.
 title_id	0100E5E01C098000
 program_id	0100E5E01C098000
+engine	Unity 2022.3.62f2 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	Darkest Dungeon II
 ipa	DarkestDungeonII.ipa
 app_category	public.app-category.games

@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	0100A1C00359C000
 program_id	0100A1C00359C000
+engine	MonoGame, XACT
 
 # ---- App ----
 name	TowerFall

@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01009320084A4000
 program_id	01009320084A4000
+engine	Image & Form's own engine (SteamWorld)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	SteamWorld Dig

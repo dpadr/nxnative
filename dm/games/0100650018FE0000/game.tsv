@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100650018FE0000
 program_id	0100650018FE0000
+engine	CryEngine (Saber Switch port), FMOD, NintendoSDK_movie
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Kingdom Come: Deliverance - Royal Edition

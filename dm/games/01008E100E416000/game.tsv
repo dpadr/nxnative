@@ -1,6 +1,9 @@
 # PowerSlave Exhumed, Switch update 1.0.1624.
 title_id	01008E100E416000
 program_id	01008E100E416000
+engine	KEX Engine
+render_style	forward
+render_style_source	pso_mrt
 name	PowerSlave Exhumed
 ipa	PowerSlaveExhumed.ipa
 app_category	public.app-category.games

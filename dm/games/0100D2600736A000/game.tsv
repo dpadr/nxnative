@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100D2600736A000
 program_id	0100D2600736A000
+engine	Unity 2017.1.2p4 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Fe

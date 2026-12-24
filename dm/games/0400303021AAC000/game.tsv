@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	0400303021AAC000
 program_id	0400303021AAC000
+engine	GameMaker Studio 2
 name	DELTARUNE
 ipa	DELTARUNE.ipa
 app_category	public.app-category.games

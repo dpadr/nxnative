@@ -2,6 +2,9 @@
 
 title_id	0100A250097F0000
 program_id	0100A250097F0000
+engine	Unreal Engine 4.19.1
+render_style	deferred
+render_style_source	pso_mrt
 
 name	DRAGON BALL FighterZ
 ipa	DragonBallFighterZ.ipa

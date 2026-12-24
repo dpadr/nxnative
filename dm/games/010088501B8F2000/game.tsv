@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010088501B8F2000
 program_id	010088501B8F2000
+engine	Unity 2022.3.55f1 IL2CPP, FMOD, NintendoSDK_movie
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Cat Quest III

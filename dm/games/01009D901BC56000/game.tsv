@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01009D901BC56000
 program_id	01009D901BC56000
+engine	Unity 6000.0.28f1 IL2CPP
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Donkey Kong Country Returns HD

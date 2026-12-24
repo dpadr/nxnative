@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	040093D0233B0000
 program_id	040093D0233B0000
+engine	Unreal Engine 4.18.3, Bink 2
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	FINAL FANTASY VII REMAKE INTERGRADE

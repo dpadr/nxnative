@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0400B7C00933A000
 program_id	0400B7C00933A000
+engine	Unreal Engine 4.26
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Pikmin 4 – Nintendo Switch 2 Edition

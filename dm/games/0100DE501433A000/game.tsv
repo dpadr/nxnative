@@ -1,6 +1,9 @@
 # Tetris Effect: Connected 1.0.0 (UE 4.26.2, SDK 10.4.0) and 2.0.2.2 (UE 4.27, SDK 13.3.2).
 title_id	0100DE501433A000
 program_id	0100DE501433A000
+engine	Unreal Engine 4.27, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 name	Tetris® Effect: Connected
 ipa	TetrisEffectConnected.ipa
 app_category	public.app-category.games

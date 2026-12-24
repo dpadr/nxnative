@@ -10,6 +10,9 @@
 # ---- Identity ----
 title_id	0100CF5010FEC000
 program_id	0100CF5010FEC000
+engine	PlatinumGames' engine
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Bayonetta Origins: Cereza and the Lost Demon

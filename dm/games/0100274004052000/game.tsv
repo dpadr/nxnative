@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100274004052000
 program_id	0100274004052000
+engine	Diesel, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	PAYDAY 2

@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100EC9010258000
 program_id	0100EC9010258000
+engine	MonoGame (C# → C++ by BRUTE)
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Streets of Rage 4

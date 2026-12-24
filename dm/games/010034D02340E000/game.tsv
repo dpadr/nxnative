@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010034D02340E000
 program_id	010034D02340E000
+engine	Game Boy Advance emulator
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Pokémon LeafGreen Version

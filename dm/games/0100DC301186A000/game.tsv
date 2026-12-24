@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100DC301186A000
 program_id	0100DC301186A000
+engine	Unreal Engine 4.24, Wwise, NintendoSDK_movie
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Life is Strange Remastered

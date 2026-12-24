@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0400F5802371E000
 program_id	0400F5802371E000
+engine	FromSoftware's engine, Havok, Wwise, Bink 2
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	ELDEN RING Tarnished Edition

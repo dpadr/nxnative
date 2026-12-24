@@ -1,6 +1,7 @@
 # No More Heroes 2: Desperate Struggle, Switch 1.2.0, SDK 9.6.0.
 title_id	010071400F204000
 program_id	010071400F204000
+engine	Grasshopper Manufacture / Engine Software (ARM32)
 arch	32
 name	No More Heroes 2: Desperate Struggle
 ipa	NoMoreHeroes2DesperateStruggle.ipa

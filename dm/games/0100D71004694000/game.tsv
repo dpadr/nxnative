@@ -1,6 +1,9 @@
 # Minecraft for Nintendo Switch, 1.26.62, Nintendo SDK 20.5.14.
 title_id	0100D71004694000
 program_id	0100D71004694000
+engine	RenderDragon, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	Minecraft for Nintendo Switch
 ipa	MinecraftForNintendoSwitch.ipa
 app_category	public.app-category.games

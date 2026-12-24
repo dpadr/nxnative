@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100FAA020246000
 program_id	0100FAA020246000
+engine	Digital Eclipse's Bakesale Engine, NintendoSDK_movie
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Tetris® Forever

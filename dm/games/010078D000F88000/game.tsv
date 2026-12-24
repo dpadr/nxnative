@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010078D000F88000
 program_id	010078D000F88000
+engine	Dimps' engine, Havok, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	DRAGON BALL XENOVERSE 2 FOR NINTENDO SWITCH

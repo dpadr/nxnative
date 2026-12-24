@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100E67012924000
 program_id	0100E67012924000
+engine	CD PROJEKT RED's REDengine 3 (Saber Interactive port)
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	The Witcher 3: Wild Hunt

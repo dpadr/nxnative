@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	01007740160D4000
 program_id	01007740160D4000
+engine	Unity 2020.2.0f1 IL2CPP, FMOD
 
 # ---- App ----
 name	DUSK

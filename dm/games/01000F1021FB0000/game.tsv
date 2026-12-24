@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01000F1021FB0000
 program_id	01000F1021FB0000
+engine	Unreal Engine 5, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	DRAGON QUEST MONSTERS: The Withered World

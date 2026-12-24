@@ -1,6 +1,9 @@
 # Little Nightmares III 1.2.2, Unreal Engine 4.27.2, Nintendo SDK 20.5.27.
 title_id	010066101A55A000
 program_id	010066101A55A000
+engine	Unreal Engine 4.27.2, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 name	Little Nightmares III
 ipa	LittleNightmaresIII.ipa
 app_category	public.app-category.games

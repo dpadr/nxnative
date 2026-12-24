@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01005CF01E784000
 program_id	01005CF01E784000
+engine	Super Evil Megacorp's engine, FMOD
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Teenage Mutant Ninja Turtles: Splintered Fate

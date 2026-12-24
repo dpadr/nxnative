@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100C49025D3E000
 program_id	0100C49025D3E000
+engine	Frostbite 2025.1.2 (its NVN renderer in an NRO)
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	EA SPORTS FC 27

@@ -1,6 +1,9 @@
 # Little Nightmares II 1.4, Unreal Engine 4.24, Nintendo SDK 10.4.1.
 title_id	010097100EDD6000
 program_id	010097100EDD6000
+engine	Unreal Engine 4.24, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 name	Little Nightmares II
 ipa	LittleNightmaresII.ipa
 app_category	public.app-category.games

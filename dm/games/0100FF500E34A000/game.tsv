@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100FF500E34A000
 program_id	0100FF500E34A000
+engine	Monolith's engine
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Xenoblade Chronicles: Definitive Edition

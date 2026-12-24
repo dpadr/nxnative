@@ -1,6 +1,9 @@
 # The Room 4: Old Sins 1.00 (v0), Unity 6000.3.5f2 IL2CPP, FMOD, Nintendo SDK 20.5.27, NVN 55.15.
 title_id	0100016028148000
 program_id	0100016028148000
+engine	Unity 6000.3.5f2 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 name	The Room 4: Old Sins
 ipa	TheRoom4OldSins.ipa

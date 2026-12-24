@@ -6,6 +6,9 @@ name	Assassin’s Creed Brotherhood
 ipa	AssassinsCreedBrotherhood.ipa
 app_category	public.app-category.games
 program_of	0100670014482000
+engine	Ubisoft Scimitar / Anvil, Havok, Wwise, Bink
+render_style	forward
+render_style_source	pso_mrt
 
 build	v196608	1.3	main=2b59d6c677258a2a66eda61dd2ebcd82	sdk=4fd34bc96c00201c47cd7ba4c71b41e3
 package	v196608

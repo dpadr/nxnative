@@ -1,6 +1,7 @@
 # Exit the Gungeon, Switch update 2.1.3 (v262144), Nintendo SDK 9.4.1.
 title_id	0100DD30110CC000
 program_id	0100DD30110CC000
+engine	Unity 2018.4.16f1 IL2CPP, Wwise
 name	Exit the Gungeon
 ipa	ExitTheGungeon.ipa
 app_category	public.app-category.games

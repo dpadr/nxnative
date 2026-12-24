@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010092B0091D0000
 program_id	010092B0091D0000
+engine	Sumo Digital's engine, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Team Sonic Racing

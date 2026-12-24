@@ -2,6 +2,9 @@
 
 title_id	01003620068EA000
 program_id	01003620068EA000
+engine	Unity 2017.4.0f1 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 name	Hand of Fate 2
 ipa	HandOfFate2.ipa
 app_category	public.app-category.games

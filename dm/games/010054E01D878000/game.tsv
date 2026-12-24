@@ -2,6 +2,9 @@
 
 title_id	010054E01D878000
 program_id	010054E01D878000
+engine	Frostbite (its NVN renderer in an NRO)
+render_style	forward
+render_style_source	pso_mrt
 
 name	EA SPORTS FC 25
 ipa	EaSportsFc25.ipa

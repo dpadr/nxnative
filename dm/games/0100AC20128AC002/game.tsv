@@ -6,6 +6,7 @@ program_id	0100AC20128AC002
 
 # ---- App ----
 program_of	0100AC20128AC000
+engine	Collection launcher, Chrono Cross remaster, Radical Dreamers
 name	RADICAL DREAMERS
 ipa	RadicalDreamers.ipa
 app_category	public.app-category.games

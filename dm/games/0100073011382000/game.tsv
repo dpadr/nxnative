@@ -1,6 +1,9 @@
 # Fitness Boxing 2: Rhythm & Exercise 1.2.0. Unity 2019.3.2f1 IL2CPP, SDK 9.4.1, NVN 53.313.
 title_id	0100073011382000
 program_id	0100073011382000
+engine	Unity 2019.3.2f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	Fitness Boxing 2: Rhythm & Exercise
 ipa	FitnessBoxing2RhythmExercise.ipa
 app_category	public.app-category.games

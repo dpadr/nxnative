@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01004D5023B32000
 program_id	01004D5023B32000
+engine	Gust's engine on Koei Tecmo's KTGL
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Atelier Ryza 2: Lost Legends & the Secret Fairy DX

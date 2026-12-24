@@ -9,6 +9,7 @@
 # ---- Identity ----
 title_id	010023301E41C000
 program_id	010023301E41C000
+engine	TYPE-MOON's Fuzz engine (`smash::fw`)
 
 # ---- App ----
 name	Fate/stay night REMASTERED

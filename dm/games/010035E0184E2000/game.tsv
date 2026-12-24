@@ -1,6 +1,7 @@
 # Gloomhaven 1.0.7.0, Unity 2021.3.5f1 IL2CPP and Nintendo SDK 14.3.0.
 title_id	010035E0184E2000
 program_id	010035E0184E2000
+engine	Unity 2021.3.5f1 IL2CPP, FMOD
 name	Gloomhaven
 ipa	Gloomhaven.ipa
 app_category	public.app-category.games

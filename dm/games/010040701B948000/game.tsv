@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	010040701B948000
 program_id	010040701B948000
+engine	REI renderer
 
 # ---- App ----
 name	STAR WARS™: Battlefront Classic Collection

@@ -1,6 +1,7 @@
 # Rune Factory 3 Special 1.0.4 (v131072), Unity 2020.3.40f1 IL2CPP and Nintendo SDK 14.3.0.
 title_id	0100E000191B4000
 program_id	0100E000191B4000
+engine	Unity 2020.3.40f1 IL2CPP, CRIWARE, FMOD
 name	Rune Factory 3 Special
 ipa	RuneFactory3Special.ipa
 app_category	public.app-category.games

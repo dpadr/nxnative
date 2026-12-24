@@ -3,6 +3,7 @@ title_id	0100D0B01C4F4001
 program_id	0100D0B01C4F4001
 
 program_of	0100D0B01C4F4000
+engine	Unity launcher, [Unreal database](0100D0B01C4F4001/README.md), [MGS4](0100D0B01C4F4002/README.md) (FMOD), [MGS1 sequence](0100D0B01C4F4003/README.md)
 name	METAL GEAR SOLID 4: Guns of the Patriots - Master Collection Version (Database)
 ipa	MetalGearSolid4GunsOfThePatriotsMasterCollectionDatabase.ipa
 app_category	public.app-category.games

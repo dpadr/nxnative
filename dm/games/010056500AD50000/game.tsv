@@ -1,6 +1,9 @@
 # Rogue Legacy 1.0.1 (Switch update v65536).
 title_id	010056500AD50000
 program_id	010056500AD50000
+engine	MonoGame, XACT
+render_style	forward
+render_style_source	pso_mrt
 name	Rogue Legacy
 ipa	RogueLegacy.ipa
 app_category	public.app-category.games

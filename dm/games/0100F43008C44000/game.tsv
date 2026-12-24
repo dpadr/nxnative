@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	0100F43008C44000
 program_id	0100F43008C44000
+engine	Game Freak's Trinity engine
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	Pokémon Legends: Z-A

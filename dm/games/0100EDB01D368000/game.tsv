@@ -1,6 +1,9 @@
 # Valiant Hearts: Coming Home 1.0.1 (v65536), Unity 2021.3.33f1 IL2CPP, SDK 16.2.6, NVN.
 title_id	0100EDB01D368000
 program_id	0100EDB01D368000
+engine	Unity 2021.3.33f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 name	Valiant Hearts: Coming Home
 ipa	ValiantHeartsComingHome.ipa

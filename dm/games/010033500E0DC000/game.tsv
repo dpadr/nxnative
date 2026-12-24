@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	010033500E0DC000
 program_id	010033500E0DC000
+engine	Unity 2020.3.14f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Curious Expedition 2

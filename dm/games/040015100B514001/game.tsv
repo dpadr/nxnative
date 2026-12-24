@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	040015100B514001
 program_id	040015100B514001
+engine	Nintendo EPD (sead / agl)
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Super Mario Bros. Wonder – Nintendo Switch 2 Edition + Meetup in Bellabel Park

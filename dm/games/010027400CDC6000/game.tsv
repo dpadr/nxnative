@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010027400CDC6000
 program_id	010027400CDC6000
+engine	Larian's engine, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Divinity: Original Sin 2 - Definitive Edition

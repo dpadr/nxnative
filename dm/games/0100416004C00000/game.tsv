@@ -1,6 +1,9 @@
 # DOOM (2016) 1.4.1, id Tech 6, Nintendo SDK 6.4.0, NVN.
 title_id	0100416004C00000
 program_id	0100416004C00000
+engine	id Tech 6, Wwise, Bink
+render_style	deferred
+render_style_source	pso_mrt
 name	DOOM
 ipa	Doom.ipa
 app_category	public.app-category.games

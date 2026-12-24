@@ -3,6 +3,8 @@
 # ---- Identity ----
 title_id	0100ED400EEC2000
 program_id	0100ED400EEC2000
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	STORY OF SEASONS: Friends of Mineral Town

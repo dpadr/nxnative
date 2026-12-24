@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	0100A0902789A000
 program_id	0100A0902789A000
+engine	Unreal Engine 5
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	SpongeBob SquarePants: Titans of the Tide

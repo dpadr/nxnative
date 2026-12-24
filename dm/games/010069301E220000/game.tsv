@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010069301E220000
 program_id	010069301E220000
+engine	Capcom's MT Framework
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	MARVEL vs. CAPCOM Fighting Collection: Arcade Classics

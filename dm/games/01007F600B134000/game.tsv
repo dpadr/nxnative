@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01007F600B134000
 program_id	01007F600B134000
+engine	Ubisoft Scimitar / Anvil
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Assassin's Creed® Ⅲ Remastered

@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	010081D01E246000
 program_id	010081D01E246000
+engine	Unity 6000.0.60f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Ticket To Ride

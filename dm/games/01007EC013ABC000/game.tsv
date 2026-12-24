@@ -1,6 +1,9 @@
 # Spelunky 2 1.28.0, Nintendo SDK 13.3.0, NVN 55.15.
 title_id	01007EC013ABC000
 program_id	01007EC013ABC000
+engine	Mossmouth's engine, FMOD
+render_style	2d
+render_style_source	pso_mrt
 name	Spelunky 2
 ipa	Spelunky2.ipa
 app_category	public.app-category.games

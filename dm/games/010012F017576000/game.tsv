@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010012F017576000
 program_id	010012F017576000
+engine	Nintendo's own Game Boy Advance emulator (Lua UI, NintendoSDK_movie)
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Game Boy Advance – Nintendo Classics

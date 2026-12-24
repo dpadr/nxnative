@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01000A001E978000
 program_id	01000A001E978000
+engine	Douze Dixièmes’ Tonic, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	MIO: Memories in Orbit

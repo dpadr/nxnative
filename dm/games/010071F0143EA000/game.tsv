@@ -7,6 +7,9 @@
 # ---- Identity ----
 title_id	010071F0143EA000
 program_id	010071F0143EA000
+engine	Koei Tecmo's KTGL
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Fire Emblem Warriors: Three Hopes

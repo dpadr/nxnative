@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100AD10185F8000
 program_id	0100AD10185F8000
+engine	NintendoWare Bezel Engine 1.59.0
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Nintendo World Championships: NES Edition

@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100554023408000
 program_id	0100554023408000
+engine	Game Boy Advance emulator
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Pokémon FireRed Version

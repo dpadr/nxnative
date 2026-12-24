@@ -1,6 +1,7 @@
 # The Talos Principle 1.0.2 (Serious Engine, Vulkan, SDK 6.5.0).
 title_id	010092A00D43C000
 program_id	010092A00D43C000
+engine	Croteam's Serious Engine
 name	The Talos Principle
 ipa	TheTalosPrinciple.ipa
 app_category	public.app-category.games

@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01005270232F2000
 program_id	01005270232F2000
+engine	Unreal Engine 5
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	OCTOPATH TRAVELER 0

@@ -3,6 +3,9 @@
 
 title_id	01000F0002BB6000
 program_id	01000F0002BB6000
+engine	Halley
+render_style	2d
+render_style_source	pso_mrt
 name	Wargroove
 ipa	Wargroove.ipa
 app_category	public.app-category.strategy-games

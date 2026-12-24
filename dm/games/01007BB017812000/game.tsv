@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01007BB017812000
 program_id	01007BB017812000
+engine	Valve's Source engine (28 NROs)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Portal

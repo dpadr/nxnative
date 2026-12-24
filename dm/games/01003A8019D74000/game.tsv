@@ -1,6 +1,7 @@
 # R-Type Tactics I • II Cosmos, Switch update 1.0.11. Unreal Engine 5.6.1, Nintendo SDK 20.5.17, NVN 55.15.
 title_id	01003A8019D74000
 program_id	01003A8019D74000
+engine	Unreal Engine 5.6.1
 name	R-Type Tactics I • II Cosmos
 ipa	RTypeTacticsCosmos.ipa
 app_category	public.app-category.games

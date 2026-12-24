@@ -1,6 +1,9 @@
 # Avatar Legends: The Fighting Game 1.0.5, Nintendo SDK 21.4.1.
 title_id	0100CBB027BA4000
 program_id	0100CBB027BA4000
+engine	Abare Engine, bgfx, FMOD
+render_style	2d
+render_style_source	pso_mrt
 name	Avatar Legends™: The Fighting Game
 ipa	AvatarLegendsTheFightingGame.ipa
 app_category	public.app-category.games

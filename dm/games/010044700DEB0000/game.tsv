@@ -1,6 +1,9 @@
 # The Rebel Collection 1.0.0, program 0 (selector and Black Flag).
 title_id	010044700DEB0000
 program_id	010044700DEB0000
+engine	Ubisoft Scimitar / Anvil, Havok, Wwise, Bink
+render_style	deferred
+render_style_source	pso_mrt
 name	Assassin’s Creed The Rebel Collection
 ipa	AssassinsCreedTheRebelCollection.ipa
 app_category	public.app-category.games

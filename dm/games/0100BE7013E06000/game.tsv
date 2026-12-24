@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100BE7013E06000
 program_id	0100BE7013E06000
+engine	Level-5's engine, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Ni no Kuni II: Revenant Kingdom PRINCE’S EDITION

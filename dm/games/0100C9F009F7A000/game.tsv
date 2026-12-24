@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100C9F009F7A000
 program_id	0100C9F009F7A000
+engine	Monolith's engine
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Xenoblade Chronicles 2: Torna - The Golden Country

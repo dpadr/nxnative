@@ -2,6 +2,9 @@
 
 title_id	010060F00AA70000
 program_id	010060F00AA70000
+engine	Telltale Tool, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	The Walking Dead: The Final Season
 ipa	TheWalkingDeadTheFinalSeason.ipa
 app_category	public.app-category.games

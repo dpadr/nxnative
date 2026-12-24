@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01006B601380E000
 program_id	01006B601380E000
+engine	HAL Laboratory's engine (Basil, NintendoWare)
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Kirby’s Return to Dream Land Deluxe

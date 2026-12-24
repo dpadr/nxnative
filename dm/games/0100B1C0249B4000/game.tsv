@@ -1,6 +1,9 @@
 # Frostpunk 1.0.1, 11 bit studios' Liquid engine, Nintendo SDK 20.5.19, NVN.
 title_id	0100B1C0249B4000
 program_id	0100B1C0249B4000
+engine	11 bit studios' Liquid Engine
+render_style	deferred
+render_style_source	pso_mrt
 name	Frostpunk
 ipa	Frostpunk.ipa
 app_category	public.app-category.games

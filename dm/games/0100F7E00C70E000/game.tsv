@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100F7E00C70E000
 program_id	0100F7E00C70E000
+engine	Unreal Engine 4.27, Wwise, Bink
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Hogwarts Legacy

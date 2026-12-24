@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	0100EA80032EA000
 program_id	0100EA80032EA000
+engine	Nintendo EPD (sead, agl, NintendoWare, ARM32)
+render_style	deferred_2rt
+render_style_source	pso_mrt
 arch	32
 
 # ---- App ----

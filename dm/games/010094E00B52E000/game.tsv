@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010094E00B52E000
 program_id	010094E00B52E000
+engine	Capcom's MT Framework
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	CAPCOM BEAT 'EM UP BUNDLE

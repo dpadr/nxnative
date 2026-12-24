@@ -3,6 +3,7 @@
 
 title_id	010021101831E000
 program_id	010021101831E000
+engine	Terrible Toybox's engine (Zipline), FMOD
 name	Return to Monkey Island
 ipa	ReturnToMonkeyIsland.ipa
 app_category	public.app-category.adventure-games

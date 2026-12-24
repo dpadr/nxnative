@@ -2,6 +2,9 @@
 
 title_id	0100E66010ADE000
 program_id	0100E66010ADE000
+engine	Saber's CryEngine port
+render_style	forward
+render_style_source	pso_mrt
 name	Crysis Remastered
 ipa	CrysisRemastered.ipa
 app_category	public.app-category.games

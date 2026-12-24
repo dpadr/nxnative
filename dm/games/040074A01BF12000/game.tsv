@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	040074A01BF12000
 program_id	040074A01BF12000
+engine	Nintendo EPD (sead / agl / gsys)
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Donkey Kong Bananza

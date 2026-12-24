@@ -1,6 +1,9 @@
 # INAZUMA ELEVEN: Victory Road 7.3.0 (v1376256), Level-5 engine, Nintendo SDK 20.5.15, NVN, CRIWARE, EOS/KITT.
 title_id	0100B36008F90000
 program_id	0100B36008F90000
+engine	Level-5's engine, CRIWARE, EOS/KITT
+render_style	deferred
+render_style_source	pso_mrt
 name	INAZUMA ELEVEN: Victory Road
 ipa	InazumaElevenVictoryRoad.ipa
 app_category	public.app-category.games

@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	01008EF00C900000
 program_id	01008EF00C900000
+engine	Custom engine, AngelScript, NintendoSDK_movie
 
 # ---- App ----
 name	The Journey Down Trilogy

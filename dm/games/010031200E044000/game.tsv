@@ -2,6 +2,9 @@
 
 title_id	010031200E044000
 program_id	010031200E044000
+engine	Unity 2018.4.16f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	Two Point Hospital
 ipa	TwoPointHospital.ipa
 app_category	public.app-category.games

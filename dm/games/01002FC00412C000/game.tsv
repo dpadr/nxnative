@@ -1,6 +1,9 @@
 # Little Nightmares 1.0.4, Unreal Engine 4, Nintendo SDK 3.5.1.
 title_id	01002FC00412C000
 program_id	01002FC00412C000
+engine	Unreal Engine 4
+render_style	deferred
+render_style_source	pso_mrt
 name	Little Nightmares
 ipa	LittleNightmares.ipa
 app_category	public.app-category.games

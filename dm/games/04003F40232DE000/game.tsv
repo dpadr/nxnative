@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	04003F40232DE000
 program_id	04003F40232DE000
+engine	Koei Tecmo's KTGL
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Hyrule Warriors: Age of Imprisonment

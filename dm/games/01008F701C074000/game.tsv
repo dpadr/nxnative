@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01008F701C074000
 program_id	01008F701C074000
+engine	Unity 2021.3.25f1 IL2CPP, CRIWARE, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Sonic Superstars

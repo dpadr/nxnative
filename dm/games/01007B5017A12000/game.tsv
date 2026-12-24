@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01007B5017A12000
 program_id	01007B5017A12000
+engine	Unreal Engine 4.26.2, Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Sifu

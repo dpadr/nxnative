@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	010013401ABDC000
 program_id	010013401ABDC000
+engine	GameMaker, NintendoSDK_movie
 name	The Cosmic Wheel Sisterhood
 ipa	TheCosmicWheelSisterhood.ipa
 app_category	public.app-category.games

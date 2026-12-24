@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01004B800AF5A000
 program_id	01004B800AF5A000
+engine	Inti Creates' engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Bloodstained: Curse of the Moon

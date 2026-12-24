@@ -4,6 +4,9 @@
 
 title_id	0100512005AD2000
 program_id	0100512005AD2000
+engine	Gust's engine on Koei Tecmo's KTGL
+render_style	deferred
+render_style_source	pso_mrt
 
 name	Atelier Lydie & Suelle: The Alchemists and the Mysterious Paintings
 ipa	atelier-lydie-suelle.ipa

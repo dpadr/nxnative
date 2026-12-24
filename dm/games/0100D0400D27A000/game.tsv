@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	0100D0400D27A000
 program_id	0100D0400D27A000
+engine	Unity 2017.4.20f2 IL2CPP, FMOD
 
 # ---- App ----
 name	Romancing SaGa 3

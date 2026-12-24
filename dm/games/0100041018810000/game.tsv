@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100041018810000
 program_id	0100041018810000
+engine	KT Engine, FMOD
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	WRC Generations - The FIA WRC Official Game

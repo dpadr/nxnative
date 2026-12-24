@@ -1,6 +1,9 @@
 # Wolfenstein II: The New Colossus 1.2 (Switch v131072), id Tech 6, Nintendo SDK 4.4.0, NVN.
 title_id	01009040091E0000
 program_id	01009040091E0000
+engine	id Tech 6, Havok, Wwise, Bink 2
+render_style	deferred
+render_style_source	pso_mrt
 name	Wolfenstein II: The New Colossus
 ipa	WolfensteinIITheNewColossus.ipa
 app_category	public.app-category.games

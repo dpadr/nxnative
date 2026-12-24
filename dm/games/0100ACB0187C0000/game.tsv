@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100ACB0187C0000
 program_id	0100ACB0187C0000
+engine	Unity 2020.3.35f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	RichMan11

@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01008F2005154000
 program_id	01008F2005154000
+engine	Ubisoft Snowdrop
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	South Park: The Fractured But Whole

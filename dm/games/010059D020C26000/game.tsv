@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	010059D020C26000
 program_id	010059D020C26000
+engine	ParisEngine, FNA / .NET NativeAOT, FMOD
 
 # ---- App ----
 name	MARVEL Cosmic Invasion

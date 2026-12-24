@@ -1,5 +1,8 @@
 title_id	010062B01525C000
 program_id	010062B01525C000
+engine	Atlus in-house (CRI middleware)
+render_style	2d
+render_style_source	pso_mrt
 name	Persona 4 Golden
 ipa	Persona4Golden.ipa
 app_category	public.app-category.role-playing-games

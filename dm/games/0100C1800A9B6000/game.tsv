@@ -1,6 +1,9 @@
 # GO VACATION, Switch 1.0.0 (v0), Nintendo SDK 3.7.0.
 title_id	0100C1800A9B6000
 program_id	0100C1800A9B6000
+engine	Bandai Namco Studios, NintendoWare, Havok
+render_style	deferred
+render_style_source	pso_mrt
 name	GO VACATION
 ipa	GoVacation.ipa
 app_category	public.app-category.games

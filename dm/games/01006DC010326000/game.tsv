@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01006DC010326000
 program_id	01006DC010326000
+engine	Unreal Engine 4.23, CRIWARE
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	BRAVELY DEFAULT Ⅱ

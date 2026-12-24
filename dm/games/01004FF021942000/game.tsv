@@ -2,6 +2,9 @@
 
 title_id	01004FF021942000
 program_id	01004FF021942000
+engine	Frostbite 2024.1.2 (its NVN renderer in an NRO)
+render_style	deferred
+render_style_source	pso_mrt
 
 name	EA SPORTS FC 26
 ipa	EaSportsFc26.ipa

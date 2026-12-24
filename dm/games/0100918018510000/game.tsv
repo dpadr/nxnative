@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100918018510000
 program_id	0100918018510000
+engine	Unity 2022.3.22f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	NEEDY STREAMER OVERLOAD

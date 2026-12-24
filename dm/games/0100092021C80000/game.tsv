@@ -1,6 +1,9 @@
 # Tomb Raider: Definitive Edition — Foundation Engine, SDK 19.3.11, NVN
 title_id	0100092021C80000
 program_id	0100092021C80000
+engine	Foundation Engine, FMOD, Bink
+render_style	forward
+render_style_source	pso_mrt
 
 name	Tomb Raider: Definitive Edition
 ipa	TombRaiderDefinitiveEdition.ipa

@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	010089701567A000
 program_id	010089701567A000
+engine	Unity 2019.4.8f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Picross S GENESIS & Master System edition

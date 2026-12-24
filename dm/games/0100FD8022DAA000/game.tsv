@@ -8,6 +8,7 @@
 # ---- Identity ----
 title_id	0100FD8022DAA000
 program_id	0100FD8022DAA000
+engine	NERD's Hagi Wii layer (recompiled PowerPC)
 
 # ---- App ----
 name	Super Mario Galaxy 2

@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100751018DBA000
 program_id	0100751018DBA000
+engine	its own (not named)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	WITCH ON THE HOLY NIGHT

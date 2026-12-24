@@ -2,6 +2,9 @@
 
 title_id	0100DCD01E9EE000
 program_id	0100DCD01E9EE000
+engine	Collection launcher and two games, CRIWARE
+render_style	2d
+render_style_source	pso_mrt
 programs	1=0100DCD01E9EE001 2=0100DCD01E9EE002
 name	LUNAR Remastered Collection
 ipa	LunarRemasteredCollection.ipa

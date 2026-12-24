@@ -1,6 +1,9 @@
 # MLB The Show 26, Nintendo SDK 19.3.11, NVN.
 title_id	0100AA7024094000
 program_id	0100AA7024094000
+engine	San Diego Studio
+render_style	forward
+render_style_source	pso_mrt
 
 name	MLB® The Show™ 26
 ipa	MLBTheShow26.ipa

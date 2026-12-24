@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100C6F01C4F8000
 program_id	0100C6F01C4F8000
+engine	a launcher (Unity 6000.1.2f1 IL2CPP, FMOD), [Peace Walker HD Edition](0100C6F01C4F8001/README.md) (Konami's PSP/HD engine)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	METAL GEAR SOLID: Peace Walker - Master Collection Version (Japan)

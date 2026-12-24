@@ -4,6 +4,8 @@
 # ---- Identity ----
 title_id	0100AAA00ACBE000
 program_id	0100AAA00ACBE000
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Risk of Rain

@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	010079500E0DA000
 program_id	010079500E0DA000
+engine	Unity 2018.4.11f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Curious Expedition

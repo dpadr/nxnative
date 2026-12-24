@@ -2,6 +2,9 @@
 
 title_id	0100E6300AA3A000
 program_id	0100E6300AA3A000
+engine	Telltale Tool, FMOD
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 name	Batman: The Enemy Within
 ipa	BatmanTheEnemyWithin.ipa

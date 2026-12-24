@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	01009F20086A0000
 program_id	01009F20086A0000
+engine	Treasure's engine, NintendoWare Atk
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Ikaruga

@@ -1,6 +1,9 @@
 # Alien: Isolation, Switch update 1.1.5_64113. Nintendo SDK 8.2.0, NVN 53.312.
 title_id	010075D00E8BA000
 program_id	010075D00E8BA000
+engine	Creative Assembly's Cathode, Havok, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 name	Alien: Isolation
 ipa	AlienIsolation.ipa
 app_category	public.app-category.games

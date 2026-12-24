@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	0400152000022000
 program_id	0400152000022000
+engine	Nintendo (sead / agl / gsys, NintendoWare, Pia)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Mario Kart 8 Deluxe

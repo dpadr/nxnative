@@ -2,6 +2,9 @@
 
 title_id	01007FC00206E000
 program_id	01007FC00206E000
+engine	Traveller's Tales' engine
+render_style	2d
+render_style_source	pso_mrt
 name	The LEGO® NINJAGO® Movie Video Game
 ipa	TheLegoNinjagoMovieVideoGame.ipa
 app_category	public.app-category.games

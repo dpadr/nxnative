@@ -1,6 +1,9 @@
 # Risk of Rain 2 1.4.1 (Switch v1376256). Unity 2021.3.33f1 IL2CPP, Wwise, SDK 16.2.6, NVN.
 title_id	010076D00E4BA000
 program_id	010076D00E4BA000
+engine	Unity 2021.3.33f1 IL2CPP, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 name	Risk of Rain 2
 ipa	RiskOfRain2.ipa
 app_category	public.app-category.games

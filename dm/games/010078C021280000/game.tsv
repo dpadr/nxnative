@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010078C021280000
 program_id	010078C021280000
+engine	Unity 2022.3.53f1 IL2CPP, Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Monument Valley 2

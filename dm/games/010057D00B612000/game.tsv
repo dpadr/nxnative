@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010057D00B612000
 program_id	010057D00B612000
+engine	Subset Games' engine, FMOD, Lua
+render_style	2d
+render_style_source	pso_mrt
 name	Into The Breach
 ipa	IntoTheBreach.ipa
 app_category	public.app-category.games

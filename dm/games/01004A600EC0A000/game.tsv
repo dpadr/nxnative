@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01004A600EC0A000
 program_id	01004A600EC0A000
+engine	Ubisoft Anvil, Havok, Wwise
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	Immortals Fenyx Rising

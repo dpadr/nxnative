@@ -5,6 +5,7 @@
 # ---- Identity ----
 title_id	0100DF3014170000
 program_id	0100DF3014170000
+engine	Unity 2020.1.17f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Danganronpa S: Ultimate Summer Camp

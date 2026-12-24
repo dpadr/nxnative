@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100830004FB6000
 program_id	0100830004FB6000
+engine	Team Bondi's engine (Havok, FMOD)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	L.A. Noire

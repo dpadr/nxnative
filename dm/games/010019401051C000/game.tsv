@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	010019401051C000
 program_id	010019401051C000
+engine	Next Level Games' engine, Havok, Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Mario Strikers: Battle League

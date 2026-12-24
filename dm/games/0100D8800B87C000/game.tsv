@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	0100D8800B87C000
 program_id	0100D8800B87C000
+engine	Unity 2017.4.2f2 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Cities: Skylines - Nintendo Switch Edition

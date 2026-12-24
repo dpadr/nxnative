@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0400FED0215A4000
 program_id	0400FED0215A4000
+engine	Ubisoft Massive Snowdrop, Havok, Wwise, Oodle
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Star Wars Outlaws

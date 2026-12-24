@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010020D01B890000
 program_id	010020D01B890000
+engine	Capcom's RE Engine, Havok, Wwise
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Apollo Justice: Ace Attorney Trilogy

@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	01008B900DC0A000
 program_id	01008B900DC0A000
+engine	BaseEngine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	FINAL FANTASY VIII Remastered

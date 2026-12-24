@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	0100C9A00ECE6000
 program_id	0100C9A00ECE6000
+engine	Nintendo's N64 emulator (Hovercraft JIT, Lua UI)
 
 # ---- App ----
 name	Nintendo 64 – Nintendo Classics

@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	04004D300C5AE001
 program_id	04004D300C5AE001
+engine	HAL Laboratory's engine (NintendoWare)
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Kirby and the Forgotten Land – Nintendo Switch 2 Edition + Star-Crossed World

@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	01006000040C2000
 program_id	01006000040C2000
+engine	Unreal Engine 4.18 era (Good-Feel)
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	Yoshi's Crafted World

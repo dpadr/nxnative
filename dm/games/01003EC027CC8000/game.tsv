@@ -1,6 +1,9 @@
 # Deep Rock Galactic: Survivor 1.0.3 (Switch v196608). Unity 6000.4.12f1 IL2CPP, FMOD, Nintendo SDK 21.4.11, NVN.
 title_id	01003EC027CC8000
 program_id	01003EC027CC8000
+engine	Unity 6000.4.12f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	Deep Rock Galactic: Survivor
 ipa	DeepRockGalacticSurvivor.ipa
 app_category	public.app-category.games

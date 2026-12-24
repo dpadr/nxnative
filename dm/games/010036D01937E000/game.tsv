@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	010036D01937E000
 program_id	010036D01937E000
+engine	Unity 2020.3.36f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Jack Jeanne

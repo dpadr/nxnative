@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01009B900401E000
 program_id	01009B900401E000
+engine	Unity 5.5.0p1 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Overcooked! Special Edition

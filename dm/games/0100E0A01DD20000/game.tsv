@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100E0A01DD20000
 program_id	0100E0A01DD20000
+engine	Ubisoft Jade, Wwise, Bink
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Beyond Good & Evil - 20th Anniversary Edition

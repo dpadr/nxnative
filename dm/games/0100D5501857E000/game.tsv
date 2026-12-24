@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100D5501857E000
 program_id	0100D5501857E000
+engine	Telltale Tool, FMOD
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Sam & Max: The Devil's Playhouse

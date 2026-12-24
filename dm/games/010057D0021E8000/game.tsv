@@ -1,6 +1,9 @@
 # Shovel Knight: Treasure Trove 4.2, Nintendo SDK 6.5.0, NVN 53.310.
 title_id	010057D0021E8000
 program_id	010057D0021E8000
+engine	Nintendo audio renderer
+render_style	forward
+render_style_source	pso_mrt
 name	Shovel Knight: Treasure Trove
 ipa	ShovelKnightTreasureTrove.ipa
 app_category	public.app-category.games

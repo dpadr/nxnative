@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	040019A01E2F2001
 program_id	040019A01E2F2001
+engine	Retro Studios' engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Metroid Prime 4: Beyond – Nintendo Switch 2 Edition

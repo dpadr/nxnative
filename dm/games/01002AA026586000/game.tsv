@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01002AA026586000
 program_id	01002AA026586000
+engine	Unity 2022.3.62f2 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Maid of Salvation

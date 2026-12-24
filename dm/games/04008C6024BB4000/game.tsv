@@ -1,6 +1,9 @@
 # The Elder Scrolls V: Skyrim Anniversary Edition 1.7.86.0 (Switch 2), Creation Engine, SDK 20.5.17, NVN2.
 title_id	04008C6024BB4000
 program_id	04008C6024BB4000
+engine	Bethesda's Creation Engine, Havok, Bink
+render_style	deferred
+render_style_source	pso_mrt
 name	The Elder Scrolls V: Skyrim Anniversary Edition
 ipa	TheElderScrollsVSkyrimAnniversaryEdition.ipa
 app_category	public.app-category.role-playing-games

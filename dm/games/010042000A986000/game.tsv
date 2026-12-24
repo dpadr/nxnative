@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	010042000A986000
 program_id	010042000A986000
+engine	Koei Tecmo's KTGL
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	DRAGON QUEST BUILDERS 2

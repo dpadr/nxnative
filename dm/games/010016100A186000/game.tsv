@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	010016100A186000
 program_id	010016100A186000
+engine	Image & Form's own engine (SteamWorld)
 
 # ---- App ----
 name	SteamWorld Heist: Ultimate Edition

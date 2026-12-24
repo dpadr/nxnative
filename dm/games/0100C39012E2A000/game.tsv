@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	0100C39012E2A000
 program_id	0100C39012E2A000
+engine	Unity 2019.4.31f1 IL2CPP, CRIWARE
 
 # ---- App ----
 name	Voice of Cards: The Forsaken Maiden

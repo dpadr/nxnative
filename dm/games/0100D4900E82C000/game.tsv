@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100D4900E82C000
 program_id	0100D4900E82C000
+engine	4A Engine
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Metro 2033 Redux

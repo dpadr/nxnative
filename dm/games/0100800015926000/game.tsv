@@ -3,6 +3,9 @@
 
 title_id	0100800015926000
 program_id	0100800015926000
+engine	Unity 2022.3.13f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	Suika Game
 ipa	SuikaGame.ipa
 app_category	public.app-category.puzzle-games

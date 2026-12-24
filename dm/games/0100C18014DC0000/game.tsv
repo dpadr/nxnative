@@ -3,6 +3,7 @@
 
 title_id	0100C18014DC0000
 program_id	0100C18014DC0000
+engine	Adventure Game Studio, bgfx
 name	Unavowed
 ipa	Unavowed.ipa
 app_category	public.app-category.adventure-games

@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100748009A28000
 program_id	0100748009A28000
+engine	Unity 5.6.4p2 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Manual Samuel

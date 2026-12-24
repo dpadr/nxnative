@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100F7300B24E000
 program_id	0100F7300B24E000
+engine	Unity 2017.4.4f1 IL2CPP
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Sega Mega Drive Classics

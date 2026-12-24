@@ -136,6 +136,9 @@ def newest_source_mtime(research_dir: Path = RESEARCH_DIR, library_path: Optiona
                 for child in p.glob("*/smoke.tsv"):
                     if child.is_file():
                         newest = max(newest, child.stat().st_mtime)
+                for child in p.glob("*/game.tsv"):
+                    if child.is_file():
+                        newest = max(newest, child.stat().st_mtime)
         elif p.is_file():
             newest = max(newest, p.stat().st_mtime)
     return newest
@@ -284,8 +287,12 @@ CREATE TABLE games (
     name TEXT,
     sw_gen INTEGER,
     engine TEXT,
+    engine_family TEXT,
+    render_style TEXT,
+    render_style_source TEXT,
     gfx_api TEXT,
     tags TEXT,
+    has_profile INTEGER NOT NULL DEFAULT 0,
     in_library INTEGER NOT NULL DEFAULT 0,
     lib_census TEXT,
     lib_testpack TEXT,
@@ -296,6 +303,8 @@ CREATE TABLE games (
     lib_boots TEXT,
     lib_shader_analysis TEXT
 );
+CREATE INDEX idx_games_engine_family ON games(engine_family);
+CREATE INDEX idx_games_render_style ON games(render_style);
 
 CREATE TABLE shader_msl (
     title_id TEXT NOT NULL,
@@ -757,19 +766,49 @@ def build_db(
                 rows,
             )
 
-        # Enrich games missing metadata from dm/games/README.md (when --library omitted or incomplete)
+        # Enrich and ingest all profiled games from dm/games/<id>/game.tsv + dm/games/README.md
+        try:
+            sys.path.insert(0, str(CORPUS_DIR))
+            from infer_profiles import normalize_engine_family, read_game_tsv_kv
+        except Exception:
+            def normalize_engine_family(e: Optional[str]) -> str:  # type: ignore[misc]
+                return "unknown"
+            def read_game_tsv_kv(p: Path) -> Dict[str, str]:  # type: ignore[misc]
+                return {}
+
+        if dm_games_dir.is_dir():
+            for child in sorted(dm_games_dir.iterdir()):
+                if not child.is_dir() or not TID_RE.match(child.name):
+                    continue
+                tsv = child / "game.tsv"
+                if not tsv.is_file():
+                    continue
+                tid = child.name.upper()
+                kv = read_game_tsv_kv(tsv)
+                ensure_game(tid, kv.get("name"))
+                g = games[tid]
+                g["has_profile"] = 1
+                if kv.get("engine") and (not g.get("engine") or g.get("engine") in ("?", "-", "—")):
+                    g["engine"] = kv["engine"]
+                if kv.get("render_style"):
+                    g["render_style"] = kv["render_style"]
+                if kv.get("render_style_source"):
+                    g["render_style_source"] = kv["render_style_source"]
+
         for tid, g in games.items():
             dm_meta = dm_games_meta.get(tid)
-            if not dm_meta:
-                continue
-            if not g.get("name") and dm_meta.get("name"):
-                g["name"] = dm_meta["name"]
-            if g.get("sw_gen") is None and dm_meta.get("sw_gen") is not None:
-                g["sw_gen"] = dm_meta["sw_gen"]
-            if not g.get("engine") and dm_meta.get("engine"):
-                g["engine"] = dm_meta["engine"]
-            if not g.get("gfx_api") and dm_meta.get("gfx_api"):
-                g["gfx_api"] = dm_meta["gfx_api"]
+            if dm_meta:
+                if not g.get("name") and dm_meta.get("name"):
+                    g["name"] = dm_meta["name"]
+                if g.get("sw_gen") is None and dm_meta.get("sw_gen") is not None:
+                    g["sw_gen"] = dm_meta["sw_gen"]
+                if (not g.get("engine") or g.get("engine") in ("?", "-", "—")) and dm_meta.get("engine"):
+                    g["engine"] = dm_meta["engine"]
+                if not g.get("gfx_api") and dm_meta.get("gfx_api"):
+                    g["gfx_api"] = dm_meta["gfx_api"]
+            if g.get("engine") in ("?", "-", "—"):
+                g["engine"] = None
+            g["engine_family"] = normalize_engine_family(g.get("engine"))
 
         # Insert unified games table
         game_rows = []
@@ -780,8 +819,12 @@ def build_db(
                 g.get("name"),
                 g.get("sw_gen"),
                 g.get("engine"),
+                g.get("engine_family"),
+                g.get("render_style"),
+                g.get("render_style_source"),
                 g.get("gfx_api"),
                 g.get("tags"),
+                g.get("has_profile", 0),
                 g.get("in_library", 0),
                 g.get("lib_census"),
                 g.get("lib_testpack"),
@@ -793,7 +836,7 @@ def build_db(
                 g.get("lib_shader_analysis"),
             ))
         con.executemany(
-            "INSERT OR REPLACE INTO games VALUES (" + ",".join(["?"] * 15) + ")",
+            "INSERT OR REPLACE INTO games VALUES (" + ",".join(["?"] * 19) + ")",
             game_rows,
         )
 
@@ -953,6 +996,15 @@ def _domain_coverage(con: sqlite3.Connection, device: Optional[str] = None) -> L
     for g in games:
         tid = g["title_id"]
         pd = pd_map.get(tid)
+        if not g["in_library"] and not any((
+            msl_map.get(tid),
+            sm86_map.get(tid),
+            pd,
+            fe_map.get(tid),
+            cpu_map.get(tid),
+            mem_map.get(tid),
+        )):
+            continue
         fe = fe_map.get(tid)
         cpu = cpu_map.get(tid)
         mem = mem_map.get(tid)
@@ -1001,7 +1053,11 @@ def cmd_game(con: sqlite3.Connection, query: str) -> int:
     if g["tags"]:
         print(f"- **Tags:** {g['tags']}")
     if g["engine"] or g["gfx_api"]:
-        print(f"- **Engine / API:** {g['engine'] or '?'} / {g['gfx_api'] or '?'}")
+        fam = f" [{g['engine_family']}]" if g["engine_family"] and g["engine_family"] != "unknown" else ""
+        print(f"- **Engine / API:** {g['engine'] or '?'}{fam} / {g['gfx_api'] or '?'}")
+    if g["render_style"]:
+        src = f" ({g['render_style_source']})" if g["render_style_source"] else ""
+        print(f"- **Render Style:** {g['render_style']}{src}")
 
     gaps: List[str] = []
 

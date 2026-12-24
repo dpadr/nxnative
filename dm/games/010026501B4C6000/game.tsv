@@ -2,6 +2,9 @@
 
 title_id	010026501B4C6000
 program_id	010026501B4C6000
+engine	Big Ant Studios' engine, Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 name	Cricket 24
 ipa	Cricket24.ipa

@@ -1,6 +1,9 @@
 # Terraria 4.6.0, Unity 2021.3.44f1 IL2CPP, Nintendo SDK 18.3.5, NVN.
 title_id	0100E46006708000
 program_id	0100E46006708000
+engine	Unity 2021.3.44f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 name	Terraria
 ipa	Terraria.ipa
 app_category	public.app-category.games

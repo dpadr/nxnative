@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100D560102C8000
 program_id	0100D560102C8000
+engine	Unreal Engine 3 (Blind Squirrel), Wwise, Bink
+render_style	deferred_2rt
+render_style_source	pso_mrt
 
 # ---- App ----
 name	BioShock Infinite: The Complete Edition

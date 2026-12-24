@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	01008D9022462000
 program_id	01008D9022462000
+engine	Unity 6000.0.64f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 # Game name: only a label for profile listings and the Mac window title; the iOS app name is the game name in the base NSP, and the bundle ID comes from the base game title ID (build_ipa.sh / NSP script)

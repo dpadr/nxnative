@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	0100DBF01000A000
 program_id	0100DBF01000A000
+engine	Criterion's engine
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Burnout Paradise Remastered

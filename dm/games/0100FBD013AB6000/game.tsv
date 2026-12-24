@@ -2,6 +2,9 @@
 
 title_id	0100FBD013AB6000
 program_id	0100FBD013AB6000
+engine	Saber Interactive's engine, Havok
+render_style	deferred
+render_style_source	pso_mrt
 name	SnowRunner
 ipa	SnowRunner.ipa
 app_category	public.app-category.games

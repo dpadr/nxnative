@@ -3,6 +3,7 @@
 # ---- Identity ----
 title_id	01000C0029156000
 program_id	01000C0029156000
+engine	Unity 6000.3.10f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Dicevaders

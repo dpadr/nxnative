@@ -2,6 +2,7 @@
 # SWD3engine uses SDL's OpenGL ES 2.0 renderer and compiles NVN shaders for the opening movie.
 title_id	010037C01B982000
 program_id	010037C01B982000
+engine	SWD3engine, SDL
 name	Xuan Yuan Sword: Mists Beyond the Mountains
 ipa	XuanYuanSwordMistsBeyondTheMountains.ipa
 app_category	public.app-category.role-playing-games

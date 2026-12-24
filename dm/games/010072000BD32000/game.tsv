@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	010072000BD32000
 program_id	010072000BD32000
+engine	OROCHI, YEBIS, CRIWARE
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	WORLD OF FINAL FANTASY MAXIMA

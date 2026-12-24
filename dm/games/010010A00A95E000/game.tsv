@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	010010A00A95E000
 program_id	010010A00A95E000
+engine	Unity 2018.2.17f1 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Sayonara Wild Hearts

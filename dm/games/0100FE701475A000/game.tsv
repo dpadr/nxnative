@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100FE701475A000
 program_id	0100FE701475A000
+engine	Tribute Games' ParisEngine / MonoGame
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Teenage Mutant Ninja Turtles: Shredder's Revenge

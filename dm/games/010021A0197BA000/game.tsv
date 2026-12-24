@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	010021A0197BA000
 program_id	010021A0197BA000
+engine	Unity 2019.4.40f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Picross S9

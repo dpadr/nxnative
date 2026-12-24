@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	01003D90058FC000
 program_id	01003D90058FC000
+engine	Haxe / Kha / Kinc (`CrossCrossCode`)
 
 # ---- App ----
 name	CrossCode

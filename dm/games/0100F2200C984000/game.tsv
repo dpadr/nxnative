@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	0100F2200C984000
 program_id	0100F2200C984000
+engine	NetherRealm's Unreal Engine 3, Wwise, Havok
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Mortal Kombat 11

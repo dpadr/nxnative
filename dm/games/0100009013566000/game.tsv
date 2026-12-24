@@ -1,6 +1,9 @@
 # There Is No Game: Wrong Dimension, Switch update 1.0.4 (v262144), Nintendo SDK 10.4.1.
 title_id	0100009013566000
 program_id	0100009013566000
+engine	Unity 2019.4.17f1 IL2CPP, FMOD, NintendoSDK_movie
+render_style	forward
+render_style_source	pso_mrt
 name	There Is No Game: Wrong Dimension
 ipa	ThereIsNoGameWrongDimension.ipa
 app_category	public.app-category.games

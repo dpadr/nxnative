@@ -9,6 +9,7 @@
 # ---- Identity ----
 title_id	010026300BA4A000
 program_id	010026300BA4A000
+engine	libGDX on MonoGame.Switch (BRUTE)
 
 # ---- App ----
 name	Slay the Spire

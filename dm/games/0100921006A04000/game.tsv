@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100921006A04000
 program_id	0100921006A04000
+engine	Unity 5.6.4p1 IL2CPP, FMOD
+render_style	2d
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Night in the Woods

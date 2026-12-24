@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100E2F014F46000
 program_id	0100E2F014F46000
+engine	Team Ninja's KTGL, KTSL
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	NINJA GAIDEN Σ

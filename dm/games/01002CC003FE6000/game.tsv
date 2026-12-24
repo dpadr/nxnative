@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01002CC003FE6000
 program_id	01002CC003FE6000
+engine	Ubisoft Snowdrop, Havok, Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Starlink: Battle for Atlas

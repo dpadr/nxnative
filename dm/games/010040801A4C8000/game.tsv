@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	010040801A4C8000
 program_id	010040801A4C8000
+engine	Unity 2021.3.20f1 IL2CPP, FMOD
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Blasphemous 2

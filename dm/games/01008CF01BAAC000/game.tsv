@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01008CF01BAAC000
 program_id	01008CF01BAAC000
+engine	NintendoWare (G3d / Ui2d / Vfx)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	The Legend of Zelda: Echoes of Wisdom

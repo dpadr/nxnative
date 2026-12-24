@@ -4,6 +4,9 @@
 # ---- Identity ----
 title_id	01002EF01A316000
 program_id	01002EF01A316000
+engine	Godot 3.6.1 (Seaven)
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Brotato

@@ -1,5 +1,8 @@
 title_id	0100DCD01525A000
 program_id	0100DCD01525A000
+engine	Atlus in-house (CRI middleware)
+render_style	2d
+render_style_source	pso_mrt
 name	Persona 3 Portable
 ipa	Persona3Portable.ipa
 app_category	public.app-category.role-playing-games

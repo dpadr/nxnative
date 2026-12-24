@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100FA501AF90000
 program_id	0100FA501AF90000
+engine	M2, NintendoSDK_movie
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	Castlevania Dominus Collection

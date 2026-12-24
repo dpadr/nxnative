@@ -8,6 +8,9 @@
 # ---- Identity ----
 title_id	010099C022B96000
 program_id	010099C022B96000
+engine	NERD's Hagi Wii layer (recompiled PowerPC)
+render_style	visbuf
+render_style_source	readme
 
 # ---- App ----
 name	Super Mario Galaxy

@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	0100F4300BF2C000
 program_id	0100F4300BF2C000
+engine	Bandai Namco, Wwise
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	New Pokémon Snap

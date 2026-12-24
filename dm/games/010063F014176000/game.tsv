@@ -5,6 +5,7 @@
 # ---- Identity ----
 title_id	010063F014176000
 program_id	010063F014176000
+engine	Unity 2020.1.17f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Danganronpa V3: Killing Harmony Anniversary Edition

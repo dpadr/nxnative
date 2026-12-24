@@ -5,6 +5,7 @@ name	Baten Kaitos II
 ipa	BatenKaitosII.ipa
 app_category	public.app-category.games
 program_of	0100C07018CA6000
+engine	Unity 2021.3.27f1 IL2CPP (launcher, [Baten Kaitos I](0100C07018CA6001/README.md), [Baten Kaitos II](0100C07018CA6002/README.md))
 
 build	v196608	1.0.3	main=446dd0dc908e197cefea6b3548fc9fd6	subsdk0=ff0149d0b5e882b87c2f06a981302b13	sdk=3053b22935e32ddf15ef81997603e5c2
 package	v196608

@@ -1,6 +1,7 @@
 # LIMBO 1.0.3 for Nintendo Switch. Format and keys: ../README.md.
 title_id	01009C8009026000
 program_id	01009C8009026000
+engine	Playdead's engine, Wwise
 name	LIMBO
 ipa	Limbo.ipa
 app_category	public.app-category.games

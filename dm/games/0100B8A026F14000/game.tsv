@@ -5,6 +5,9 @@
 # ---- Identity ----
 title_id	0100B8A026F14000
 program_id	0100B8A026F14000
+engine	Unreal Engine 5.6.1
+render_style	deferred
+render_style_source	pso_mrt
 
 # ---- App ----
 name	FINAL FANTASY RESONANCE (Asian release)

@@ -6,6 +6,9 @@
 # ---- Identity ----
 title_id	0100ABF008968000
 program_id	0100ABF008968000
+engine	Game Freak's engine (before Trinity)
+render_style	deferred
+render_style_source	readme
 
 # ---- App ----
 name	Pokémon Sword

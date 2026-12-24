@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	010091801BF70000
 program_id	010091801BF70000
+engine	Unity 2021.3.26f1 IL2CPP, FMOD
 
 # ---- App ----
 name	Roots of Pacha

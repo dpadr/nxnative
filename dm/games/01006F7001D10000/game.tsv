@@ -4,6 +4,7 @@
 # ---- Identity ----
 title_id	01006F7001D10000
 program_id	01006F7001D10000
+engine	Game Atelier's engine, NintendoSDK_movie
 
 # ---- App ----
 name	Monster Boy and the Cursed Kingdom

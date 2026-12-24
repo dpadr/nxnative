@@ -3,6 +3,9 @@
 # ---- Identity ----
 title_id	01000A10041EA000
 program_id	01000A10041EA000
+engine	Bethesda's Creation Engine, Havok, Bink
+render_style	forward
+render_style_source	pso_mrt
 
 # ---- App ----
 name	The Elder Scrolls V: Skyrim

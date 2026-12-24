@@ -3,6 +3,7 @@
 
 title_id	010080B00AD66000
 program_id	010080B00AD66000
+engine	GameMaker
 name	Undertale
 ipa	Undertale.ipa
 app_category	public.app-category.games

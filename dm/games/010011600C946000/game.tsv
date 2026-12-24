@@ -1,6 +1,7 @@
 # Travis Strikes Again: No More Heroes 1.2.1, Unreal Engine 4.20, Nintendo SDK 5.3.0.
 title_id	010011600C946000
 program_id	010011600C946000
+engine	Unreal Engine 4.20, NintendoSDK_movie
 name	Travis Strikes Again: No More Heroes
 ipa	TravisStrikesAgainNoMoreHeroes.ipa
 app_category	public.app-category.games

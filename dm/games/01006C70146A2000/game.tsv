@@ -2,6 +2,9 @@
 
 title_id	01006C70146A2000
 program_id	01006C70146A2000
+engine	Unity selector, UbiArt Framework
+render_style	forward
+render_style_source	pso_mrt
 programs	1=01006C70146A2001 2=01006C70146A2002
 name	Child of Light Ultimate Edition + Valiant Hearts: The Great War
 ipa	ChildOfLightAndValiantHearts.ipa

@@ -2,6 +2,9 @@
 
 title_id	01004C000AFDC000
 program_id	01004C000AFDC000
+engine	HAMSTER’s ACA NEOGEO emulator
+render_style	2d
+render_style_source	pso_mrt
 name	ACA NEOGEO METAL SLUG 5
 ipa	AcaNeogeoMetalSlug5.ipa
 app_category	public.app-category.games

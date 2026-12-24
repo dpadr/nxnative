@@ -7,6 +7,7 @@
 # ---- Identity ----
 title_id	04009B802881A000
 program_id	04009B802881A000
+engine	Glaiel Engine (SDL3 SDL_GPU)
 
 # ---- App ----
 name	Mewgenics
